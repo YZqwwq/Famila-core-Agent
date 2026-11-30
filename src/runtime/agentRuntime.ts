@@ -1,16 +1,24 @@
 import type { StreamChunk } from '../share/cache/render/aiagent/aiContent'
+import type { EventInput } from './events/types'
+export type { EventInput, EventKind, JsonValue, EventBatch, StoredEvent } from './events/types'
 
 export interface DeliveredBubble {
   cursor: number
   requestId: string | null
   content: string
   created: number
+  batchId?: string
+  eventIds?: string[]
 }
 
 export interface AgentRuntime {
   workbench?(patch?: Record<string, string>): Promise<unknown>
   getStatus(): { accepting: boolean; pendingRequests: number }
   sendMessage(input: { text: string; requestId?: string }, onChunk?: (chunk: StreamChunk) => void): Promise<void>
+  sendEvent?(event: EventInput, onChunk?: (chunk: StreamChunk) => void): Promise<void>
+  sendEvents?(events: EventInput[]): Promise<void>
+  publishEvents?(events: EventInput[]): Promise<void>
+  getEvents?(): Promise<unknown>
   getHistory(): Promise<unknown>
   /** Omit after for live only. A cursor replays subsequent persisted bubbles first. */
   deliveries?(after: number | undefined, signal: AbortSignal): AsyncIterable<DeliveredBubble>

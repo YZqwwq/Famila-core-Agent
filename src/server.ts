@@ -4,6 +4,7 @@ import { PassThrough, Readable } from 'node:stream'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { AgentRuntime } from './runtime/agentRuntime'
+import type { EventInput } from './runtime/events/types'
 
 export function createFamilaServer(runtime: AgentRuntime, options: { token?: string; logger?: boolean } = {}) {
   const app = Fastify({
@@ -62,6 +63,28 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     })
   }
   app.get('/history', async () => runtime.getHistory())
+  if (runtime.publishEvents && runtime.getEvents) {
+    app.get('/events', async () => runtime.getEvents!())
+    app.post<{ Body: { events: EventInput[] } }>('/events', { schema: { body: {
+      type: 'object', additionalProperties: false, required: ['events'], properties: { events: {
+        type: 'array', minItems: 1, maxItems: 64, items: { type: 'object', additionalProperties: false,
+          required: ['id', 'type', 'source', 'payload'], properties: {
+            id: { type: 'string', minLength: 1, maxLength: 128, pattern: '\\S' },
+            type: { type: 'string', enum: ['user_message', 'tool_result', 'agent_result'] },
+            source: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' }, payload: {},
+            occurredAt: { type: 'string', maxLength: 100 }, correlationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '\\S' },
+          } },
+      } },
+    } } }, async (request, reply) => {
+      try {
+        await runtime.publishEvents!(request.body.events)
+        return reply.code(202).send({ eventIds: request.body.events.map(event => event.id.trim()), status: 'accepted' })
+      } catch (error) {
+        request.log.error({ err: error }, 'Event admission failed')
+        return reply.code(400).send({ error: 'Event admission failed' })
+      }
+    })
+  }
   app.post('/interrupt', async () => runtime.interrupt())
   app.post<{ Body: { text: string; requestId?: string } }>('/messages', {
     schema: {

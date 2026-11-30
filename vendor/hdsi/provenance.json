@@ -7,7 +7,9 @@
     "Native first-reply completion notification and checkpoint tag",
     "Bounded foreground detachment and optimistic stale-tail archival",
     "Monotonic per-participant revisions across detached owners",
-    "Export desktopSession for recovery transport"
+    "Export desktopSession for recovery transport",
+    "Optional host event-batch observations and native scene commit metadata; export desktopProcessingContext for batched delivery correlation",
+    "Expose batch-scoped native narrative request progress"
   ],
   "files": {
     "src/agency.ts": {
@@ -84,7 +86,7 @@
     },
     "src/narrator.ts": {
       "upstream": "9053113a65dcba0c0dd45aabca7743b53c8e2bc9a4b462b7f65d60536678968a",
-      "current": "9053113a65dcba0c0dd45aabca7743b53c8e2bc9a4b462b7f65d60536678968a"
+      "current": "bf31ddb5206b9c48fadd744037ae1a30b3ab1008b6ecfdf21eb8a50e9b907103"
     },
     "src/processing-context.ts": {
       "upstream": "b8e201989ccb51cf52ea50760b4946c64de6b05cd5d8b1c40576512a5c78797c",
@@ -180,7 +182,7 @@
     },
     "src/service.ts": {
       "upstream": "c7682a936144fe1c5bc3d384b80020f2e881c021ba5a4b552f2c0a16ed5a85e4",
-      "current": "3d0ebe4fe5247e44d8f54269e9440922b6c2e59cfc3d7af5fd0db722aa499461"
+      "current": "e0629db41fce968ce3b3f8c6c6a852c52363f62ded3eefe15b4ac92a7e0ac2b4"
     },
     "src/share-sync.ts": {
       "upstream": "d12cdafb8390dc64f3422f3f26851122f313b71ef4fd68eb75691b1554d3ab46",
@@ -208,7 +210,7 @@
     },
     "src/types.ts": {
       "upstream": "81d594ba504bb44f14f0a2900f0305310cd67d7cb54d16ba26cc9b44ab408f59",
-      "current": "81d594ba504bb44f14f0a2900f0305310cd67d7cb54d16ba26cc9b44ab408f59"
+      "current": "1cedd6886298b8b940b861586b0953c852af315c8c721f764dd9a2fe3745963d"
     },
     "src/urge.ts": {
       "upstream": "e5cc325d48df02811131fb77631f5e538e789dda09ee9e555907c1cfb1e0fec5",

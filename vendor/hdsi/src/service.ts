@@ -368,6 +368,8 @@ function isExpiredImageUrlError(error: unknown) {
 }
 
 export interface Config {
+  /** Host batch context, scoped to the currently executing authoring chain. */
+  familaEventBatch?: () => NarrativeRequest['eventBatch']
   /** Famila integration: bounded background tails, with durable audit outside canonical history. */
   familaFastChat?: {
     maxDetached?: number
@@ -5258,6 +5260,7 @@ export class InterludeService extends Service {
       windowHasAdminNotes,
     })
     const narrated = await this.narrator.decide({
+      eventBatch: this.config.familaEventBatch?.(),
       urgeEnabled: this.urgeConfig.enabled && !dueIntents.some(intent => intent.type === 'narrative-retry'),
       phase, refreshContinuity, outputRecovery, story, from, now, userMessage, userReportedTimes, images, audio, visualObservations, historicalGroupImages, timelinePlan, developmentTendencies,
       writingOptions: {
@@ -5838,9 +5841,12 @@ export class InterludeService extends Service {
           ? inferredFollowUpCommitment(decision.interaction!.reply.content!, now) : undefined)
         if (event && commitment) event.metadata = { ...event.metadata, followUpCommitment: commitment }
       }
+      const entryDraft = scriptEntryDraftForCommit(commit, decision.interaction ?? null, timelinePlan, decision.lifeHandoff)
+      const eventBatch = this.config.familaEventBatch?.()
+      if (eventBatch) entryDraft.metadata = { ...entryDraft.metadata, eventBatchId: eventBatch.id, eventIds: eventBatch.events.map(event => event.id) }
       scriptEntry = await this.appendEntry(
         story.id,
-        scriptEntryDraftForCommit(commit, decision.interaction ?? null, timelinePlan, decision.lifeHandoff),
+        entryDraft,
         now,
         participant?.id ?? '',
       )
@@ -6309,6 +6315,11 @@ export class InterludeService extends Service {
     // promise 逃逸会变成 unhandledRejection，必须就地吸收。
     void this.longHorizonSweep(story, now).catch(error =>
       this.reportStandalone('warn', '长线扫描失败，保留既有剧本与投递 错误=%s', error))
+    if (scriptEntry && this.config.familaEventBatch?.()) {
+      const fresh = (await this.dbGet('interlude_script_entry', { id: scriptEntry.id }))[0]
+      scriptEntry.metadata = { ...fresh.metadata, eventBatchCommitted: true }
+      await this.dbSet('interlude_script_entry', { id: scriptEntry.id }, { metadata: scriptEntry.metadata })
+    }
     return { messages: prepared, commit, scriptEntry }
   }
 

@@ -5,6 +5,7 @@ import { Context } from 'koishi'
 import { FamilaPostgresDriver, postgresConfig } from './postgres'
 import { SQLiteDriver } from '@minatojs/driver-sqlite'
 import { HTTP } from '@cordisjs/plugin-http'
+import { HdsiEventBatchAdapter } from './eventBatchAdapter'
 
 let upstream: any
 const rawSend = process.send!.bind(process)
@@ -15,6 +16,7 @@ let app: Context, service: any, dispose: (() => void) | undefined, timer: Return
 let ready = false, stopping = false
 let drainRequested = false
 let evaluationEnabled = false, pageObservationEnabled = false, evaluationBusy = 0
+let eventAdapter: HdsiEventBatchAdapter | undefined
 const publish = (message: unknown) => { if (process.connected) rawSend(message) }
 
 // Observe upstream bridge acknowledgements; retain its protocol and delivery path.
@@ -33,6 +35,7 @@ function status() {
 function heartbeat() {
   const state = status()
   publish({ type: 'famila-status', state })
+  if (ready && !state.pendingTurns && !state.backgroundTails) void eventAdapter?.onIdle()
   if (ready && !state.pendingTurns && !state.backgroundTails && accepted.size) {
     publish({ type: 'famila-settled', ids: [...accepted] })
     accepted.clear()
@@ -71,11 +74,14 @@ async function start(input: any) {
     runtime: { autoCreate: true, autoAdvanceEnabled: false,
       ...(fast || normalizedTransport ? { userMessageDebounceSeconds: 0.1, typingBaseDelaySeconds: 0,
         typingMaxDelaySeconds: 0, typingJitterRatio: 0, splitReplyMessages: false } : {}),
+      ...(execution.eventBatching ? { userMessageDebounceSeconds: 0 } : {}),
       narrativeRetryMaxAttempts: 0, sweepIntervalMinutes: 60 },
     memory: { backgroundIntervalMinutes: 60 },
     storyDefaults: familaStoryDefaults,
     logging: { level: 'warn' }
   })
+  config.model.familaBatchProgress = (batchId: string, stage: string) => publish({ type: 'famila-batch-progress', batchId, stage })
+  config.familaEventBatch = () => eventAdapter?.currentContext()
   let initialized!: () => void
   const initialization = new Promise<void>(resolvePromise => { initialized = resolvePromise })
   app.inject(['database', 'http'], ctx => {
@@ -89,6 +95,7 @@ async function start(input: any) {
     } }
     service = new upstream.InterludeService(ctx, config)
     dispose = upstream.installDesktopBridge(service)
+    if (execution.eventBatching) eventAdapter = new HdsiEventBatchAdapter(service, app, upstream, publish)
     initialized()
   })
   await app.start()
@@ -97,6 +104,9 @@ async function start(input: any) {
   // The transport journal is durable before ACK. Repair the small crash window
   // between that ACK and HDSI's own visible-message checkpoint without re-sending.
   for (const delivered of input.delivered ?? []) {
+    // Batched scenes repair through their sealed group and native commit flags.
+    // Legacy single-message repair would misclassify tool-only sources as users.
+    if (delivered.batch_id) continue
     const rows = await app.database.get('interlude_script_entry' as any, {
       kind: 'user-message', 'metadata.messageId': delivered.id
     }) as any[]
@@ -169,6 +179,13 @@ async function inbound(input: any) {
 }
 
 process.on('message', (message: any) => {
+  if (message?.type === 'famila-event-batch') {
+    incoming.add(message.batch.id)
+    void eventAdapter!.receive(message.batch).catch(error => eventAdapter!.reject(error)).finally(() => {
+      incoming.delete(message.batch.id)
+      heartbeat()
+    })
+  }
   if (message?.type === 'famila-workbench') {
     void workbench(message.patch).then(value => publish({ type: 'famila-evaluation-result', id: message.id, value }),
       () => publish({ type: 'famila-evaluation-result', id: message.id, error: '工作台读取或保存失败。' }))
@@ -224,6 +241,7 @@ process.on('message', (message: any) => {
     publish({ type: 'hdsi-desktop', event: 'inbound-result', payload: { requestId: message.id, accepted: false } })
   })
   if (message?.type === 'hdsi-desktop' && message.command === 'delivery-result') {
+    if (eventAdapter?.settleDelivery(message.value)) return
     const receipt = recoveryReceipts.get(message.value.deliveryId)
     if (receipt) { recoveryReceipts.delete(message.value.deliveryId); receipt(message.value.messageIds ?? []) }
   }

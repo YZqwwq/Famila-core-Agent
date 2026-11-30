@@ -11,7 +11,8 @@ export class SceneGateway {
   private tasks = new Map<string, Promise<any>>()
   private controllers = new Set<AbortController>()
   private maxActions: number
-  constructor(private model: { baseURL?: string; modelKey?: string }, file: string | HdsiDatabase, options: SceneActionsOptions) {
+  constructor(private model: { baseURL?: string; modelKey?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
+    private readonly onProgress?: (batchId: string, stage: string) => void) {
     this.maxActions = options.maxActions ?? 4
     if (!Number.isInteger(this.maxActions) || this.maxActions < 1 || this.maxActions > 8) throw new Error('maxActions must be 1..8.')
     this.store = new SceneActionStore(file, options.tools)
@@ -55,8 +56,11 @@ export class SceneGateway {
       ])).digest('hex')
       const entryIds = context?.authoringWindow?.continuation?.newEventEntryIds
       const timing = (stage: string, round?: number) => {
+        const batchId = context?.incomingEvent?.event?.batch?.id
+        if (batchId) this.onProgress?.(batchId, stage)
         if (process.env.FAMILA_TIMING === '1') console.info(JSON.stringify({ timing: stage, at: Date.now(), scope,
-          entryIds: Array.isArray(entryIds) ? entryIds.filter(Number.isSafeInteger) : [], round }))
+          entryIds: Array.isArray(entryIds) ? entryIds.filter(Number.isSafeInteger) : [], round,
+          phase: context?.authoringWindow?.phase, eventBatchId: context?.incomingEvent?.event?.batch?.id }))
       }
       timing('scene_received')
       const messages = body.messages.map((m: any) => ({ ...m }))

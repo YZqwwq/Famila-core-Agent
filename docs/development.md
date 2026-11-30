@@ -29,10 +29,13 @@ node --test tests/*.test.cjs
 
 ```bash
 node scripts/postgres-chat-smoke.cjs
+npm run test:events
 npm run test:search
 ```
 
 `test:search` 使用真实配置模型、本地 HDSI native 进程、远端 `famila_test` 和模拟 90 秒网页加载，覆盖搜索发起、加载期间补充需求、40 秒提醒及结果通知。它保留测试记录，自动生成报告，并直接核对 PostgreSQL 中的本轮数据。
+
+`test:events` 使用确定性模型夹具验收混合事件批次、处理中的排队、沉默场景、去重与重启恢复。事件池接入与调度规则见 [批量事件池](event-system.md)。
 
 这个实验是 `plan.MD` 中经典加载场景的验收入口。完整阶段验收还需补齐立即返回、失败/取消、重启/乱序/重复通知等场景及规定重复次数，不能用单次经典场景替代全部五类验收。
 

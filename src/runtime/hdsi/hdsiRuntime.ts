@@ -9,6 +9,9 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage } from './postgres'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
+import { EventPool, eventStorageId } from '../events/eventPool'
+import type { EventInput, EventBatch } from '../events/types'
+export type { EventInput, EventKind, JsonValue } from '../events/types'
 import type { SceneActionsOptions } from './sceneActions'
 export type { SceneTool, SceneActionsOptions } from './sceneActions'
 export { createLivingTools, livingToolOptions } from './livingTools'
@@ -29,6 +32,8 @@ export type HdsiExecutionOptions = {
   sceneActions?: SceneActionsOptions
   /** Local evaluation only. Callback never crosses IPC or HTTP. */
   onDiagnostic?: (text: string) => void
+  /** Fixed collection window before a native event group enters HDSI. */
+  eventBatchWindowMs?: number
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -51,6 +56,15 @@ export class HdsiRuntime implements AgentRuntime {
   private drainResolved?: () => void
   private childError?: Error
   private gateway?: SceneGateway
+  private pool?: EventPool
+  private activeBatch?: EventBatch
+  private progress?: { stage: string; stageStartedAt: number; lastProgressAt: number }
+  private recordProgress(batchId: string, stage: string) {
+    if (this.activeBatch?.id !== batchId) return
+    const now = Date.now()
+    this.progress = { stage, stageStartedAt: this.progress?.stage === stage ? this.progress.stageStartedAt : now, lastProgressAt: now }
+  }
+  private batchTimer?: ReturnType<typeof setTimeout>
   private inspections = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>()
 
   constructor(private readonly options: FamilaCoreOptions, private readonly execution: HdsiExecutionOptions = { mode: 'native' }) {
@@ -93,6 +107,10 @@ export class HdsiRuntime implements AgentRuntime {
         await query('CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, client_id TEXT UNIQUE, text TEXT NOT NULL, status TEXT NOT NULL, created DOUBLE PRECISION NOT NULL' + sequence + ')')
         await query('CREATE TABLE IF NOT EXISTS outbox (key TEXT PRIMARY KEY, inbox_id TEXT, content TEXT NOT NULL, created DOUBLE PRECISION NOT NULL' + sequence + ')')
       })
+      if (this.execution.mode !== 'fast' && !this.execution.upstreamBundle) {
+        this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
+        await this.pool.initialize(!!stage)
+      }
     } catch (error) { await this.db.close(); throw error }
   }
 
@@ -101,7 +119,8 @@ export class HdsiRuntime implements AgentRuntime {
     let workerModel = this.options.model
     if (this.execution.sceneActions) {
       try {
-        this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), this.execution.sceneActions)
+        this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), this.execution.sceneActions,
+          (id, stage) => this.recordProgress(id, stage))
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     }
@@ -123,11 +142,11 @@ export class HdsiRuntime implements AgentRuntime {
     worker.on('error', error => this.fail(error))
     worker.on('exit', () => { if (!this.stopping) this.fail(new Error('HDSI worker exited; persisted requests can recover on restart.')) })
     try {
-      const delivered = await this.db.all(`SELECT i.id, i.text, o.content, o.created FROM outbox o
+      const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
       const { sceneActions, onDiagnostic, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
-        execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions } })
+        execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
       while (!this.state.ready) {
         if (this.childError) throw this.childError
@@ -135,7 +154,12 @@ export class HdsiRuntime implements AgentRuntime {
         await delay(20)
       }
       await this.db.run("UPDATE inbox SET status='completed' WHERE status='delivered'")
-      for (const row of await this.db.all("SELECT * FROM inbox WHERE status IN ('queued','processing') ORDER BY created,rowid")) { this.pending.add(row.id); await this.submit(row, true) }
+      if (this.pool) {
+        for (const id of await this.pool.pendingIds()) this.pending.add(id)
+        this.scheduleBatch(0)
+      } else {
+        for (const row of await this.db.all("SELECT * FROM inbox WHERE status IN ('queued','processing') ORDER BY created,rowid")) { this.pending.add(row.id); await this.submit(row, true) }
+      }
       return this
     } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.release(); throw error }
   }
@@ -143,10 +167,13 @@ export class HdsiRuntime implements AgentRuntime {
   getStatus() {
     return { engine: 'hdsi', executionMode: this.execution.mode ?? 'native', sceneActionsEnabled: !!this.execution.sceneActions, accepting: this.accepting && !this.childError,
       pendingRequests: this.pending.size,
+      eventPool: this.pool ? { phase: this.activeBatch ? 'processing' : this.pending.size ? 'collecting' : 'idle',
+        activeBatchId: this.activeBatch?.id ?? null, progress: this.progress ? { ...this.progress } : null, windowMs: this.pool.windowMs } : undefined,
       ...this.state }
   }
 
   sendMessage(input: { text: string; requestId?: string }, emit?: (chunk: StreamChunk) => void): Promise<void> {
+    if (this.pool) return this.sendEvent({ id: input.requestId?.trim() || randomUUID(), type: 'user_message', source: 'user', payload: { text: input.text } }, emit)
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
     if (!input.text.trim() || input.text.length > 64000) return Promise.reject(new Error('Invalid message.'))
     const clientId = input.requestId?.trim() || randomUUID()
@@ -177,6 +204,59 @@ export class HdsiRuntime implements AgentRuntime {
     })
   }
 
+  sendEvent(event: EventInput, emit?: (chunk: StreamChunk) => void): Promise<void> {
+    return this.admitEvents([event], emit)
+  }
+
+  sendEvents(events: EventInput[]): Promise<void> { return this.admitEvents(events) }
+  publishEvents(events: EventInput[]): Promise<void> { return this.admitEvents(events, undefined, false) }
+
+  private admitEvents(events: EventInput[], emit?: (chunk: StreamChunk) => void, waitForScene = true): Promise<void> {
+    if (!this.pool) return Promise.reject(new Error('Event batches require native HDSI.'))
+    if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
+    return new Promise<void>((resolve, reject) => {
+      const admit = async () => {
+        if (this.childError) throw this.childError
+        const stored = await this.pool!.enqueue(events)
+        let remaining = new Set(stored.map(e => e.id)).size
+        const complete = () => { if (--remaining === 0) resolve() }
+        for (const row of [...new Map(stored.map(e => [e.id, e])).values()]) {
+          if (waitForScene) {
+            const listeners = this.subscribers.get(row.id) ?? new Set<Subscriber>()
+            listeners.add({ emit, resolve: complete, reject })
+            this.subscribers.set(row.id, listeners)
+          }
+          if (row.status === 'completed') await this.finish(row.id)
+          else if (row.status === 'failed') {
+            if (!waitForScene) throw new Error('Previous event group failed. Use a new event id.')
+            this.failRequest(row.id, new Error('Previous event group failed. Use a new event id.'))
+          }
+          else this.pending.add(row.id)
+        }
+        this.scheduleBatch(0)
+        if (!waitForScene) resolve()
+      }
+      this.operations = this.operations.then(admit).catch(reject)
+    })
+  }
+
+  private scheduleBatch(delay: number) {
+    if (!this.pool || this.activeBatch || this.stopping || this.childError) return
+    if (this.batchTimer) clearTimeout(this.batchTimer)
+    this.batchTimer = setTimeout(() => {
+      this.batchTimer = undefined
+      this.operations = this.operations.then(async () => {
+        if (this.activeBatch || this.stopping || this.childError) return
+        const next = await this.pool!.next()
+        if (next.delay !== undefined) { this.scheduleBatch(next.delay); return }
+        if (!next.batch) return
+        this.activeBatch = next.batch
+        this.recordProgress(next.batch.id, 'dispatching')
+        this.child?.send({ type: 'famila-event-batch', batch: next.batch })
+      }).catch(error => this.fail(error))
+    }, delay)
+  }
+
   private async submit(row: Row, recovering: boolean) {
     if (this.sent.has(row.id)) return
     await this.db.run("UPDATE inbox SET status='processing' WHERE id=?", row.id)
@@ -186,6 +266,24 @@ export class HdsiRuntime implements AgentRuntime {
   }
 
   private async onMessage(frame: any): Promise<void> {
+    if (frame.type === 'famila-batch-progress') {
+      this.recordProgress(frame.batchId, frame.stage)
+      return
+    }
+    if (frame.type === 'famila-batch-result') {
+      const batch = this.activeBatch
+      if (!batch || batch.id !== frame.batchId) throw new Error('Unexpected event batch acknowledgement.')
+      this.recordProgress(batch.id, 'settling')
+      await this.pool!.settle(batch, frame.error)
+      for (const event of batch.events) {
+        if (frame.error) this.failRequest(event.id, new Error(frame.error))
+        else await this.finish(event.id)
+      }
+      this.progress = undefined
+      this.activeBatch = undefined
+      this.scheduleBatch(0)
+      return
+    }
     if (frame.type === 'famila-evaluation-result') {
       const pending = this.inspections.get(frame.id)
       this.inspections.delete(frame.id)
@@ -220,7 +318,11 @@ export class HdsiRuntime implements AgentRuntime {
     // Separator is transport markup, rendered as a line break without rewriting words.
     const content = String(delivery.content).replace(/<sep\s*\/?>/g, '\n')
     const inserted = await this.db.transaction(async query => {
-      const result = await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
+      const batchId = delivery.batchId ?? (delivery.processingId?.startsWith('event-batch-') ? delivery.processingId
+        : this.activeBatch && this.activeBatch.anchorId === id ? this.activeBatch.id : null)
+      const result = this.pool
+        ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id) VALUES (?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId)
+        : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
       if (id) await query("UPDATE inbox SET status=CASE WHEN status='completed' THEN status ELSE 'delivered' END WHERE id=?", id)
       return result.changes
     })
@@ -241,11 +343,14 @@ export class HdsiRuntime implements AgentRuntime {
     let cursor: number = after ?? (await this.db.all('SELECT coalesce(max(rowid),0) AS id FROM outbox'))[0].id
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid delivery cursor.')
     const read = `SELECT o.rowid AS cursor, i.client_id AS "requestId", o.content, o.created
-      FROM outbox o LEFT JOIN inbox i ON i.id=o.inbox_id WHERE o.rowid>? ORDER BY o.rowid LIMIT 64`
+      ${this.pool ? ', o.batch_id AS "batchId"' : ''} FROM outbox o LEFT JOIN inbox i ON i.id=o.inbox_id WHERE o.rowid>? ORDER BY o.rowid LIMIT 64`
     while (!signal.aborted && !this.stopping && !this.childError) {
       const version = this.deliveryVersion
       const rows = await this.db.all(read, cursor) as DeliveredBubble[]
       for (const row of rows) {
+        if (this.pool && row.batchId) {
+          row.eventIds = (await this.db.all('SELECT client_id FROM inbox WHERE batch_id=? ORDER BY created,rowid', row.batchId)).map(e => e.client_id)
+        }
         if (signal.aborted || this.stopping || this.childError) return
         cursor = row.cursor
         yield row
@@ -266,7 +371,10 @@ export class HdsiRuntime implements AgentRuntime {
 
   private async finish(id: string) {
     this.sent.delete(id)
-    const content = (await this.db.all('SELECT content FROM outbox WHERE inbox_id=? ORDER BY created,rowid', id)).map((r: any) => r.content).join('\n')
+    const replies = this.pool
+      ? await this.db.all('SELECT content FROM outbox WHERE inbox_id=? OR batch_id=(SELECT batch_id FROM inbox WHERE id=?) ORDER BY created,rowid', id, id)
+      : await this.db.all('SELECT content FROM outbox WHERE inbox_id=? ORDER BY created,rowid', id)
+    const content = replies.map((r: any) => r.content).join('\n')
     this.pending.delete(id)
     const listeners = this.subscribers.get(id)
     this.subscribers.delete(id)
@@ -290,6 +398,13 @@ export class HdsiRuntime implements AgentRuntime {
     if (!this.execution.evaluation || this.execution.databaseStage !== 'test' || this.execution.isolatedSqlite || process.env.NODE_ENV === 'production') {
       throw new Error('Requires local evaluation against famila_test.')
     }
+    if (this.pool) {
+      const eventId = 'page-' + hash(requestId + ':' + observation).slice(0, 40)
+      await this.sendEvent({ id: eventId, type: 'tool_result',
+        source: 'page-observation', payload: { observation }, correlationId: requestId })
+      const rows = await this.db.all('SELECT count(*) AS n FROM outbox WHERE batch_id=(SELECT batch_id FROM inbox WHERE id=?)', eventStorageId(eventId))
+      return { outgoing: Number(rows[0].n) }
+    }
     return this.workerQuery({ type: 'famila-evaluation', command: 'page-observation',
       sourceId: 'famila-' + hash(requestId).slice(0, 40), observation })
   }
@@ -306,13 +421,19 @@ export class HdsiRuntime implements AgentRuntime {
     return result
   }
   async getHistory() {
-    return { engine: 'hdsi', messages: await this.db.all(`SELECT client_id AS "requestId", text, status, created FROM inbox ORDER BY created,rowid`),
+    return { engine: 'hdsi', messages: await this.db.all(`SELECT client_id AS "requestId", text, status, created FROM inbox ${this.pool ? "WHERE kind='user_message'" : ''} ORDER BY created,rowid`),
       replies: await this.db.all('SELECT inbox_id AS "eventId", content, created FROM outbox ORDER BY created,rowid') }
   }
+  async getEvents() { if (!this.pool) throw new Error('Event batches require native HDSI.'); return this.pool.snapshot() }
   interrupt() { return { message: 'HDSI uses message-driven conversation scheduling.' } }
   async drain() {
     this.accepting = false
     await this.operations
+    if (this.pool) {
+      this.scheduleBatch(0)
+      while (this.pending.size && !this.childError) await delay(10)
+      await this.operations
+    }
     if (this.childError || !this.child?.connected) return
     this.draining ??= new Promise<void>(resolvePromise => {
       this.drainResolved = resolvePromise
@@ -324,6 +445,7 @@ export class HdsiRuntime implements AgentRuntime {
     return this.closing ??= (async () => {
       await this.drain()
       this.stopping = true
+      if (this.batchTimer) clearTimeout(this.batchTimer)
       this.wakeDeliveryReaders()
       if (this.child?.connected) {
         const exited = new Promise<void>(resolvePromise => this.child!.once('exit', () => resolvePromise()))

@@ -843,6 +843,8 @@ export interface NarrativeContractFeatures {
 }
 
 export interface NarrativeRequest {
+  /** Raw simultaneous observations supplied by the host event pool. */
+  eventBatch?: { id: string; events: Array<{ id: string; type: string; source: string; payload: unknown; occurredAt: string; correlationId?: string }> }
   urgeEnabled?: boolean
   /** 合约自动拼装：按功能开关与窗口数据裁剪系统合约板块；缺省 = 完整合约。 */
   contractFeatures?: NarrativeContractFeatures
