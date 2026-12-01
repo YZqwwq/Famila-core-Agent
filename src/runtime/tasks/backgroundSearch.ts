@@ -1,0 +1,114 @@
+import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
+import type { SceneTool } from '../hdsi/sceneActions'
+import type { TaskCoordinator } from './taskCoordinator'
+
+type Job = { id: string; revision: number; status: string; query_text: string }
+type Outcome = { status: 'completed' | 'failed'; summary: string }
+
+export class BackgroundSearch {
+  private timer?: ReturnType<typeof setInterval>
+  private needsScan = true
+  private tick?: Promise<void>
+  private active?: { job: Job; controller: AbortController; result: Promise<void>; outcome?: Outcome }
+  constructor(private db: HdsiDatabase, private tasks: TaskCoordinator, private provider: SceneTool) {}
+
+  async initialize() {
+    await this.db.run('CREATE TABLE IF NOT EXISTS background_searches (id TEXT PRIMARY KEY, query_text TEXT NOT NULL)')
+  }
+
+  private jobs() {
+    return this.db.all("SELECT s.id,s.query_text,t.revision,t.status FROM background_searches s JOIN background_tasks t ON t.id=s.id WHERE t.status IN ('queued','running') ORDER BY s.id") as Promise<Job[]>
+  }
+
+  tools(): SceneTool[] {
+    const valid = (query: string) => query.trim().length > 0 && query.length <= 500
+    return [{
+      name: this.provider.name, fields: ['问题'],
+      description: '后台搜索公开信息，只提交必要的公开查询。受理后可以继续聊天；来源与结果另行到达。此刻只可告知已受理。',
+      validateReply: input => {
+        if (input.observations.some(o => o.tool === this.provider.name && (o.result as any)?.accepted)) {
+          if (input.reply && !['我去查一下，有结果告诉你。', '已开始查询。'].includes(input.reply.trim())) return '搜索已受理，尚无结果。本幕可以沉默或仅回复“我去查一下，有结果告诉你。”'
+          return
+        }
+        if (input.observations.some(o => ['调整搜索','取消搜索','查看搜索'].includes(o.tool))) return
+        return this.provider.validateReply?.(input)
+      },
+      execute: async (fields, ctx) => {
+        if (!ctx.requestId || !valid(fields.问题)) return { ok: false, message: '需要有效问题及来源消息' }
+        const row = await this.tasks.create({ id: 'search-' + ctx.idempotencyKey, requestId: ctx.requestId, instruction: fields.问题 }, true)
+        this.needsScan = true
+        return { accepted: true, taskId: row.id, status: row.status }
+      },
+    }, { name: '查看搜索', fields: [], description: '查看进行中的搜索、编号及查询条件。补充需求或取消前先查看，多个候选时询问用户。', execute: async () => (await this.jobs()).slice(0, 20) },
+    ...['调整搜索', '取消搜索'].map((name): SceneTool => ({
+      name, fields: name === '调整搜索' ? ['编号','问题'] : ['编号'],
+      description: name === '调整搜索' ? '按已查到的编号，用包含原需求和新增条件的完整问题重新查询。' : '用户消息是外部观察。由你结合上下文决定是否关闭搜索；决定关闭时，按已核实的编号执行。',
+      execute: async fields => {
+        const job = (await this.jobs()).find(j => j.id === fields.编号)
+        if (!job) return { ok: false, message: '搜索已经结束或编号无效' }
+        const query = fields.问题
+        if (name === '调整搜索' && !valid(query)) return { ok: false, message: '问题须在500字内' }
+        const row = await this.tasks.update(job.id, { revision: job.revision, status: query ? 'running' : 'cancelled',
+          summary: query ? '已调整查询：' + query : 'Famila 已发起停止搜索' }, query)
+        if (this.active?.job.id === job.id) this.active.controller.abort()
+        return { taskId: row.id, status: row.status }
+      },
+    }))]
+  }
+
+  start() {
+    this.timer = setInterval(() => {
+      if (this.tick || (!this.active && !this.needsScan)) return
+      this.needsScan = false
+      this.tick = this.poll().catch(() => {
+        this.needsScan = true
+      }).finally(() => { this.tick = undefined })
+    }, 500)
+  }
+
+  private async poll() {
+    const jobs = await this.jobs()
+    const active = this.active
+    if (active) {
+      const current = jobs.find(j => j.id === active.job.id)
+      if (!current || current.revision !== active.job.revision) {
+        active.controller.abort()
+        await active.result
+        this.needsScan = true
+        this.active = undefined
+      } else if (active.outcome) {
+        await this.tasks.update(current.id, { revision: current.revision, ...active.outcome })
+        this.needsScan = true
+        this.active = undefined
+      }
+      return
+    }
+    const job = jobs[0]
+    if (!job) return
+    if (job.status === 'queued') {
+      const row = await this.tasks.update(job.id, { revision: job.revision, status: 'running', summary: '后台搜索已开始' })
+      if (row.status !== 'running' || row.revision !== job.revision + 1) return
+      job.revision = row.revision
+    }
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)])
+    const run = { job, controller, result: Promise.resolve(), outcome: undefined as Outcome | undefined }
+    this.active = run
+    run.result = (async () => {
+      try {
+        const data = await this.provider.execute({ 问题: job.query_text }, { signal, idempotencyKey: job.id + '-' + job.revision }) as any
+        signal.throwIfAborted()
+        if (data?.ok && data.sources?.length) {
+          run.outcome = { status: 'completed', summary: JSON.stringify({ query: job.query_text, summary: data.summary, sources: data.sources }).slice(0, 16000) }
+        } else run.outcome = { status: 'failed', summary: String(data?.message || '没有可核验的来源').slice(0, 1000) }
+      } catch { run.outcome = { status: 'failed', summary: '搜索中断或超时' } }
+    })()
+  }
+
+  async close() {
+    clearInterval(this.timer)
+    await this.tick
+    this.active?.controller.abort()
+    await this.active?.result
+  }
+}

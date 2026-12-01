@@ -11,7 +11,7 @@ export type SceneTool = {
   /** Optional host-side evidence check; not a model instruction or a tool call. */
   validateReply?: (input: { userMessage: string; reply: string; observations: Array<{ tool: string; result: unknown }> }) => string | undefined
   /** A returned value means completed, not merely accepted. Honor signal and idempotencyKey. */
-  execute: (fields: Record<string, string>, context: { signal: AbortSignal; idempotencyKey: string }) => Promise<unknown>
+  execute: (fields: Record<string, string>, context: { signal: AbortSignal; idempotencyKey: string; requestId?: string }) => Promise<unknown>
 }
 export type SceneActionsOptions = { tools?: SceneTool[]; maxActions?: number }
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -98,7 +98,7 @@ ${this.catalog.map(t => `${t.name}：${t.description} 参数：${t.fields.join('
       if (error) return error
     }
   }
-  async execute(scope: string, slot: number, action: SceneAction, signal: AbortSignal): Promise<string> {
+  async execute(scope: string, slot: number, action: SceneAction, signal: AbortSignal, requestId?: string): Promise<string> {
     await this.ready
     const id = digest(scope + ':' + slot)
     const signature = digest(JSON.stringify([action.name, Object.entries(action.fields).sort(([a], [b]) => a.localeCompare(b))]))
@@ -139,7 +139,7 @@ ${this.catalog.map(t => `${t.name}：${t.description} 参数：${t.fields.join('
     let abort: (() => void) | undefined
     try {
       const result = await Promise.race([
-        tool.execute(action.fields, { signal, idempotencyKey: id }),
+        tool.execute(action.fields, { signal, idempotencyKey: id, requestId }),
         new Promise<never>((_, reject) => {
           abort = () => reject(new Error('Execution deadline exceeded'))
           signal.addEventListener('abort', abort, { once: true })

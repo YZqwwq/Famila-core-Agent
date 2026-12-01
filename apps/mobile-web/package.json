@@ -1,0 +1,11 @@
+{
+  "name": "famila-mobile-web",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "start": "node server.cjs"
+  },
+  "dependencies": {
+    "fastify": "5.12.8"
+  }
+}

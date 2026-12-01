@@ -152,7 +152,7 @@ export class SceneGateway {
         if (actions >= this.maxActions) observation = '本轮行动次数已达上限，未执行。请根据已有观察返回最终剧本，如实说明未完成部分。'
         else {
           timing('action_start', round)
-          try { observation = await this.store.execute(scope, actions++, action, controller.signal) } finally { timing('action_end', round) }
+          try { observation = await this.store.execute(scope, actions++, action, controller.signal, context?.incomingEvent?.event?.batch?.events?.filter((e: any) => e.type === 'user_message').at(-1)?.id) } finally { timing('action_end', round) }
         }
         let observed: unknown = observation
         try { observed = JSON.parse(observation) } catch {}

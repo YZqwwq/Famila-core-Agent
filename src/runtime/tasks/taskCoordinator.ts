@@ -1,0 +1,65 @@
+import { createHash } from 'node:crypto'
+import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
+import type { EventPool } from '../events/eventPool'
+
+const transitions: Record<string, readonly string[]> = {
+  queued: ['running', 'cancelled'],
+  running: ['running', 'waiting_confirmation', 'completed', 'failed', 'cancelled'],
+  waiting_confirmation: ['running', 'cancelled', 'failed'],
+}
+export interface TaskInput { id: string; requestId: string; instruction: string }
+export interface TaskUpdate { revision: number; status: string; summary: string }
+
+function problem(statusCode: number, message: string) {
+  return Object.assign(new Error(message), { statusCode })
+}
+
+export class TaskCoordinator {
+  constructor(private db: HdsiDatabase, private pool: EventPool, private wake: (id: string) => void) {}
+
+  async initialize() {
+    await this.db.run('CREATE TABLE IF NOT EXISTS background_tasks (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, instruction TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL)')
+    await this.db.run('CREATE TABLE IF NOT EXISTS background_task_updates (task_id TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL, created DOUBLE PRECISION NOT NULL, PRIMARY KEY(task_id,revision))')
+  }
+
+  async create(input: TaskInput, search = false) {
+    return this.db.transaction(async query => {
+      await query("INSERT INTO background_tasks VALUES (?,?,?,0,'queued','') ON CONFLICT(id) DO NOTHING", input.id, input.requestId, input.instruction)
+      const row = (await query('SELECT * FROM background_tasks WHERE id=?', input.id)).rows[0]
+      if (row.request_id !== input.requestId || row.instruction !== input.instruction) throw problem(409, 'Task id already in use')
+      if (search) await query('INSERT INTO background_searches (id,query_text) VALUES (?,?) ON CONFLICT(id) DO NOTHING', input.id, input.instruction)
+      return row
+    })
+  }
+
+  async get(id: string) {
+    const [row] = await this.db.all('SELECT * FROM background_tasks WHERE id=?', id)
+    if (!row) throw problem(404, 'Unknown task')
+    return row
+  }
+
+  async update(id: string, input: TaskUpdate, searchQuery?: string) {
+    const result = await this.db.transaction(async query => {
+      const row = (await query('SELECT * FROM background_tasks WHERE id=?', id)).rows[0]
+      if (!row) throw problem(404, 'Unknown task')
+      if (input.revision !== row.revision) {
+        const old = (await query('SELECT status,summary FROM background_task_updates WHERE task_id=? AND revision=?', id, input.revision + 1)).rows[0]
+        if (old?.status === input.status && old.summary === input.summary) return { row }
+        throw problem(409, 'Stale task revision')
+      }
+      if (!transitions[row.status]?.includes(input.status)) throw problem(409, 'Invalid task transition')
+      if (searchQuery !== undefined) await query('UPDATE background_searches SET query_text=? WHERE id=?', searchQuery, id)
+      const revision = row.revision + 1
+      const now = Date.now()
+      await query('INSERT INTO background_task_updates VALUES (?,?,?,?,?)', id, revision, input.status, input.summary, now)
+      await query('UPDATE background_tasks SET revision=?,status=?,summary=? WHERE id=?', revision, input.status, input.summary, id)
+      const key = createHash('sha256').update(id).digest('hex')
+      const [event] = await this.pool.enqueueInTransaction(query, [{ id: 'task-' + key + '-' + revision,
+        type: 'agent_result', source: 'background_tasks', correlationId: row.request_id,
+        payload: { taskId: id, revision, status: input.status, summary: input.summary } }], now)
+      return { row: { ...row, revision, status: input.status, summary: input.summary }, event }
+    })
+    if (result.event) this.wake(result.event.id)
+    return result.row
+  }
+}

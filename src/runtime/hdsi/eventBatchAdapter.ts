@@ -136,13 +136,13 @@ export class HdsiEventBatchAdapter {
   private finish() {
     const batchId = this.active!.batch.id
     this.active = undefined
-    this.publish({ type: 'famila-batch-result', batchId })
+    this.publish({ type: 'famila-batch-result', sentAt: Date.now(), batchId })
   }
 
   reject(error: unknown) {
     if (!this.active) return
     const batchId = this.active.batch.id
     this.active = undefined
-    this.publish({ type: 'famila-batch-result', batchId, error: error instanceof Error ? error.message : 'Event group processing failed.' })
+    this.publish({ type: 'famila-batch-result', sentAt: Date.now(), batchId, error: error instanceof Error ? error.message : 'Event group processing failed.' })
   }
 }

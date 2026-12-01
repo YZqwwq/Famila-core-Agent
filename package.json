@@ -55,7 +55,8 @@
     "check:boundaries": "node scripts/check-boundaries.cjs",
     "test:smoke": "npm run build && node --test tests/*.test.cjs",
     "start": "node dist/bin/server.js",
-    "chat": "node dist/bin/chat.js"
+    "chat": "node dist/bin/chat.js",
+    "mobile:web": "node apps/mobile-web/server.cjs"
   },
   "dependencies": {
     "@langchain/anthropic": "1.1.1",

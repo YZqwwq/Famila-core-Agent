@@ -9,3 +9,4 @@ evals/companion_zh/reports/
 .env
 .env.*
 !.env.example
+.DS_Store

@@ -12,6 +12,7 @@ export interface DeliveredBubble {
 }
 
 export interface AgentRuntime {
+  getTask?(id: string): Promise<unknown>
   workbench?(patch?: Record<string, string>): Promise<unknown>
   getStatus(): { accepting: boolean; pendingRequests: number }
   sendMessage(input: { text: string; requestId?: string }, onChunk?: (chunk: StreamChunk) => void): Promise<void>
@@ -19,6 +20,7 @@ export interface AgentRuntime {
   sendEvents?(events: EventInput[]): Promise<void>
   publishEvents?(events: EventInput[]): Promise<void>
   getEvents?(): Promise<unknown>
+  getChatSnapshot?(): Promise<unknown>
   getHistory(): Promise<unknown>
   /** Omit after for live only. A cursor replays subsequent persisted bubbles first. */
   deliveries?(after: number | undefined, signal: AbortSignal): AsyncIterable<DeliveredBubble>

@@ -1,0 +1,16 @@
+plugins { id 'com.android.application' version '8.7.3' }
+
+android {
+    namespace 'app.famila.chat'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.famila.chat'
+        minSdk 26
+        targetSdk 35
+        versionCode providers.gradleProperty('familaBuild').getOrElse('1').toInteger()
+        versionName '0.1'
+        resValue 'string', 'mobile_origin', 'https://' + providers.gradleProperty('familaMobileHost').getOrElse('famila.invalid')
+    }
+}
+
+dependencies { implementation 'androidx.core:core:1.13.1' }

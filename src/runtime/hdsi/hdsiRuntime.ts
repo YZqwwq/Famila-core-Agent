@@ -9,6 +9,8 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage } from './postgres'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
+import { BackgroundSearch } from '../tasks/backgroundSearch'
+import { TaskCoordinator } from '../tasks/taskCoordinator'
 import { EventPool, eventStorageId } from '../events/eventPool'
 import type { EventInput, EventBatch } from '../events/types'
 export type { EventInput, EventKind, JsonValue } from '../events/types'
@@ -56,6 +58,9 @@ export class HdsiRuntime implements AgentRuntime {
   private drainResolved?: () => void
   private childError?: Error
   private gateway?: SceneGateway
+  private search?: BackgroundSearch
+  private tasks?: TaskCoordinator
+  getTask?: (id: string) => Promise<unknown>
   private pool?: EventPool
   private activeBatch?: EventBatch
   private progress?: { stage: string; stageStartedAt: number; lastProgressAt: number }
@@ -63,6 +68,11 @@ export class HdsiRuntime implements AgentRuntime {
     if (this.activeBatch?.id !== batchId) return
     const now = Date.now()
     this.progress = { stage, stageStartedAt: this.progress?.stage === stage ? this.progress.stageStartedAt : now, lastProgressAt: now }
+  }
+  private dispatchedAt = 0
+  private lastReceipt?: {
+    batchId: string; dispatchedAt: number; sentAt: number; receivedAt: number
+    handlingAt: number | null; settledAt: number | null
   }
   private batchTimer?: ReturnType<typeof setTimeout>
   private inspections = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>()
@@ -110,6 +120,12 @@ export class HdsiRuntime implements AgentRuntime {
       if (this.execution.mode !== 'fast' && !this.execution.upstreamBundle) {
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
         await this.pool.initialize(!!stage)
+        this.tasks = new TaskCoordinator(this.db, this.pool, id => {
+          this.pending.add(id)
+          this.scheduleBatch(0)
+        })
+        await this.tasks.initialize()
+        this.getTask = this.tasks.get.bind(this.tasks)
       }
     } catch (error) { await this.db.close(); throw error }
   }
@@ -119,7 +135,14 @@ export class HdsiRuntime implements AgentRuntime {
     let workerModel = this.options.model
     if (this.execution.sceneActions) {
       try {
-        this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), this.execution.sceneActions,
+        let actions = this.execution.sceneActions
+        const provider = actions.tools?.find(t => t.name === '搜索公开信息' && t.readOnly)
+        if (provider && this.tasks) {
+          this.search = new BackgroundSearch(this.db, this.tasks, provider)
+          await this.search.initialize()
+          actions = { ...actions, tools: [...actions.tools!.filter(t => t !== provider), ...this.search.tools()] }
+        }
+        this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
           (id, stage) => this.recordProgress(id, stage))
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
@@ -138,7 +161,13 @@ export class HdsiRuntime implements AgentRuntime {
     }
     worker.stderr?.on('data', diagnostic)
     worker.stdout?.on('data', diagnostic)
-    worker.on('message', message => { this.operations = this.operations.then(() => this.onMessage(message as any)).catch(error => this.fail(error)) })
+    worker.on('message', (message: any) => {
+      if (message.type === 'famila-batch-result' && this.activeBatch?.id === message.batchId) {
+        this.lastReceipt = { batchId: message.batchId, dispatchedAt: this.dispatchedAt,
+          sentAt: message.sentAt, receivedAt: Date.now(), handlingAt: null, settledAt: null }
+      }
+      this.operations = this.operations.then(() => this.onMessage(message)).catch(error => this.fail(error))
+    })
     worker.on('error', error => this.fail(error))
     worker.on('exit', () => { if (!this.stopping) this.fail(new Error('HDSI worker exited; persisted requests can recover on restart.')) })
     try {
@@ -160,6 +189,7 @@ export class HdsiRuntime implements AgentRuntime {
       } else {
         for (const row of await this.db.all("SELECT * FROM inbox WHERE status IN ('queued','processing') ORDER BY created,rowid")) { this.pending.add(row.id); await this.submit(row, true) }
       }
+      this.search?.start()
       return this
     } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.release(); throw error }
   }
@@ -168,6 +198,7 @@ export class HdsiRuntime implements AgentRuntime {
     return { engine: 'hdsi', executionMode: this.execution.mode ?? 'native', sceneActionsEnabled: !!this.execution.sceneActions, accepting: this.accepting && !this.childError,
       pendingRequests: this.pending.size,
       eventPool: this.pool ? { phase: this.activeBatch ? 'processing' : this.pending.size ? 'collecting' : 'idle',
+        lastReceipt: this.lastReceipt ? { ...this.lastReceipt } : null,
         activeBatchId: this.activeBatch?.id ?? null, progress: this.progress ? { ...this.progress } : null, windowMs: this.pool.windowMs } : undefined,
       ...this.state }
   }
@@ -250,6 +281,7 @@ export class HdsiRuntime implements AgentRuntime {
         const next = await this.pool!.next()
         if (next.delay !== undefined) { this.scheduleBatch(next.delay); return }
         if (!next.batch) return
+        this.dispatchedAt = Date.now()
         this.activeBatch = next.batch
         this.recordProgress(next.batch.id, 'dispatching')
         this.child?.send({ type: 'famila-event-batch', batch: next.batch })
@@ -273,8 +305,11 @@ export class HdsiRuntime implements AgentRuntime {
     if (frame.type === 'famila-batch-result') {
       const batch = this.activeBatch
       if (!batch || batch.id !== frame.batchId) throw new Error('Unexpected event batch acknowledgement.')
+      const receipt = this.lastReceipt!
+      receipt.handlingAt = Date.now()
       this.recordProgress(batch.id, 'settling')
       await this.pool!.settle(batch, frame.error)
+      receipt.settledAt = Date.now()
       for (const event of batch.events) {
         if (frame.error) this.failRequest(event.id, new Error(frame.error))
         else await this.finish(event.id)
@@ -420,6 +455,21 @@ export class HdsiRuntime implements AgentRuntime {
     this.child.send({ ...frame, id })
     return result
   }
+  async getChatSnapshot() {
+    const rows = await this.db.all(`WITH messages AS (
+      SELECT client_id AS id, text AS content, created, rowid AS seq, 'user' AS role
+      FROM inbox ${this.pool ? "WHERE kind='user_message'" : ''} ORDER BY rowid DESC LIMIT 80
+    ), replies AS (
+      SELECT CAST(rowid AS TEXT) AS id, content, created, rowid AS seq, 'assistant' AS role
+      FROM outbox ORDER BY rowid DESC LIMIT 80
+    ), recent AS (
+      SELECT * FROM messages UNION ALL SELECT * FROM replies
+      ORDER BY created DESC,role ASC,seq DESC LIMIT 80
+    ) SELECT id,content,created,role,(SELECT max(seq) FROM replies) AS cursor
+      FROM recent ORDER BY created,role DESC,seq`)
+    return { cursor: rows[0]?.cursor ?? 0, messages: rows.map(({ id, content, created, role }) => ({ id, content, created, role })) }
+  }
+
   async getHistory() {
     return { engine: 'hdsi', messages: await this.db.all(`SELECT client_id AS "requestId", text, status, created FROM inbox ${this.pool ? "WHERE kind='user_message'" : ''} ORDER BY created,rowid`),
       replies: await this.db.all('SELECT inbox_id AS "eventId", content, created FROM outbox ORDER BY created,rowid') }
@@ -443,6 +493,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      await this.search?.close()
       await this.drain()
       this.stopping = true
       if (this.batchTimer) clearTimeout(this.batchTimer)

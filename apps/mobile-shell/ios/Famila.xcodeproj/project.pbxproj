@@ -1,0 +1,111 @@
+// !$*UTF8*$!
+{
+"archiveVersion" = "1";
+"objectVersion" = "56";
+"objects" = {
+"000000000000000000000001" = {
+"isa" = "PBXFileReference";
+"lastKnownFileType" = "sourcecode.swift";
+"path" = "Famila.swift";
+"sourceTree" = "<group>";
+};
+"000000000000000000000002" = {
+"isa" = "PBXFileReference";
+"explicitFileType" = "wrapper.application";
+"path" = "Famila.app";
+"sourceTree" = "BUILT_PRODUCTS_DIR";
+};
+"000000000000000000000003" = {
+"isa" = "PBXGroup";
+"children" = ("000000000000000000000001", "000000000000000000000002");
+"sourceTree" = "<group>";
+};
+"000000000000000000000004" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "000000000000000000000001";
+};
+"000000000000000000000005" = {
+"isa" = "PBXSourcesBuildPhase";
+"files" = ("000000000000000000000004");
+"buildActionMask" = "2147483647";
+"runOnlyForDeploymentPostprocessing" = "0";
+};
+"00000000000000000000000A" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"SDKROOT" = "iphoneos";
+"IPHONEOS_DEPLOYMENT_TARGET" = "16.0";
+"SWIFT_VERSION" = "5.0";
+};
+};
+"00000000000000000000000B" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"SDKROOT" = "iphoneos";
+"IPHONEOS_DEPLOYMENT_TARGET" = "16.0";
+"SWIFT_VERSION" = "5.0";
+};
+};
+"00000000000000000000000C" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("00000000000000000000000A", "00000000000000000000000B");
+"defaultConfigurationIsVisible" = "0";
+"defaultConfigurationName" = "Release";
+};
+"000000000000000000000014" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"INFOPLIST_FILE" = "Info.plist";
+"PRODUCT_BUNDLE_IDENTIFIER" = "app.famila.chat";
+"PRODUCT_NAME" = "Famila";
+"TARGETED_DEVICE_FAMILY" = "1,2";
+"CURRENT_PROJECT_VERSION" = "1";
+"FAMILA_MOBILE_HOST" = "famila.invalid";
+};
+};
+"000000000000000000000015" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"INFOPLIST_FILE" = "Info.plist";
+"PRODUCT_BUNDLE_IDENTIFIER" = "app.famila.chat";
+"PRODUCT_NAME" = "Famila";
+"TARGETED_DEVICE_FAMILY" = "1,2";
+"CURRENT_PROJECT_VERSION" = "1";
+"FAMILA_MOBILE_HOST" = "famila.invalid";
+};
+};
+"000000000000000000000016" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("000000000000000000000014", "000000000000000000000015");
+"defaultConfigurationIsVisible" = "0";
+"defaultConfigurationName" = "Release";
+};
+"00000000000000000000001E" = {
+"isa" = "PBXNativeTarget";
+"name" = "Famila";
+"productName" = "Famila";
+"productReference" = "000000000000000000000002";
+"productType" = "com.apple.product-type.application";
+"buildPhases" = ("000000000000000000000005");
+"buildRules" = ();
+"dependencies" = ();
+"buildConfigurationList" = "000000000000000000000016";
+};
+"00000000000000000000001F" = {
+"isa" = "PBXProject";
+"mainGroup" = "000000000000000000000003";
+"targets" = ("00000000000000000000001E");
+"buildConfigurationList" = "00000000000000000000000C";
+"compatibilityVersion" = "Xcode 14.0";
+"developmentRegion" = "zh-Hans";
+"knownRegions" = ("zh-Hans", "Base");
+"projectDirPath" = "";
+"projectRoot" = "";
+};
+};
+"rootObject" = "00000000000000000000001F";
+}

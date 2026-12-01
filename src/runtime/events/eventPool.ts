@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
+import type { HdsiDatabase, Query } from '../hdsi/hdsiDatabase'
 import type { EventInput, EventBatch, StoredEvent, JsonValue } from './types'
 
 export const eventStorageId = (id: string) => 'famila-' + createHash('sha256').update(id).digest('hex').slice(0, 40)
@@ -57,30 +57,32 @@ export class EventPool {
   }
 
   async enqueue(inputs: EventInput[], now = Date.now()): Promise<StoredEvent[]> {
+    return this.db.transaction(query => this.enqueueInTransaction(query, inputs, now))
+  }
+
+  async enqueueInTransaction(query: Query, inputs: EventInput[], now: number): Promise<StoredEvent[]> {
     if (!Array.isArray(inputs) || !inputs.length || inputs.length > this.maxEvents) throw new Error('An admission must contain 1..64 events.')
     const events = inputs.map(input => normalizeEvent(input, now))
-    return this.db.transaction(async query => {
-      const count = (await query("SELECT count(*) AS n FROM inbox WHERE status IN ('queued','processing','delivered')")).rows[0].n
-      const output: StoredEvent[] = []
-      let added = 0
-      for (const event of events) {
-        const old = (await query('SELECT * FROM inbox WHERE id=?', event.id)).rows[0]
-        if (old) {
-          const stored = fromRow(old)
-          if (stored.type !== event.type || stored.source !== event.source || canonical(stored.payload) !== canonical(event.payload)
-            || stored.correlationId !== event.correlationId) throw new Error('Event id already belongs to different content.')
-          if (stored.status === 'failed') throw new Error('Previous event group failed. Use a new event id.')
-          output.push(stored)
-          continue
-        }
-        if (Number(count) + ++added > this.maxEvents) throw new Error('HDSI input queue is full.')
-        const text = event.type === 'user_message' ? (event.payload as { text: string }).text : canonical(event.payload)
-        await query("INSERT INTO inbox (id,client_id,text,status,created,kind,source,payload,occurred,correlation_id) VALUES (?,?,?,'queued',?,?,?,?,?,?)",
-          event.id, event.eventId, text, now, event.type, event.source, canonical(event.payload), Date.parse(event.occurredAt), event.correlationId ?? null)
-        output.push(event)
+    const count = (await query("SELECT count(*) AS n FROM inbox WHERE status IN ('queued','processing','delivered')")).rows[0].n
+    const output: StoredEvent[] = []
+    let added = 0
+    for (const event of events) {
+      const old = (await query('SELECT * FROM inbox WHERE id=?', event.id)).rows[0]
+      if (old) {
+        const stored = fromRow(old)
+        if (stored.type !== event.type || stored.source !== event.source || canonical(stored.payload) !== canonical(event.payload)
+          || stored.correlationId !== event.correlationId) throw new Error('Event id already belongs to different content.')
+        if (stored.status === 'failed') throw new Error('Previous event group failed. Use a new event id.')
+        output.push(stored)
+        continue
       }
-      return output
-    })
+      if (Number(count) + ++added > this.maxEvents) throw new Error('HDSI input queue is full.')
+      const text = event.type === 'user_message' ? (event.payload as { text: string }).text : canonical(event.payload)
+      await query("INSERT INTO inbox (id,client_id,text,status,created,kind,source,payload,occurred,correlation_id) VALUES (?,?,?,'queued',?,?,?,?,?,?)",
+        event.id, event.eventId, text, now, event.type, event.source, canonical(event.payload), Date.parse(event.occurredAt), event.correlationId ?? null)
+      output.push(event)
+    }
+    return output
   }
 
   async next(now = Date.now()): Promise<{ delay?: number; batch?: EventBatch }> {
