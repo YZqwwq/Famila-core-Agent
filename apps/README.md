@@ -14,7 +14,7 @@
 | FAMILA_MOBILE_PASSWORD | 单用户独立随机访问口令，至少 16 个字符 |
 | FAMILA_MOBILE_PORT | 本地监听端口，默认 4320 |
 
-将外部 HTTPS 域名反向代理到回环监听地址，流式路由 /feed 关闭代理缓冲并允许长连接。手机首次打开时输入移动访问口令。服务使用 HttpOnly、Secure、SameSite=Strict 的会话 Cookie；会话在七天后到期，移动服务重启也会清除内存中的会话。
+将外部 HTTPS 域名反向代理到回环监听地址，流式路由 /feed 关闭代理缓冲并允许长连接。仪表盘可直接打开，访问对话时需要输入移动访问口令。服务使用 HttpOnly、Secure、SameSite=Strict 的会话 Cookie；会话在七天后到期，移动服务重启也会清除内存中的会话。
 
 SSR 一次查询读取最近 80 条聊天记录和同一快照的投递游标。WebView 从该游标订阅后续回复。发送前保留一条待确认的消息及稳定 ID，重试同一条消息时由事件池去重。锁屏恢复后可重连或重新打开页面读取历史。页面在前台使用 SSE，第一版没有系统推送。
 
@@ -36,6 +36,8 @@ gradle :app:assembleDebug -PfamilaMobileHost=chat.example.com
 ## 发布原生壳更新
 
 服务器包目录为 `/srv/famila/mobile-releases`，可用 `FAMILA_MOBILE_RELEASE_DIR` 覆盖。发布工具与移动页面服务必须指向同一目录。首次安装需要包含更新检查功能的壳。壳启动后读取同源的 `/updates/android` 或 `/updates/ios`；尚未发布时返回 204，网络失败不影响聊天。版本号使用递增整数。
+
+Android 构建 3 起，除启动时自动检查外，也可以在仪表盘的「客户端发布」中点「检查更新」。发现新版本后由 App 下载，用户确认后启动系统安装器。
 
 Android 私有分发时用原签名密钥构建同包名 APK，通过 `-PfamilaBuild=2` 指定 versionCode。上传已签名 APK 后在服务器运行以下命令（将路径替换成真实包路径）。工具先写包再原子切换版本清单。客户端下载时核对大小、SHA-256、包名和构建号；系统安装器校验签名并请求安装确认。此流程针对直接分发的 APK，安装包对能访问该 HTTPS 入口的设备公开。首次安装旧客户端需要手动升级一次。
 

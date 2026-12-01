@@ -12,6 +12,9 @@ test('shell reads published versions before chat login and fetches exactly the a
   const app = mobileServer({ origin:'https://chat.example', passphrase:'fixture password only',agentUrl:'http://localhost',agentToken:'fixture', releaseDir:dir })
   try {
     assert.equal((await app.inject('/updates/android')).statusCode,204)
+    const dashboard = await app.inject({url:'/', headers:{'user-agent':'Android FamilaAndroid/ManualUpdate'}})
+    assert.match(dashboard.body, /href="\/updates\/check">检查更新/)
+    assert.doesNotMatch((await app.inject('/')).body, /href="\/updates\/check"/)
     const input = join(dir,'fixture.bin')
     await writeFile(input,'fixture package')
     await publish(dir,'android',2,input)

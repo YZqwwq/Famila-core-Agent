@@ -1,6 +1,7 @@
 const Fastify = require('fastify')
 const { randomBytes, timingSafeEqual, createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
+const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Readable } = require('node:stream')
 
@@ -25,6 +26,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, legacy = false
     if (req.method === 'POST' && req.headers.origin !== origin) return res.code(403).send()
     const key = /(?:^|; *)famila_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1]
     req.sessionExpiry = sessions.get(key) || 0
+    if (req.routeOptions.url === '/chat' && req.sessionExpiry <= Date.now()) {
+      const body = '<main class="login"><h1>Famila</h1><form id="login"><label>访问口令<input type="password" required autocomplete="current-password" id="password"></label><button>进入对话</button></form><p role="status" id="status"></p></main>'
+      return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>'))
+    }
     if (!['/', '/session', '/chat.js','/chat.css','/updates/:platform','/updates/packages/:name'].includes(req.routeOptions.url) && req.sessionExpiry <= Date.now()) return res.code(401).send()
   })
   require('./releases.cjs').releaseRoutes(app, releaseDir)
@@ -53,17 +58,32 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, legacy = false
   }
   if (legacy) app.get('/recent', loadSnapshot)
   app.get('/', async (req, res) => {
-    let body
-    if (req.sessionExpiry <= Date.now()) {
-      body = '<main class="login"><h1>Famila</h1><form id="login"><label>访问口令<input type="password" required autocomplete="current-password" id="password"></label><button>进入对话</button></form><p role="status" id="status"></p></main>'
-    } else {
+    const [agent, release] = await Promise.allSettled([
+      upstream('/health', {signal: AbortSignal.timeout(1500)}).then(async response => {
+        if (!response.ok) { await response.body?.cancel(); return false }
+        return (await response.json()).accepting === true
+      }),
+      readFile(join(releaseDir, 'android.json'), 'utf8').then(JSON.parse),
+    ])
+    const online = agent.status === 'fulfilled' && agent.value
+    const build = release.status === 'fulfilled' && release.value?.build
+    const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false }).format(new Date())
+    const body = `<main class="dashboard"><header><h1>Famila</h1><a href="/">刷新</a></header>
+      <h2>仪表盘</h2><section aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
+      <div><dt>移动服务</dt><dd class="online">在线</dd></div>
+      <div><dt>Agent</dt><dd class="${online ? 'online' : 'offline'}">${online ? '在线' : '暂不可用'}</dd></div>
+      </dl></section><section aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
+      <div><dt>Android 最新构建</dt><dd>${Number.isSafeInteger(build) ? build : '暂无版本信息'}</dd></div>
+      </dl>${(req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate') ? '<a href="/updates/check">检查更新</a>' : ''}</section><p class="checked">北京时间 ${time} 更新</p></main>`
+    return res.type('text/html').send(layout(body))
+  })
+  app.get('/chat', async (_, res) => {
       let snapshot
       try { snapshot = await loadSnapshot() }
       catch { return res.code(503).type('text/html').send(layout('<main><p>暂时无法读取对话。</p><a href="/">重新连接</a></main>')) }
       const messages = snapshot.messages.map(m => '<li class="' + (m.role === 'user' ? 'me' : 'famila') + '" data-id="' + escape(m.id) + '">'+ escape(m.content) + '</li>').join('')
-      body = '<header><h1>Famila</h1><span id="status" role="status"></span></header><ol id="messages" aria-label="对话" data-legacy="' + legacy + '" data-cursor="' + Number(snapshot.cursor) + '">' + messages + '</ol><form id="compose"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="给 Famila 发消息" required></textarea><button>发送</button></form>'
-    }
-    res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>'))
+      const body = '<header><h1>Famila</h1><span id="status" role="status"></span></header><ol id="messages" aria-label="对话" data-legacy="' + legacy + '" data-cursor="' + Number(snapshot.cursor) + '">' + messages + '</ol><form id="compose"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="给 Famila 发消息" required></textarea><button>发送</button></form>'
+      res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>'))
   })
   app.post('/say', async (req, res) => {
     const { id, text } = req.body || {}
