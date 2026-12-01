@@ -46,7 +46,7 @@ async function main() {
       const command = batch.events.find(e => e.type === 'user_message')?.payload?.text
       const drafted = body.messages.some(m => m.role === 'assistant')
       const startSearch = command === '搜索周末展览' || command === '搜索音乐会'
-      const reply = startSearch ? '我去查一下，有结果告诉你。' : '这组事件已收到。'
+      const reply = startSearch ? '行，我看看周末有哪些。' : '这组事件已收到。'
       text = JSON.stringify({ script: user ? '她把同时出现的信息放在一起看，发出：<say id="r">' + reply + '</say>。' : '她读完电脑返回的两份信息，把这次观察留在当前场景里，继续手边的事。',
         editorEffect: 'none', interaction: { seen: user, reply: user ? { mode: 'immediate', content: reply } : { mode: 'none' } }, alter: 0 })
       if (!drafted && startSearch) text = '【工具调用：搜索公开信息】\n问题：' + command + '\n【工具结束】'

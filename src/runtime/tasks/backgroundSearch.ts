@@ -5,6 +5,16 @@ import type { TaskCoordinator } from './taskCoordinator'
 type Job = { id: string; revision: number; status: string; query_text: string }
 type Outcome = { status: 'completed' | 'failed'; summary: string }
 
+// Match affirmative claims at a clause boundary. A future or negated lookup
+// ("等我查到了再告诉你", "还没查到") is an ordinary acknowledgement.
+function claimsPendingSearchResult(reply: string) {
+  const claim = /^(?:我(?:这边)?|这边)?(?:刚刚|刚才|刚|已经|总算|终于)?(?:查到|搜到|查完|搜完|查证|核实)了|^(?:这次的?|刚才的?)?(?:搜索结果|查询结果|网页|官网)(?:上)?(?:显示|写着|写的是)|^(?:搜索|查询)结果(?:是|如下|已经出来了|出来了)/
+  return reply.split(/[，,。！!；;：:\n]/u).some(part => {
+    const clause = part.trim()
+    return !/[?？]|(?:再|就)(?:跟你说|告诉你|发给你|回你)/u.test(clause) && claim.test(clause)
+  })
+}
+
 export class BackgroundSearch {
   private timer?: ReturnType<typeof setInterval>
   private needsScan = true
@@ -24,10 +34,10 @@ export class BackgroundSearch {
     const valid = (query: string) => query.trim().length > 0 && query.length <= 500
     return [{
       name: this.provider.name, fields: ['问题'],
-      description: '后台搜索公开信息，只提交必要的公开查询。受理后可以继续聊天；来源与结果另行到达。此刻只可告知已受理。',
+      description: '后台搜索公开信息，只提交必要的公开查询。受理表示搜索正在等待结果，来源与结果另行到达。此时可以照常接话或保持沉默。',
       validateReply: input => {
         if (input.observations.some(o => o.tool === this.provider.name && (o.result as any)?.accepted)) {
-          if (input.reply && !['我去查一下，有结果告诉你。', '已开始查询。'].includes(input.reply.trim())) return '搜索已受理，尚无结果。本幕可以沉默或仅回复“我去查一下，有结果告诉你。”'
+          if (claimsPendingSearchResult(input.reply)) return '本次搜索只收到受理回执，结果还未返回。请根据眼前已有的信息重新决定如何接话。'
           return
         }
         if (input.observations.some(o => ['调整搜索','取消搜索','查看搜索'].includes(o.tool))) return

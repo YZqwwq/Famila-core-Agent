@@ -83,3 +83,15 @@ test('wttr forecast: selected local date, 3-hour evidence, tonight filtering, ra
   const misplaced = createLivingTools({ weatherProvider: 'wttr', fetch: async url => url.includes('geocoding') ? mock(url) : response({ nearest_area: [{ latitude: '40', longitude: '116' }], weather: [] }) })[0]
   assert.equal((await misplaced.execute({ '城市': '杭州', '日期': '明天' }, ctx())).ok, false)
 })
+test('pending background search accepts conversational replies and rejects premature result claims', () => {
+  const { BackgroundSearch } = require('../dist/runtime/tasks/backgroundSearch')
+  const [tool] = new BackgroundSearch(null, null, { name: '搜索公开信息' }).tools()
+  const check = reply => tool.validateReply({ userMessage: '搜索周末展览', reply,
+    observations: [{ tool: tool.name, result: { accepted: true } }] })
+  for (const reply of ['', '行，我看看周六晚上的', '离地铁近一点，对吧？', '还没查到。', '等我查到了再告诉你。']) {
+    assert.equal(check(reply), undefined, reply)
+  }
+  for (const reply of ['查到了，九点关门。', '嗯，我刚搜到了三家。', '官网上写着九点关门。']) {
+    assert.match(check(reply), /还未返回/)
+  }
+})
