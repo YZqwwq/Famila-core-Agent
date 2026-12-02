@@ -2,6 +2,7 @@ const byId = id => document.getElementById(id)
 const statusText = text => { const el = byId('status'); if (el) el.textContent = text }
 const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? '{}' : JSON.stringify(body) })
 
+const CHECK_SVG = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.2 8.7 5.3 11.8 11.4 4.8M7.5 11.8 13.8 4.8"/></svg>'
 const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
 const STAGE_LABELS = {
   dispatching: '派发批次中',
@@ -19,18 +20,18 @@ const STAGE_LABELS = {
   settling: '落库结算中',
 }
 const ACTIVITY_LABELS = {
-  dispatching: '准备回复中…',
-  preparing: '准备回复中…',
-  scene_received: '正在思考…',
-  model_request: '正在思考…',
-  model_wait: '正在思考…',
-  model_headers: '正在组织回复…',
-  model_body_complete: '正在整理回复…',
+  dispatching: '对方正在准备…',
+  preparing: '对方正在准备…',
+  scene_received: '对方正在思考…',
+  model_request: '对方正在思考…',
+  model_wait: '对方正在思考…',
+  model_headers: '对方正在输入…',
+  model_body_complete: '对方正在输入…',
   action_start: '正在执行动作…',
   action_end: '正在整理结果…',
-  scene_complete: '正在整理回复…',
-  processing: '正在整理回复…',
-  checking_commit: '正在确认送达…',
+  scene_complete: '对方正在输入…',
+  processing: '对方正在输入…',
+  checking_commit: '即将送达…',
   settling: '即将送达…',
 }
 const TASK_STATUS_LABELS = {
@@ -135,7 +136,18 @@ function renderRichText(container, rawText) {
   if (last < text.length) appendInlineFormatted(container, text.slice(last))
 }
 
-async function copyText(text, btn) {
+let toastTimer = null
+function showToast(message) {
+  const el = byId('toast')
+  if (!el) return
+  el.textContent = message
+  el.hidden = false
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { el.hidden = true }, 1500)
+}
+
+async function copyText(text) {
+  if (!text) return
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text)
@@ -149,11 +161,7 @@ async function copyText(text, btn) {
       document.execCommand('copy')
       area.remove()
     }
-    if (btn) {
-      const prev = btn.textContent
-      btn.textContent = '已复制'
-      setTimeout(() => { btn.textContent = prev }, 1400)
-    }
+    showToast('已复制消息')
   } catch {}
 }
 
@@ -192,8 +200,25 @@ if (byId('dashboard')) {
   const renderDetails = data => {
     const agentEl = byId('agent-state')
     if (agentEl) {
-      agentEl.textContent = data.agentOnline ? '在线' : '暂不可用'
+      agentEl.textContent = ''
+      const dot = document.createElement('span')
+      dot.className = 'state-dot'
+      agentEl.append(dot, document.createTextNode(data.agentOnline ? '在线' : '暂不可用'))
       agentEl.className = data.agentOnline ? 'online' : 'offline'
+    }
+    const bannerDot = byId('banner-dot')
+    const bannerSub = byId('banner-sub')
+    const activeTasks = Array.isArray(data.tasks) ? data.tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
+    const taskDot = byId('tab-task-dot')
+    if (taskDot) taskDot.hidden = activeTasks.length === 0
+    if (bannerDot) {
+      bannerDot.className = 'presence-dot ' + (!data.agentOnline ? 'offline' : (data.runtime?.phase === 'processing' ? 'busy' : 'online'))
+    }
+    if (bannerSub) {
+      if (!data.agentOnline) bannerSub.textContent = '暂不可用'
+      else if (data.runtime?.phase === 'processing') bannerSub.textContent = '正在处理消息…'
+      else if (activeTasks.length) bannerSub.textContent = `在线 · ${activeTasks.length} 个后台任务进行中`
+      else bannerSub.textContent = '在线 · 随时可聊'
     }
     const buildEl = byId('android-build')
     if (buildEl) buildEl.textContent = data.androidBuild !== null ? String(data.androidBuild) : '暂无版本信息'
@@ -206,10 +231,11 @@ if (byId('dashboard')) {
 
     const rt = data.runtime
     const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (data.agentOnline ? '在线' : '离线')
-    const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '无进行中阶段'
+    const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '待命中'
     const stageElapsed = rt?.progress?.stageStartedAt ? formatDuration(Math.max(0, (data.checkedAt || Date.now()) - rt.progress.stageStartedAt)) : ''
 
     const rtSection = document.createElement('section')
+    rtSection.className = 'card'
     const rtTitle = document.createElement('h3')
     rtTitle.textContent = '运行状态'
     const rtDl = document.createElement('dl')
@@ -222,6 +248,7 @@ if (byId('dashboard')) {
     container.append(rtSection)
 
     const latSection = document.createElement('section')
+    latSection.className = 'card'
     const latTitle = document.createElement('h3')
     latTitle.textContent = '最近一次回复耗时'
     latSection.append(latTitle)
@@ -246,6 +273,7 @@ if (byId('dashboard')) {
     container.append(latSection)
 
     const taskSection = document.createElement('section')
+    taskSection.className = 'card'
     const taskTitle = document.createElement('h3')
     taskTitle.textContent = '后台任务'
     taskSection.append(taskTitle)
@@ -302,13 +330,14 @@ if (byId('dashboard')) {
 
   const refreshStatus = async (manual = false) => {
     if (!authenticated || (document.hidden && !manual)) return
-    if (manual && refreshLink) refreshLink.textContent = '刷新中…'
+    const label = refreshLink?.querySelector('span')
+    if (manual && label) label.textContent = '刷新中…'
     try {
       const response = await fetch('/api/status')
       if (response.status === 401) return location.reload()
       if (response.ok) renderDetails(await response.json())
     } catch {}
-    finally { if (manual && refreshLink) refreshLink.textContent = '刷新' }
+    finally { if (manual && label) label.textContent = '刷新' }
   }
 
   if (authenticated && refreshLink) {
@@ -323,46 +352,64 @@ if (byId('dashboard')) {
 
 if (byId('compose')) {
   const list = byId('messages'), input = byId('text'), button = byId('compose').querySelector('button')
-  const jumpBtn = byId('jump-bottom'), activityEl = byId('activity')
+  const jumpBtn = byId('jump-bottom'), activityEl = byId('activity'), presenceDot = byId('presence-dot'), taskDot = byId('tab-task-dot')
   const seen = new Set()
   const rawContents = new WeakMap()
   let lastDayKey = ''
+  let lastRole = ''
+  let lastCreated = 0
   let latestCursor = Number(list.dataset.cursor) || 0
   let feed = null
   let fastPollUntil = 0
 
-  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 88
+  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 92
   const scrollToBottom = (smooth = false) => {
     list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
     if (jumpBtn) jumpBtn.hidden = true
   }
 
+  const attachCopyHandler = (item, bubble) => {
+    bubble.addEventListener('click', event => {
+      if (event.target.closest('a')) return
+      const sel = window.getSelection ? window.getSelection().toString() : ''
+      if (sel) return
+      copyText(rawContents.get(item) || '')
+    })
+  }
+
   const maybeInsertDayDivider = (created, beforeNode) => {
     const key = formatDayKey(created)
-    if (!key || key === lastDayKey) return
+    if (!key || key === lastDayKey) return false
     lastDayKey = key
     const divider = document.createElement('li')
     divider.className = 'day-divider'
     divider.textContent = formatDayLabel(key)
     if (beforeNode) list.insertBefore(divider, beforeNode)
     else list.append(divider)
+    return true
   }
 
   const hydrateExisting = () => {
     const items = Array.from(list.children)
     for (const item of items) {
       if (!item.dataset.id) continue
-      seen.add(item.className + '/' + item.dataset.id)
+      const role = item.classList.contains('me') ? 'me' : 'famila'
+      seen.add(role + '/' + item.dataset.id)
       const created = Number(item.dataset.created) || 0
-      maybeInsertDayDivider(created, item)
+      const brokeDay = maybeInsertDayDivider(created, item)
+      if (!brokeDay && lastRole === role && (!created || !lastCreated || Math.abs(created - lastCreated) < 300000)) {
+        item.classList.add('grouped')
+      }
+      lastRole = role
+      lastCreated = created
       const textEl = item.querySelector('.msg-text')
       if (textEl) {
         const raw = textEl.textContent || ''
         rawContents.set(item, raw)
         renderRichText(textEl, raw)
       }
-      const copyBtn = item.querySelector('.copy-btn')
-      if (copyBtn) copyBtn.onclick = () => copyText(rawContents.get(item) || '', copyBtn)
+      const bubble = item.querySelector('.bubble')
+      if (bubble) attachCopyHandler(item, bubble)
     }
   }
 
@@ -371,17 +418,26 @@ if (byId('compose')) {
     if (seen.has(key)) return false
     seen.add(key)
     const shouldStick = forceScroll || nearBottom()
-    maybeInsertDayDivider(created)
+    const brokeDay = maybeInsertDayDivider(created)
     const node = document.createElement('li')
-    node.className = role
+    node.className = `msg ${role} fresh`
+    if (!brokeDay && lastRole === role && (!created || !lastCreated || Math.abs(created - lastCreated) < 300000)) {
+      node.classList.add('grouped')
+    }
+    lastRole = role
+    lastCreated = created
     node.dataset.id = id
     node.dataset.created = String(created || 0)
     rawContents.set(node, content)
+
+    const bubble = document.createElement('div')
+    bubble.className = 'bubble'
     const textEl = document.createElement('div')
     textEl.className = 'msg-text'
     renderRichText(textEl, content)
-    node.append(textEl)
-    const meta = document.createElement('div')
+    bubble.append(textEl)
+
+    const meta = document.createElement('span')
     meta.className = 'msg-meta'
     const clock = formatClock(created)
     if (clock) {
@@ -389,14 +445,11 @@ if (byId('compose')) {
       time.textContent = clock
       meta.append(time)
     }
-    const copyBtn = document.createElement('button')
-    copyBtn.type = 'button'
-    copyBtn.className = 'copy-btn'
-    copyBtn.setAttribute('aria-label', '复制')
-    copyBtn.textContent = '复制'
-    copyBtn.onclick = () => copyText(content, copyBtn)
-    meta.append(copyBtn)
-    node.append(meta)
+    if (role === 'me') meta.insertAdjacentHTML('beforeend', CHECK_SVG)
+    bubble.append(meta)
+    attachCopyHandler(node, bubble)
+
+    node.append(bubble)
     list.append(node)
     if (shouldStick) scrollToBottom(false)
     else if (jumpBtn && role === 'famila') jumpBtn.hidden = false
@@ -411,9 +464,13 @@ if (byId('compose')) {
   }, { passive: true })
   if (jumpBtn) jumpBtn.onclick = () => scrollToBottom(true)
 
+  const syncSendButton = () => {
+    button.classList.toggle('empty', !input.value.trim())
+  }
   const autoResize = () => {
     input.style.height = 'auto'
-    input.style.height = Math.min(input.scrollHeight, 128) + 'px'
+    input.style.height = Math.min(input.scrollHeight, 120) + 'px'
+    syncSendButton()
   }
   input.addEventListener('input', autoResize)
   input.addEventListener('keydown', event => {
@@ -423,6 +480,7 @@ if (byId('compose')) {
       byId('compose').requestSubmit()
     }
   })
+  syncSendButton()
 
   const syncMissed = async () => {
     try {
@@ -444,7 +502,7 @@ if (byId('compose')) {
     feed = new EventSource('/feed?after=' + latestCursor)
     feed.onopen = () => statusText('')
     feed.onerror = () => {
-      statusText('正在重新连接…')
+      statusText('重连中…')
       if (feed && feed.readyState === EventSource.CLOSED) {
         setTimeout(() => { if (!document.hidden) { syncMissed(); connectFeed() } }, 1500)
       }
@@ -465,7 +523,7 @@ if (byId('compose')) {
     const poll = async () => {
       try {
         if (!document.hidden) await syncMissed()
-      } catch { statusText('正在重新连接…') }
+      } catch { statusText('重连中…') }
       finally { setTimeout(poll, 5000) }
     }
     setTimeout(poll, 1000)
@@ -498,26 +556,33 @@ if (byId('compose')) {
         const data = await response.json()
         const parts = []
         const activeTasks = Array.isArray(data.tasks) ? data.tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
+        if (taskDot) taskDot.hidden = activeTasks.length === 0
+        let stateKind = 'online'
         if (!data.agentOnline) {
-          parts.push('Agent 暂不可用')
+          parts.push('暂不可用')
+          stateKind = 'offline'
         } else {
           const rt = data.runtime
           if (rt?.phase === 'processing' || rt?.progress?.stage) {
-            parts.push(ACTIVITY_LABELS[rt?.progress?.stage] || '正在处理中…')
+            parts.push(ACTIVITY_LABELS[rt?.progress?.stage] || '对方正在输入…')
             busy = true
+            stateKind = 'busy'
           } else if (rt?.phase === 'collecting' || (rt?.pendingRequests || 0) > 0) {
             parts.push('正在接收消息…')
             busy = true
+            stateKind = 'busy'
           }
           if (activeTasks.length) {
             const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
-            parts.push(waiting ? `${waiting} 个任务待确认` : `${activeTasks.length} 个后台任务进行中`)
+            parts.push(waiting ? `${waiting} 个任务待确认` : `${activeTasks.length} 个后台任务`)
             busy = true
+            if (stateKind === 'online') stateKind = 'busy'
           }
         }
+        if (presenceDot) presenceDot.className = 'presence-dot ' + stateKind
         if (activityEl) {
-          activityEl.textContent = parts.join(' · ')
-          activityEl.classList.toggle('busy', busy)
+          activityEl.textContent = parts.length ? parts.join(' · ') : '在线'
+          activityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
         }
       }
     } catch {}
@@ -547,10 +612,10 @@ if (byId('compose')) {
       pending = null
       input.value = ''
       autoResize()
-      statusText('已送达')
+      statusText('')
       fastPollUntil = Date.now() + 20000
       pollActivity()
-    } catch { statusText('尚未确认送达，可点发送重试。') }
+    } catch { statusText('发送失败，可重试') }
     finally { button.disabled = input.disabled = false }
   }
 }
