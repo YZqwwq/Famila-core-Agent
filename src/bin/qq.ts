@@ -159,10 +159,23 @@ async function deliveries() {
 
 async function main() {
   if (!appId || !secret || !bindCode || bindCode.length < 12 || !process.env.FAMILA_API_TOKEN) throw Error('Incomplete QQ adapter configuration')
-  const { connection, connect_timeout, ...config } = postgresConfig(databaseStage())
-  db = new (require('pg').Pool)({ ...config, options: '-c search_path=' + connection.search_path, connectionTimeoutMillis: connect_timeout * 1000 })
+  const { connection, connect_timeout, keep_alive: _ka, idle_timeout: _it, max_lifetime: _ml, ...config } = postgresConfig(databaseStage())
+  db = new (require('pg').Pool)({ ...config, options: '-c search_path=' + connection.search_path, connectionTimeoutMillis: connect_timeout * 1000, keepAlive: true, keepAliveInitialDelayMillis: 30000 })
+  db.on('error', (error: Error) => console.warn('QQ database pool client error:', error.message))
   const lock = await db.connect()
+  const failLock = (error: unknown) => {
+    console.error('QQ advisory lock connection lost:', error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
+  lock.on('error', failLock)
+  lock.on('end', () => failLock(new Error('lock connection ended')))
   if (!(await lock.query('SELECT pg_try_advisory_lock(197801,2) AS ok')).rows[0].ok) throw Error('QQ adapter already running')
+  let probing = false
+  setInterval(() => {
+    if (probing) return
+    probing = true
+    void lock.query('SELECT 1').catch(failLock).finally(() => { probing = false })
+  }, 45000).unref()
   await db.query(`CREATE TABLE IF NOT EXISTS qq_owner(app text PRIMARY KEY,openid text NOT NULL);
     CREATE TABLE IF NOT EXISTS qq_message(request text PRIMARY KEY,app text NOT NULL,msg text NOT NULL,openid text NOT NULL,content text NOT NULL,
       received timestamptz DEFAULT now(),retry_at timestamptz DEFAULT now(),admitted boolean DEFAULT false,closed boolean DEFAULT false,

@@ -17,16 +17,47 @@ export class HdsiDatabase {
     }, async () => db.close())
   }
 
-  static async postgres(stage: DatabaseStage, onError: (e: Error) => void) {
-    const { connection, connect_timeout, ...config } = postgresConfig(stage)
-    const client = new (require('pg').Client)({ ...config, options: '-c search_path=' + connection.search_path, connectionTimeoutMillis: connect_timeout * 1000 })
-    client.on('error', onError)
+  static async postgres(stage: DatabaseStage, onError: (e: Error) => void, options?: { heartbeatMs?: number }) {
+    const { connection, connect_timeout, keep_alive: _ka, idle_timeout: _it, max_lifetime: _ml, ...config } = postgresConfig(stage)
+    const client = new (require('pg').Client)({
+      ...config,
+      options: '-c search_path=' + connection.search_path,
+      connectionTimeoutMillis: connect_timeout * 1000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 30000,
+    })
+    let closed = false
+    let failed = false
+    let heartbeat: ReturnType<typeof setInterval> | undefined
+    const reportFailure = (error: unknown) => {
+      if (closed || failed) return
+      failed = true
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
+      onError(error instanceof Error ? error : new Error(String(error)))
+    }
+    client.on('error', reportFailure)
+    client.on('end', () => reportFailure(new Error('PostgreSQL connection ended unexpectedly.')))
     await client.connect()
-    return new HdsiDatabase(async (sql, ...values) => {
+    const db = new HdsiDatabase(async (sql, ...values) => {
       let n = 0
       const result = await client.query(sql.replace(/\?/g, () => '$' + ++n), values)
       return { rows: result.rows, changes: result.rowCount }
-    }, () => client.end())
+    }, async () => {
+      closed = true
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
+      try { await client.end() } catch {}
+    })
+    const intervalMs = options?.heartbeatMs ?? 45000
+    if (intervalMs > 0) {
+      let probing = false
+      heartbeat = setInterval(() => {
+        if (closed || failed || probing) return
+        probing = true
+        void db.run('SELECT 1').catch(reportFailure).finally(() => { probing = false })
+      }, intervalMs)
+      heartbeat.unref()
+    }
+    return db
   }
 
   private serial<T>(action: () => Promise<T>) {

@@ -26,6 +26,7 @@ export interface AgentRuntime {
   /** Omit after for live only. A cursor replays subsequent persisted bubbles first. */
   deliveries?(after: number | undefined, signal: AbortSignal): AsyncIterable<DeliveredBubble>
   interrupt(): { message: string }
+  onFatal?(listener: (error: Error) => void): () => void
   drain(): Promise<void>
   close(): Promise<void>
 }

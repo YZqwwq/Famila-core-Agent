@@ -26,7 +26,7 @@ export function postgresConfig(stage: DatabaseStage) {
   return { host, port, user, database, password: required(prefix + 'PASSWORD'),
     ssl: { ca: readFileSync(required('FAMILA_PG_CA_FILE'), 'utf8'), rejectUnauthorized: true,
       checkServerIdentity: (_name: string, certificate: Parameters<typeof checkServerIdentity>[1]) => checkServerIdentity(host, certificate) },
-    connection: { search_path: 'famila' }, connect_timeout: 8 }
+    connection: { search_path: 'famila' }, connect_timeout: 8, keep_alive: 30, idle_timeout: 300, max_lifetime: 1800 }
 }
 
 // Minato 2.7 inspects public even when PostgreSQL creates the tables in search_path.

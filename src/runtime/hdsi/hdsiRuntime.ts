@@ -57,6 +57,8 @@ export class HdsiRuntime implements AgentRuntime {
   private draining?: Promise<void>
   private drainResolved?: () => void
   private childError?: Error
+  private fatalListeners = new Set<(error: Error) => void>()
+  private fatalNotified = false
   private gateway?: SceneGateway
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
@@ -426,7 +428,27 @@ export class HdsiRuntime implements AgentRuntime {
     for (const subscriber of this.subscribers.get(id) ?? []) subscriber.reject(error)
     this.subscribers.delete(id)
   }
-  private fail(error: Error) { this.childError = error; this.wakeDeliveryReaders(); this.accepting = false; this.drainResolved?.(); for (const id of this.subscribers.keys()) this.failRequest(id, error); for (const pending of this.inspections.values()) pending.reject(error); this.inspections.clear() }
+  onFatal(listener: (error: Error) => void) {
+    this.fatalListeners.add(listener)
+    if (this.childError && !this.stopping) queueMicrotask(() => { if (this.fatalListeners.has(listener)) listener(this.childError!) })
+    return () => { this.fatalListeners.delete(listener) }
+  }
+  private fail(error: Error) {
+    const first = !this.childError
+    if (first) this.childError = error
+    this.wakeDeliveryReaders()
+    this.accepting = false
+    this.drainResolved?.()
+    for (const id of this.subscribers.keys()) this.failRequest(id, error)
+    for (const pending of this.inspections.values()) pending.reject(error)
+    this.inspections.clear()
+    if (!this.stopping && !this.fatalNotified) {
+      this.fatalNotified = true
+      for (const listener of [...this.fatalListeners]) {
+        try { listener(this.childError!) } catch {}
+      }
+    }
+  }
   async evaluate(command: 'snapshot' | 'compact' | 'restrict-context'): Promise<any> {
     if (!this.execution.evaluation) throw new Error('Evaluation access is disabled.')
     return this.workerQuery({ type: 'famila-evaluation', command })
@@ -501,7 +523,11 @@ export class HdsiRuntime implements AgentRuntime {
       if (this.batchTimer) clearTimeout(this.batchTimer)
       this.wakeDeliveryReaders()
       if (this.child?.connected) {
-        const exited = new Promise<void>(resolvePromise => this.child!.once('exit', () => resolvePromise()))
+        const exited = new Promise<void>(resolvePromise => {
+          const force = setTimeout(() => { this.child?.kill(); resolvePromise() }, 3000)
+          force.unref()
+          this.child!.once('exit', () => { clearTimeout(force); resolvePromise() })
+        })
         this.child.send({ type: 'famila-stop' })
         await exited
       }
