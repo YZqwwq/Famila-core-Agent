@@ -201,18 +201,18 @@ async function main() {
     })
     try {
       const mobileUrl = await mobile.listen({host:'127.0.0.1',port:0})
-      const dashboard = await mobile.inject('/')
+      const dashboard = await mobile.inject('/dashboard')
       assert.equal(dashboard.statusCode, 200)
       assert.match(dashboard.body, /仪表盘/)
       assert.doesNotMatch(dashboard.body, /访问口令/)
-      assert.equal((await mobile.inject('/chat')).statusCode, 401)
+      assert.equal((await mobile.inject('/')).statusCode, 401)
       assert.equal((await mobile.inject('/feed')).statusCode, 401)
       const login = await mobile.inject({method:'POST',url:'/session',headers:{origin},payload:{password:marker}})
       assert.equal(login.statusCode, 204)
       const cookie = login.headers['set-cookie'].split(';')[0]
       const headers = { cookie, origin }
-      assert.match((await mobile.inject({url:'/', headers})).body, /服务状态/)
-      const page = () => mobile.inject({url:'/chat', headers})
+      assert.match((await mobile.inject({url:'/dashboard', headers})).body, /服务状态/)
+      const page = () => mobile.inject({url:'/', headers})
       const cursor = (await page()).body.match(/data-cursor="(\d+)"/)[1]
       const payload = { id: randomUUID(), text: 'mobile <test> ' + marker }
       for (let i = 0; i < 2; i++) assert.equal((await mobile.inject({method:'POST',url:'/say',headers,payload})).statusCode, 202)

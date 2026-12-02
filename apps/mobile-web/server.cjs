@@ -10,11 +10,11 @@ const digest = value => createHash('sha256').update(value).digest()
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
 const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#17212b" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
-const ICON_CHAT = '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C6.48 3 2 6.86 2 11.6c0 2.55 1.3 4.84 3.37 6.42-.14 1.18-.6 2.34-1.26 3.16-.18.22-.03.56.26.53 1.78-.19 3.45-.86 4.73-1.74.92.25 1.9.39 2.9.39 5.52 0 10-3.86 10-8.6S17.52 3 12 3Z"/></svg>'
-const ICON_STATUS = '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>'
 const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6c-.5-.24-1.06.2-.93.74l1.9 6.26c.08.28.32.48.61.51L14 12l-9.02.89c-.29.03-.53.23-.61.51l-1.9 6.26c-.13.54.43.98.93.74Z"/></svg>'
 const ICON_CHECK = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.2 8.7 5.3 11.8 11.4 4.8M7.5 11.8 13.8 4.8"/></svg>'
 const ICON_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>'
+const ICON_BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M15 18l-6-6 6-6"/></svg>'
+const ICON_CHEVRON = '<svg class="chevron-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 18l6-6-6-6"/></svg>'
 
 const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
 const STAGE_LABELS = {
@@ -70,13 +70,6 @@ function summarizeTask(summary) {
     }
   } catch {}
   return text.slice(0, 160)
-}
-
-function renderTabbar(active) {
-  return `<nav class="tabbar" aria-label="主导航">
-    <a href="/chat" class="${active === 'chat' ? 'active' : ''}"${active === 'chat' ? ' aria-current="page"' : ''}>${ICON_CHAT}<span class="tab-label">对话</span></a>
-    <a href="/" class="${active === 'dashboard' ? 'active' : ''}"${active === 'dashboard' ? ' aria-current="page"' : ''}><span class="tab-icon-wrap">${ICON_STATUS}<span id="tab-task-dot" class="tab-dot" hidden></span></span><span class="tab-label">状态</span></a>
-  </nav>`
 }
 
 function renderDashboardDetails(status) {
@@ -165,11 +158,12 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     const session = parseSession(req.headers.cookie)
     req.sessionExpiry = session.expiry
     req.sessionNonce = session.nonce
-    if (req.routeOptions.url === '/chat' && req.sessionExpiry <= Date.now()) {
-      const body = `<main class="login"><div class="login-card"><div class="avatar avatar-lg" aria-hidden="true">F</div><h1>Famila</h1><p class="login-hint">输入移动访问口令，开启与法弥拉的私人对话</p><form id="login"><label class="field"><span>访问口令</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入口令"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p></div></main>${renderTabbar('chat')}`
+    const route = req.routeOptions.url
+    if ((route === '/' || route === '/chat') && req.sessionExpiry <= Date.now()) {
+      const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">F</a><h1>Famila</h1><p class="login-hint">输入移动访问口令，进入与法弥拉的私人对话</p><form id="login"><label class="field"><span>访问口令</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入口令"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态与管理</a></div></main>`
       return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-login'))
     }
-    if (!['/', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(req.routeOptions.url) && req.sessionExpiry <= Date.now()) return res.code(401).send()
+    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(route) && req.sessionExpiry <= Date.now()) return res.code(401).send()
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
@@ -253,39 +247,46 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
   })
   app.get('/api/status', async () => collectStatus(true))
 
-  app.get('/', async (req, res) => {
-    const authenticated = req.sessionExpiry > Date.now()
-    const status = await collectStatus(authenticated)
-    const time = formatClockFull(status.checkedAt)
-    const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
-    const details = authenticated
-      ? renderDashboardDetails(status)
-      : '<section class="card unlock-card"><p>前往对话完成身份验证后，这里将实时显示处理阶段、回复耗时与后台任务。</p><a class="btn-link" href="/chat">进入对话</a></section>'
-    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">退出登录</button>' : ''
-    const body = `<header class="top-bar dash-bar"><div class="bar-title"><h1>仪表盘</h1></div><a href="/" id="refresh-status" class="icon-btn" aria-label="刷新">${ICON_REFRESH}<span>刷新</span></a></header>
-      <main class="dashboard" id="dashboard" data-auth="${authenticated ? '1' : '0'}">
-      <div class="profile-banner"><div class="avatar avatar-md" aria-hidden="true">F<span class="presence-dot ${status.agentOnline ? 'online' : 'offline'}" id="banner-dot"></span></div><div class="profile-info"><strong>Famila</strong><span id="banner-sub">${status.agentOnline ? '在线 · 随时可聊' : '暂不可用'}</span></div><a class="pill-cta" href="/chat">发消息</a></div>
-      <section class="card" aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
-      <div><dt>移动服务</dt><dd class="online" id="mobile-state"><span class="state-dot"></span>在线</dd></div>
-      <div><dt>Agent</dt><dd class="${status.agentOnline ? 'online' : 'offline'}" id="agent-state"><span class="state-dot"></span>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
-      </dl></section><div id="dashboard-details">${details}</div><section class="card" aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
-      <div><dt>Android 最新构建</dt><dd id="android-build">${status.androidBuild !== null ? status.androidBuild : '暂无版本信息'}</dd></div>
-      </dl><div class="actions-row">${manualUpdate ? '<a class="action-link" href="/updates/check">检查更新</a>' : ''}${logoutControl}</div></section><p class="checked" id="checked-time">北京时间 ${time} 更新</p></main>${renderTabbar('dashboard')}`
-    return res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-dashboard'))
-  })
-
-  app.get('/chat', async (_, res) => {
-    let snapshot
+  async function renderChatPage(_, res) {
+    let snapshot = null
+    let unavailable = false
     try { snapshot = await loadSnapshot() }
-    catch { return res.code(503).type('text/html').send(layout(`<main class="error-page"><div class="login-card"><p>暂时无法读取对话。</p><a class="btn-link" href="/chat">重新连接</a></div></main>${renderTabbar('chat')}`, '', 'page-login')) }
+    catch { unavailable = true; snapshot = { cursor: 0, messages: [] } }
     const messages = snapshot.messages.map(m => {
       const created = Number(m.created) || 0
       const clock = formatClock(created)
       const isMe = m.role === 'user'
       return '<li class="msg ' + (isMe ? 'me' : 'famila') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + (isMe ? ICON_CHECK : '') + '</span></div></li>'
     }).join('')
-    const body = `<header class="top-bar chat-header"><div class="contact-head"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot online" id="presence-dot"></span></div><div class="chat-title"><h1>Famila</h1><span id="activity" class="activity" role="status">在线</span></div></div><span id="status" class="conn-pill" role="status"></span></header><div class="chat-stage"><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${messages}</ol><button type="button" id="jump-bottom" class="jump-bottom" hidden>有新消息 ↓</button><div id="toast" class="toast" role="status" hidden></div></div><form id="compose" class="composer"><div class="input-pill"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea></div><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></form>${renderTabbar('chat')}`
-    res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
+    const offlineNotice = unavailable
+      ? '<li class="system-notice" id="offline-notice"><strong>Agent 服务当前不可用</strong><span>后端主程序可能处于离线或重启状态，点击上方头像可查看服务详情。</span><a href="/">重新连接</a></li>'
+      : ''
+    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点头像查看状态' : '在线'}</span></div></a><span id="status" class="conn-pill" role="status"></span></header><div class="chat-stage"><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${messages}</ol><button type="button" id="jump-bottom" class="jump-bottom" hidden>有新消息 ↓</button><div id="toast" class="toast" role="status" hidden></div></div><form id="compose" class="composer"><div class="input-pill"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea></div><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></form>`
+    return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
+  }
+
+  app.get('/', renderChatPage)
+  app.get('/chat', renderChatPage)
+
+  app.get('/dashboard', async (req, res) => {
+    const authenticated = req.sessionExpiry > Date.now()
+    const status = await collectStatus(authenticated)
+    const time = formatClockFull(status.checkedAt)
+    const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
+    const details = authenticated
+      ? renderDashboardDetails(status)
+      : '<section class="card unlock-card"><p>前往对话完成身份验证后，这里将实时显示处理阶段、回复耗时与后台任务。</p><a class="btn-link" href="/">进入对话</a></section>'
+    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">退出登录</button>' : ''
+    const body = `<header class="top-bar dash-bar"><a href="/" class="back-btn" aria-label="返回对话">${ICON_BACK}<span>对话</span></a><h1>仪表盘</h1><a href="/dashboard" id="refresh-status" class="icon-btn" aria-label="刷新">${ICON_REFRESH}<span>刷新</span></a></header>
+      <main class="dashboard" id="dashboard" data-auth="${authenticated ? '1' : '0'}">
+      <div class="profile-banner"><div class="avatar avatar-md" aria-hidden="true">F<span class="presence-dot ${status.agentOnline ? 'online' : 'offline'}" id="banner-dot"></span></div><div class="profile-info"><strong>Famila</strong><span id="banner-sub">${status.agentOnline ? '在线 · 随时可聊' : '暂不可用'}</span></div><a class="pill-cta" href="/">去聊天</a></div>
+      <section class="card" aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
+      <div><dt>移动服务</dt><dd class="online" id="mobile-state"><span class="state-dot"></span>在线</dd></div>
+      <div><dt>Agent</dt><dd class="${status.agentOnline ? 'online' : 'offline'}" id="agent-state"><span class="state-dot"></span>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
+      </dl></section><div id="dashboard-details">${details}</div><section class="card" aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
+      <div><dt>Android 最新构建</dt><dd id="android-build">${status.androidBuild !== null ? status.androidBuild : '暂无版本信息'}</dd></div>
+      </dl><div class="actions-row">${manualUpdate ? '<a class="action-link" href="/updates/check">检查更新</a>' : ''}${logoutControl}</div></section><p class="checked" id="checked-time">北京时间 ${time} 更新</p></main>`
+    return res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-dashboard'))
   })
 
   app.post('/say', async (req, res) => {

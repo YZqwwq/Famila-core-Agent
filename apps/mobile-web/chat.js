@@ -487,6 +487,8 @@ if (byId('compose')) {
       const response = await fetch(list.dataset.legacy === 'true' ? '/recent' : '/chat/sync')
       if (response.status === 401) return location.reload()
       if (!response.ok) return
+      const notice = byId('offline-notice')
+      if (notice) notice.remove()
       const data = await response.json()
       if (Number.isSafeInteger(data.cursor) && data.cursor > latestCursor) {
         latestCursor = data.cursor
