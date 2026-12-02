@@ -61,6 +61,7 @@ export class HdsiRuntime implements AgentRuntime {
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
   getTask?: (id: string) => Promise<unknown>
+  listTasks?: () => Promise<unknown>
   private pool?: EventPool
   private activeBatch?: EventBatch
   private progress?: { stage: string; stageStartedAt: number; lastProgressAt: number }
@@ -126,6 +127,7 @@ export class HdsiRuntime implements AgentRuntime {
         })
         await this.tasks.initialize()
         this.getTask = this.tasks.get.bind(this.tasks)
+        this.listTasks = () => this.tasks!.list(20)
       }
     } catch (error) { await this.db.close(); throw error }
   }

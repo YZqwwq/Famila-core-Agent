@@ -1,5 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const { createServer } = require('node:http')
 const { mkdtemp, writeFile, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
@@ -14,6 +15,7 @@ test('shell reads published versions before chat login and fetches exactly the a
     assert.equal((await app.inject('/updates/android')).statusCode,204)
     const dashboard = await app.inject({url:'/', headers:{'user-agent':'Android FamilaAndroid/ManualUpdate'}})
     assert.match(dashboard.body, /href="\/updates\/check">检查更新/)
+    assert.match(dashboard.body, /href="\/chat"/)
     assert.doesNotMatch((await app.inject('/')).body, /href="\/updates\/check"/)
     const input = join(dir,'fixture.bin')
     await writeFile(input,'fixture package')
@@ -25,8 +27,78 @@ test('shell reads published versions before chat login and fetches exactly the a
     assert.equal(createHash('sha256').update(apk.rawPayload).digest('hex'),info.sha256)
     assert.equal((await app.inject('/updates/packages/android.json')).statusCode,404)
     assert.equal((await app.inject('/feed')).statusCode,401)
+    assert.equal((await app.inject('/api/status')).statusCode,401)
     await assert.rejects(publish(dir,'ios',3,'https://example.org/test'))
     await publish(dir,'ios',3,'https://testflight.apple.com/join/fixture')
     assert.equal((await app.inject('/updates/ios')).json().build,3)
   } finally { await app.close(); await rm(dir,{recursive:true,force:true}) }
+})
+
+test('signed mobile session survives server restart, supports logout, and serves authenticated dashboard status', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'famila-mobile-auth-'))
+  const agent = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url === '/health') {
+      res.end(JSON.stringify({
+        status: 'ok', accepting: true, pendingRequests: 2, sceneActionsEnabled: true,
+        eventPool: {
+          phase: 'processing', activeBatchId: 'batch-1',
+          progress: { stage: 'model_wait', stageStartedAt: Date.now() - 1200, lastProgressAt: Date.now() },
+          lastReceipt: { batchId: 'batch-0', dispatchedAt: 1000, sentAt: 2200, receivedAt: 2210, handlingAt: 2220, settledAt: 2350 },
+        },
+      }))
+      return
+    }
+    if (req.url === '/tasks') {
+      res.end(JSON.stringify({ tasks: [{ id: 'task-1', requestId: 'req-1', instruction: '搜索周末展览', revision: 1, status: 'running', summary: '后台搜索已开始', updatedAt: Date.now() }] }))
+      return
+    }
+    if (req.url === '/chat/snapshot') {
+      res.end(JSON.stringify({ cursor: 5, messages: [{ id: 'm-1', role: 'user', content: '你好', created: Date.now() }] }))
+      return
+    }
+    res.statusCode = 404
+    res.end('{}')
+  })
+  await new Promise(resolve => agent.listen(0, '127.0.0.1', resolve))
+  const agentUrl = 'http://127.0.0.1:' + agent.address().port
+  const origin = 'https://chat.example'
+  const passphrase = 'fixture-secret-passphrase'
+  let app1 = mobileServer({ origin, passphrase, agentUrl, agentToken: 'fixture', releaseDir: dir })
+  let app2
+  try {
+    const login = await app1.inject({ method: 'POST', url: '/session', headers: { origin }, payload: { password: passphrase } })
+    assert.equal(login.statusCode, 204)
+    const cookie = login.headers['set-cookie'].split(';')[0]
+    await app1.close(); app1 = undefined
+
+    // Simulate mobile server restart with the same passphrase.
+    app2 = mobileServer({ origin, passphrase, agentUrl, agentToken: 'fixture', releaseDir: dir })
+    const statusRes = await app2.inject({ url: '/api/status', headers: { cookie } })
+    assert.equal(statusRes.statusCode, 200)
+    const status = statusRes.json()
+    assert.equal(status.agentOnline, true)
+    assert.equal(status.runtime.phase, 'processing')
+    assert.equal(status.tasks.length, 1)
+    assert.equal(status.tasks[0].instruction, '搜索周末展览')
+
+    const board = await app2.inject({ url: '/', headers: { cookie } })
+    assert.equal(board.statusCode, 200)
+    assert.match(board.body, /运行状态/)
+    assert.match(board.body, /搜索周末展览/)
+    assert.match(board.body, /最近一次回复耗时/)
+
+    const chat = await app2.inject({ url: '/chat', headers: { cookie } })
+    assert.equal(chat.statusCode, 200)
+    assert.match(chat.body, /class="tabbar"/)
+
+    const logout = await app2.inject({ method: 'POST', url: '/logout', headers: { origin, cookie } })
+    assert.equal(logout.statusCode, 204)
+    assert.equal((await app2.inject({ url: '/api/status', headers: { cookie } })).statusCode, 401)
+  } finally {
+    await app1?.close()
+    await app2?.close()
+    agent.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })

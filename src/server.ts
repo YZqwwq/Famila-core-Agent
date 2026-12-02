@@ -26,6 +26,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if (!runtime.getStatus().accepting) return reply.code(503).send({ error: 'Agent is shutting down' })
   })
 
+  if (runtime.listTasks) app.get('/tasks', async (_, reply) => reply.header('Cache-Control', 'no-store').send({ tasks: await runtime.listTasks!() }))
   if (runtime.getTask) app.get<{ Params: { id: string } }>('/tasks/:id', req => runtime.getTask!(req.params.id))
   app.get('/health', async () => ({ status: 'ok', ...runtime.getStatus() }))
   if (runtime.workbench) {

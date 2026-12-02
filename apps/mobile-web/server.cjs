@@ -1,5 +1,5 @@
 const Fastify = require('fastify')
-const { randomBytes, timingSafeEqual, createHash } = require('node:crypto')
+const { randomBytes, timingSafeEqual, createHash, createHmac } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
@@ -8,33 +8,168 @@ const { Readable } = require('node:stream')
 const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const digest = value => createHash('sha256').update(value).digest()
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
-const layout = (body, script = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body>' + body + script + '</body></html>'
+const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
-function mobileServer({ agentUrl, agentToken, passphrase, origin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
+const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
+const STAGE_LABELS = {
+  dispatching: '派发批次中',
+  preparing: '准备场景上下文',
+  scene_received: '进入情景网关',
+  model_request: '请求模型中',
+  model_wait: '等待模型思考',
+  model_headers: '模型开始响应',
+  model_body_complete: '接收模型响应',
+  action_start: '执行外部动作中',
+  action_end: '外部动作已完成',
+  scene_complete: '场景剧本完成',
+  processing: '整理回复中',
+  checking_commit: '核验提交状态',
+  settling: '落库结算中',
+}
+const TASK_STATUS_LABELS = {
+  queued: '排队中',
+  running: '执行中',
+  waiting_confirmation: '等待确认',
+  completed: '已完成',
+  failed: '已失败',
+  cancelled: '已取消',
+}
+
+function formatClock(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
+}
+
+function formatClockFull(ms) {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(ms))
+}
+
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return Math.round(ms) + ' 毫秒'
+  return (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' 秒'
+}
+
+function summarizeTask(summary) {
+  if (!summary) return ''
+  const text = String(summary).trim()
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+        const count = Array.isArray(parsed.sources) ? parsed.sources.length : 0
+        return parsed.summary.trim().slice(0, 160) + (count ? `（${count} 条来源）` : '')
+      }
+    }
+  } catch {}
+  return text.slice(0, 160)
+}
+
+function renderTabbar(active) {
+  return `<nav class="tabbar" aria-label="主导航">
+    <a href="/chat" class="${active === 'chat' ? 'active' : ''}"${active === 'chat' ? ' aria-current="page"' : ''}><span class="tab-label">对话</span></a>
+    <a href="/" class="${active === 'dashboard' ? 'active' : ''}"${active === 'dashboard' ? ' aria-current="page"' : ''}><span class="tab-label">状态</span></a>
+  </nav>`
+}
+
+function renderDashboardDetails(status) {
+  const rt = status.runtime
+  const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (status.agentOnline ? '在线' : '离线')
+  const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '无进行中阶段'
+  const stageElapsed = rt?.progress?.stageStartedAt ? formatDuration(Math.max(0, status.checkedAt - rt.progress.stageStartedAt)) : ''
+  const receipt = rt?.lastReceipt
+  const totalMs = receipt?.settledAt && receipt?.dispatchedAt ? receipt.settledAt - receipt.dispatchedAt : null
+  const workMs = receipt?.sentAt && receipt?.dispatchedAt ? receipt.sentAt - receipt.dispatchedAt : null
+  const settleMs = receipt?.settledAt && receipt?.handlingAt ? receipt.settledAt - receipt.handlingAt : null
+
+  const receiptSection = `<section aria-labelledby="latency" id="latency-card"><h3 id="latency">最近一次回复耗时</h3>${
+    receipt ? `<dl>
+      <div><dt>总耗时</dt><dd>${escape(formatDuration(totalMs))}</dd></div>
+      <div><dt>思考与处理</dt><dd>${escape(formatDuration(workMs))}</dd></div>
+      <div><dt>落库结算</dt><dd>${escape(formatDuration(settleMs))}</dd></div>
+    </dl>` : '<p class="empty">当前进程尚无已结算的回复记录。</p>'
+  }</section>`
+
+  const tasks = status.tasks
+  let tasksHtml = '<p class="empty">当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。</p>'
+  if (Array.isArray(tasks)) {
+    if (!tasks.length) tasksHtml = '<p class="empty">当前暂无后台任务。</p>'
+    else {
+      tasksHtml = '<ul class="task-list">' + tasks.slice(0, 12).map(task => {
+        const badge = TASK_STATUS_LABELS[task.status] || task.status
+        const summary = summarizeTask(task.summary)
+        const time = task.updatedAt ? formatClock(task.updatedAt) : ''
+        return `<li class="task-item task-${escape(task.status)}">
+          <div class="task-head"><span class="task-title">${escape(task.instruction || task.id)}</span><span class="badge badge-${escape(task.status)}">${escape(badge)}</span></div>
+          ${summary ? `<p class="task-summary">${escape(summary)}</p>` : ''}
+          <div class="task-meta"><span>版本 v${Number(task.revision) || 0}</span>${time ? `<span>${escape(time)}</span>` : ''}</div>
+        </li>`
+      }).join('') + '</ul>'
+    }
+  }
+
+  return `<section aria-labelledby="runtime" id="runtime-card"><h3 id="runtime">运行状态</h3><dl>
+    <div><dt>当前工作态</dt><dd>${escape(phaseText)}</dd></div>
+    <div><dt>排队消息</dt><dd>${Number(rt?.pendingRequests) || 0} 条</dd></div>
+    <div><dt>当前阶段</dt><dd>${escape(stageText + (stageElapsed ? ' · ' + stageElapsed : ''))}</dd></div>
+  </dl></section>${receiptSection}<section aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>`
+}
+
+function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
   if (!agentToken || !passphrase || passphrase.length < 16 || !origin || !agentUrl) throw Error('Configure mobile origin, agent URL, agent token and a mobile passphrase of at least 16 characters')
   const app = Fastify({ https: tls, bodyLimit: 96 * 1024 })
-  const sessions = new Map()
+  const allowedOrigins = new Set([origin])
+  if (previousOrigin) allowedOrigins.add(previousOrigin)
+  const sessionKey = createHash('sha256').update('famila-mobile-session:v1:' + passphrase).digest()
+  const revoked = new Map()
   const ttl = 7 * 86400000
   let failures = 0, resetAt = 0
   const styles = asset('chat.css'), client = asset('chat.js')
   const upstream = (path, options = {}) => fetch(new URL(path, agentUrl), {
     ...options, redirect: 'error', headers: { authorization: 'Bearer ' + agentToken, 'content-type': 'application/json' }
   })
-  app.addHook('onRequest', async (req, res) => {
-    res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options','nosniff')
-      .header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-    if (req.method === 'POST' && req.headers.origin !== origin) return res.code(403).send()
-    const key = /(?:^|; *)famila_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1]
-    req.sessionExpiry = sessions.get(key) || 0
-    if (req.routeOptions.url === '/chat' && req.sessionExpiry <= Date.now()) {
-      const body = '<main class="login"><h1>Famila</h1><form id="login"><label>访问口令<input type="password" required autocomplete="current-password" id="password"></label><button>进入对话</button></form><p role="status" id="status"></p></main>'
-      return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>'))
+
+  function signSession(expires, nonce) {
+    return createHmac('sha256', sessionKey).update(expires + '.' + nonce).digest('hex')
+  }
+
+  function parseSession(cookieHeader) {
+    const match = /(?:^|; *)famila_session=(\d+)\.([a-f0-9]{32})\.([a-f0-9]{64})(?:;|$)/.exec(cookieHeader || '')
+    if (!match) return { expiry: 0, nonce: null }
+    const expiry = Number(match[1])
+    const nonce = match[2]
+    const actual = match[3]
+    const now = Date.now()
+    if (!Number.isSafeInteger(expiry) || expiry <= now || expiry > now + ttl + 60000) return { expiry: 0, nonce: null }
+    const revokedUntil = revoked.get(nonce)
+    if (revokedUntil) {
+      if (revokedUntil > now) return { expiry: 0, nonce: null }
+      revoked.delete(nonce)
     }
-    if (!['/', '/session', '/chat.js','/chat.css','/updates/:platform','/updates/packages/:name'].includes(req.routeOptions.url) && req.sessionExpiry <= Date.now()) return res.code(401).send()
+    const expected = signSession(expiry, nonce)
+    if (!timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) return { expiry: 0, nonce: null }
+    return { expiry, nonce }
+  }
+
+  app.addHook('onRequest', async (req, res) => {
+    res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    if (req.method === 'POST' && !allowedOrigins.has(req.headers.origin)) return res.code(403).send()
+    const session = parseSession(req.headers.cookie)
+    req.sessionExpiry = session.expiry
+    req.sessionNonce = session.nonce
+    if (req.routeOptions.url === '/chat' && req.sessionExpiry <= Date.now()) {
+      const body = `<main class="login"><h1>Famila</h1><p class="login-hint">输入移动访问口令后进入对话与完整监控。</p><form id="login"><label>访问口令<input type="password" required autocomplete="current-password" id="password"></label><button>进入对话</button></form><p role="status" id="status"></p></main>${renderTabbar('chat')}`
+      return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-login'))
+    }
+    if (!['/', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(req.routeOptions.url) && req.sessionExpiry <= Date.now()) return res.code(401).send()
   })
+
   require('./releases.cjs').releaseRoutes(app, releaseDir)
   app.get('/chat.css', (_, res) => res.type('text/css').send(styles))
   app.get('/chat.js', (_, res) => res.type('application/javascript').send(client))
+
   app.post('/session', async (req, res) => {
     if (Date.now() >= resetAt) { failures = 0; resetAt = Date.now() + 60000 }
     if (failures >= 10) return res.code(429).send()
@@ -42,67 +177,127 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, legacy = false
       failures++
       return res.code(401).send()
     }
-    for (const [key, expiry] of sessions) if (expiry <= Date.now()) sessions.delete(key)
-    const token = randomBytes(32).toString('hex')
-    sessions.set(token, Date.now() + ttl)
+    const now = Date.now()
+    for (const [nonce, expiry] of revoked) if (expiry <= now) revoked.delete(nonce)
+    const expiry = now + ttl
+    const nonce = randomBytes(16).toString('hex')
+    const token = `${expiry}.${nonce}.${signSession(expiry, nonce)}`
     return res.header('Set-Cookie', 'famila_session=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800').code(204).send()
   })
+
+  app.post('/logout', async (req, res) => {
+    if (req.sessionNonce && req.sessionExpiry > Date.now()) revoked.set(req.sessionNonce, req.sessionExpiry)
+    return res.header('Set-Cookie', 'famila_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0').code(204).send()
+  })
+
   async function loadSnapshot() {
-    const response = await upstream(legacy ? '/history' : '/chat/snapshot', {signal:AbortSignal.timeout(10000)})
+    const response = await upstream(legacy ? '/history' : '/chat/snapshot', { signal: AbortSignal.timeout(10000) })
     if (!response.ok) throw Error('Agent history unavailable')
     const data = await response.json()
     if (!legacy) return data
-    const messages = data.messages.map(m => ({id:m.requestId, role:'user',content:m.text,created:m.created}))
-    for (const m of data.replies) messages.push({id:digest(JSON.stringify([m.eventId,m.created,m.content])).toString('hex'),role:'assistant',content:m.content,created:m.created})
-    return {cursor:0,messages:messages.sort((a,b) => a.created-b.created).slice(-80)}
+    const messages = data.messages.map(m => ({ id: m.requestId, role: 'user', content: m.text, created: m.created }))
+    for (const m of data.replies) messages.push({ id: digest(JSON.stringify([m.eventId, m.created, m.content])).toString('hex'), role: 'assistant', content: m.content, created: m.created })
+    return { cursor: 0, messages: messages.sort((a, b) => a.created - b.created).slice(-80) }
   }
-  if (legacy) app.get('/recent', loadSnapshot)
-  app.get('/', async (req, res) => {
-    const [agent, release] = await Promise.allSettled([
-      upstream('/health', {signal: AbortSignal.timeout(1500)}).then(async response => {
-        if (!response.ok) { await response.body?.cancel(); return false }
-        return (await response.json()).accepting === true
+
+  async function collectStatus(authenticated) {
+    const checks = [
+      upstream('/health', { signal: AbortSignal.timeout(1500) }).then(async response => {
+        if (!response.ok) { await response.body?.cancel(); return null }
+        return response.json()
       }),
       readFile(join(releaseDir, 'android.json'), 'utf8').then(JSON.parse),
-    ])
-    const online = agent.status === 'fulfilled' && agent.value
-    const build = release.status === 'fulfilled' && release.value?.build
-    const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false }).format(new Date())
-    const body = `<main class="dashboard"><header><h1>Famila</h1><a href="/">刷新</a></header>
+    ]
+    if (authenticated && !legacy) {
+      checks.push(upstream('/tasks', { signal: AbortSignal.timeout(1500) }).then(async response => {
+        if (!response.ok) { await response.body?.cancel(); return null }
+        const data = await response.json()
+        return Array.isArray(data?.tasks) ? data.tasks : null
+      }))
+    }
+    const [healthRes, releaseRes, tasksRes] = await Promise.allSettled(checks)
+    const health = healthRes.status === 'fulfilled' ? healthRes.value : null
+    const build = releaseRes.status === 'fulfilled' && Number.isSafeInteger(releaseRes.value?.build) ? releaseRes.value.build : null
+    const result = {
+      checkedAt: Date.now(),
+      mobileOnline: true,
+      agentOnline: health?.accepting === true,
+      androidBuild: build,
+      authenticated,
+    }
+    if (authenticated) {
+      const pool = health?.eventPool
+      result.runtime = health ? {
+        pendingRequests: Number(health.pendingRequests) || 0,
+        sceneActionsEnabled: Boolean(health.sceneActionsEnabled),
+        phase: pool?.phase || (health.accepting ? ((Number(health.pendingRequests) > 0 || Number(health.pendingTurns) > 0) ? 'processing' : 'idle') : 'offline'),
+        activeBatchId: pool?.activeBatchId || null,
+        progress: pool?.progress || null,
+        lastReceipt: pool?.lastReceipt || null,
+      } : null
+      result.tasks = tasksRes && tasksRes.status === 'fulfilled' ? tasksRes.value : null
+    }
+    return result
+  }
+
+  if (legacy) app.get('/recent', loadSnapshot)
+  app.get('/chat/sync', async (_, res) => {
+    try { return await loadSnapshot() }
+    catch { return res.code(503).send({ error: 'Agent history unavailable' }) }
+  })
+  app.get('/api/status', async () => collectStatus(true))
+
+  app.get('/', async (req, res) => {
+    const authenticated = req.sessionExpiry > Date.now()
+    const status = await collectStatus(authenticated)
+    const time = formatClockFull(status.checkedAt)
+    const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
+    const details = authenticated
+      ? renderDashboardDetails(status)
+      : '<section class="unlock-card"><p>前往对话完成验证后，这里将实时显示处理阶段、回复耗时与后台任务。</p><a class="btn-link" href="/chat">进入对话</a></section>'
+    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">退出登录</button>' : ''
+    const body = `<main class="dashboard" id="dashboard" data-auth="${authenticated ? '1' : '0'}"><header><h1>Famila</h1><a href="/" id="refresh-status">刷新</a></header>
       <h2>仪表盘</h2><section aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
-      <div><dt>移动服务</dt><dd class="online">在线</dd></div>
-      <div><dt>Agent</dt><dd class="${online ? 'online' : 'offline'}">${online ? '在线' : '暂不可用'}</dd></div>
-      </dl></section><section aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
-      <div><dt>Android 最新构建</dt><dd>${Number.isSafeInteger(build) ? build : '暂无版本信息'}</dd></div>
-      </dl>${(req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate') ? '<a href="/updates/check">检查更新</a>' : ''}</section><p class="checked">北京时间 ${time} 更新</p></main>`
-    return res.type('text/html').send(layout(body))
+      <div><dt>移动服务</dt><dd class="online" id="mobile-state">在线</dd></div>
+      <div><dt>Agent</dt><dd class="${status.agentOnline ? 'online' : 'offline'}" id="agent-state">${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
+      </dl></section><div id="dashboard-details">${details}</div><section aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
+      <div><dt>Android 最新构建</dt><dd id="android-build">${status.androidBuild !== null ? status.androidBuild : '暂无版本信息'}</dd></div>
+      </dl><div class="actions-row">${manualUpdate ? '<a href="/updates/check">检查更新</a>' : ''}${logoutControl}</div></section><p class="checked" id="checked-time">北京时间 ${time} 更新</p></main>${renderTabbar('dashboard')}`
+    return res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-dashboard'))
   })
+
   app.get('/chat', async (_, res) => {
-      let snapshot
-      try { snapshot = await loadSnapshot() }
-      catch { return res.code(503).type('text/html').send(layout('<main><p>暂时无法读取对话。</p><a href="/">重新连接</a></main>')) }
-      const messages = snapshot.messages.map(m => '<li class="' + (m.role === 'user' ? 'me' : 'famila') + '" data-id="' + escape(m.id) + '">'+ escape(m.content) + '</li>').join('')
-      const body = '<header><h1>Famila</h1><span id="status" role="status"></span></header><ol id="messages" aria-label="对话" data-legacy="' + legacy + '" data-cursor="' + Number(snapshot.cursor) + '">' + messages + '</ol><form id="compose"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="给 Famila 发消息" required></textarea><button>发送</button></form>'
-      res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>'))
+    let snapshot
+    try { snapshot = await loadSnapshot() }
+    catch { return res.code(503).type('text/html').send(layout(`<main class="error-page"><p>暂时无法读取对话。</p><a class="btn-link" href="/chat">重新连接</a></main>${renderTabbar('chat')}`)) }
+    const messages = snapshot.messages.map(m => {
+      const created = Number(m.created) || 0
+      const clock = formatClock(created)
+      return '<li class="' + (m.role === 'user' ? 'me' : 'famila') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"><div class="msg-text">' + escape(m.content) + '</div>' + (clock ? '<div class="msg-meta"><time>' + clock + '</time><button type="button" class="copy-btn" aria-label="复制">复制</button></div>' : '') + '</li>'
+    }).join('')
+    const body = `<header class="chat-header"><div class="chat-title"><h1>Famila</h1><span id="activity" class="activity" role="status"></span></div><span id="status" role="status"></span></header><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${messages}</ol><button type="button" id="jump-bottom" class="jump-bottom" hidden>有新消息 ↓</button><form id="compose"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="给 Famila 发消息" required></textarea><button>发送</button></form>${renderTabbar('chat')}`
+    res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
   })
+
   app.post('/say', async (req, res) => {
     const { id, text } = req.body || {}
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) || typeof text !== 'string' || !text.trim() || text.length > 16000) return res.code(400).send()
     if (legacy) {
-      const response = await upstream('/messages', {method:'POST',body:JSON.stringify({requestId:id,text}),signal:AbortSignal.timeout(15000)})
+      const response = await upstream('/messages', { method: 'POST', body: JSON.stringify({ requestId: id, text }), signal: AbortSignal.timeout(15000) })
       // The legacy agent continues its durable turn after the SSE reader disconnects.
       await response.body?.cancel()
       if (!response.ok) return res.code(503).send()
-      for (let attempt=0; attempt<12; attempt++) {
+      for (let attempt = 0; attempt < 12; attempt++) {
         if ((await loadSnapshot()).messages.some(m => m.role === 'user' && m.id === id)) return res.code(202).send()
-        await new Promise(resolve => setTimeout(resolve,250))
+        await new Promise(resolve => setTimeout(resolve, 250))
       }
       return res.code(503).send()
     }
-    const response = await upstream('/events', {method: 'POST', signal: AbortSignal.timeout(15000), body: JSON.stringify({ events: [{ id, type: 'user_message', source: 'mobile', payload: {text} }] })})
+    const response = await upstream('/events', { method: 'POST', signal: AbortSignal.timeout(15000), body: JSON.stringify({ events: [{ id, type: 'user_message', source: 'mobile', payload: { text } }] }) })
     await response.body?.cancel()
     return res.code(response.ok ? 202 : 503).send()
   })
+
   app.get('/feed', async (req, res) => {
     const cursor = req.headers['last-event-id'] ?? req.query.after ?? '0'
     if (!/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) return res.code(400).send()
@@ -111,13 +306,27 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, legacy = false
     res.raw.once('close', () => { clearTimeout(timer); controller.abort() })
     const response = await upstream('/deliveries?after=' + cursor, { signal: controller.signal })
     if (!response.ok) { await response.body?.cancel(); return res.code(503).send() }
-    return res.type('text/event-stream').header('X-Accel-Buffering','no').send(Readable.fromWeb(response.body))
+    return res.type('text/event-stream').header('X-Accel-Buffering', 'no').send(Readable.fromWeb(response.body))
   })
+
   return app
 }
+
 module.exports = { mobileServer }
 if (require.main === module) {
   const e = process.env
-  mobileServer({tls:e.FAMILA_TLS_CERT ? {cert:readFileSync(e.FAMILA_TLS_CERT),key:readFileSync(e.FAMILA_TLS_KEY)} : undefined,legacy:e.FAMILA_MOBILE_LEGACY === "1",agentUrl: e.FAMILA_AGENT_URL, agentToken: e.FAMILA_API_TOKEN, origin: e.FAMILA_MOBILE_ORIGIN, passphrase: e.FAMILA_MOBILE_PASSWORD})
-    .listen({host:e.FAMILA_MOBILE_BIND || '127.0.0.1',port:Number(e.FAMILA_MOBILE_PORT || 4320)}).catch(e => { console.error(e.message); process.exitCode = 1 })
+  const app = mobileServer({ tls: e.FAMILA_TLS_CERT ? { cert: readFileSync(e.FAMILA_TLS_CERT), key: readFileSync(e.FAMILA_TLS_KEY) } : undefined, legacy: e.FAMILA_MOBILE_LEGACY === '1', agentUrl: e.FAMILA_AGENT_URL, agentToken: e.FAMILA_API_TOKEN, origin: e.FAMILA_MOBILE_ORIGIN, previousOrigin: e.FAMILA_MOBILE_PREVIOUS_ORIGIN, passphrase: e.FAMILA_MOBILE_PASSWORD })
+  if (e.FAMILA_DOMAIN_TLS_CERT && e.FAMILA_DOMAIN_TLS_KEY) {
+    const hostname = new URL(e.FAMILA_MOBILE_ORIGIN).hostname
+    const loadCertificate = () => app.server.addContext(hostname, {
+      cert: readFileSync(e.FAMILA_DOMAIN_TLS_CERT),
+      key: readFileSync(e.FAMILA_DOMAIN_TLS_KEY),
+    })
+    loadCertificate()
+    process.on('SIGHUP', () => {
+      try { loadCertificate() }
+      catch (error) { console.error('Domain certificate reload failed', error.message) }
+    })
+  }
+  app.listen({ host: e.FAMILA_MOBILE_BIND || '127.0.0.1', port: Number(e.FAMILA_MOBILE_PORT || 4320) }).catch(e => { console.error(e.message); process.exitCode = 1 })
 }

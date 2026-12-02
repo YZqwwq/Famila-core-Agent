@@ -38,6 +38,26 @@ export class TaskCoordinator {
     return row
   }
 
+  async list(limit = 20) {
+    const size = Math.max(1, Math.min(50, Math.floor(limit)))
+    const rows = await this.db.all(`SELECT t.id, t.request_id AS "requestId", t.instruction, t.revision, t.status, t.summary,
+      u.updated_at AS "updatedAt"
+      FROM background_tasks t
+      LEFT JOIN (SELECT task_id, MAX(created) AS updated_at FROM background_task_updates GROUP BY task_id) u ON u.task_id = t.id
+      ORDER BY CASE WHEN t.status IN ('waiting_confirmation','running','queued') THEN 0 ELSE 1 END,
+        COALESCE(u.updated_at, 0) DESC, t.id DESC
+      LIMIT ?`, size)
+    return rows.map((row: any) => ({
+      id: row.id,
+      requestId: row.requestId,
+      instruction: row.instruction,
+      revision: Number(row.revision),
+      status: row.status,
+      summary: row.summary,
+      updatedAt: row.updatedAt != null ? Number(row.updatedAt) : null,
+    }))
+  }
+
   async update(id: string, input: TaskUpdate, searchQuery?: string) {
     const result = await this.db.transaction(async query => {
       const row = (await query('SELECT * FROM background_tasks WHERE id=?', id)).rows[0]
