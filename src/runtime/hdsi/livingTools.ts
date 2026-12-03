@@ -18,7 +18,7 @@ export function createLivingTools(options: Options = {}): SceneTool[] {
     return JSON.parse(text)
   }
   const weather: SceneTool = {
-    name: '查询天气', readOnly: true,
+    name: '查询天气', toolId: 'query_weather', readOnly: true,
     description: `真实查询城市未来${options.weatherProvider === 'wttr' ? '3天（含分时）' : '7天'}的天气预报，供出门、晾衣、穿衣等场景使用。必须给城市和日期；城市可写“杭州，浙江”以消除同名地点，用户给了省份就保留。日期为今天/明天/后天/今晚/本周/未来几天或 YYYY-MM-DD。缺城市先问，不猜地点。天气是预报，不是保证；只有获得成功观察后才可说查到了。`,
     fields: ['城市', '日期'],
     validateReply({ userMessage, reply, observations }) {
@@ -91,7 +91,7 @@ export function createLivingTools(options: Options = {}): SceneTool[] {
     }
   }
   const search: SceneTool = {
-    name: '搜索公开信息', readOnly: true,
+    name: '搜索公开信息', toolId: 'search_public_info', readOnly: true,
     description: '真实联网搜索公开信息，用于菜谱、出行及近期公开资料。只提交必要查询，不发送私人笔记或完整聊天。返回来源和摘要；无来源不能当作查证，订位、购买等写操作不支持。',
     fields: ['问题'],
     validateReply({ userMessage, reply, observations }) {

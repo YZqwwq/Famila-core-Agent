@@ -1,9 +1,11 @@
 import { HdsiDatabase, type Query } from './hdsiDatabase'
 // The simulated PC belongs to this HDSI identity. Document names never resolve to host paths.
 export const editorActions = [
-  { name: '打开文稿', fields: ['标题'], description: '在电脑编辑器打开文稿。新标题是一张空白页，打开过的标题会恢复上次的草稿。' },
-  { name: '编辑文稿', fields: ['内容'], description: '把当前页改成给出的完整正文。光标留在编辑器里，改动尚未存盘。' },
-  { name: '保存文稿', fields: [], description: '将当前页的正文存盘。' }
+  { name: '查看文稿', toolId: 'view_document', readOnly: true, fields: [], description: '查看电脑编辑器当前打开的文稿与正文；尚未打开时返回空。' },
+  { name: '打开文稿', toolId: 'open_document', readOnly: false, fields: ['标题'], description: '在电脑编辑器打开文稿。新标题是一张空白页，打开过的标题会恢复上次的草稿。' },
+  { name: '编辑文稿', toolId: 'edit_document', readOnly: false, fields: ['内容'], description: '把当前页改成给出的完整正文。光标留在编辑器里，改动尚未存盘。' },
+  { name: '保存文稿', toolId: 'save_document', readOnly: false, fields: [], description: '将当前页的正文存盘。' },
+  { name: '查看天气页', toolId: 'view_weather_page', readOnly: true, fields: [], description: '查看手机里上次打开的天气页记录；需要最新或指定日期预报请使用查询天气。' }
 ]
 
 const inkMark = /【\/?文稿落字/
@@ -59,6 +61,11 @@ export class SceneWorld {
   }
   async act(name: string, fields: Record<string, string>, query?: Query): Promise<any> {
     if (!query) return this.db.transaction(tx => this.act(name, fields, tx))
+    if (name === '查看文稿') return { ok: true, 页面: await this.editorView(query) }
+    if (name === '查看天气页') {
+      const weather = (await query('SELECT page FROM weather_page WHERE id=1')).rows[0]
+      return { ok: true, 页面: weather ? JSON.parse(weather.page) : null }
+    }
     if (name === '打开文稿') {
       await query("INSERT INTO documents(title,draft) VALUES (?,'') ON CONFLICT(title) DO NOTHING", fields['标题'])
       await query('INSERT INTO editor VALUES (1,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title', fields['标题'])

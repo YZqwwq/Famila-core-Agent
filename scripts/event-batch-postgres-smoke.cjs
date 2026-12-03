@@ -167,9 +167,14 @@ async function main() {
     }
     for (const input of inputs) {
       const count = await client.query("SELECT count(*)::int AS n FROM famila.interlude_script_entry WHERE metadata->>'eventId'=$1", [input.id])
-      assert.equal(count.rows[0].n, 1, 'A raw event was recorded more than once')
       const sources = await client.query("SELECT kind FROM famila.interlude_script_entry WHERE metadata->>'messageId'=$1", [eventStorageId(input.id)])
-      assert.deepEqual(sources.rows.map(row => row.kind), [input.type === 'user_message' ? 'user-message' : 'world-event'], 'Recovery changed the source event type')
+      if (input.type === 'user_message') {
+        assert.equal(count.rows[0].n, 1, 'A user event must be recorded once in the world stream')
+        assert.deepEqual(sources.rows.map(row => row.kind), ['user-message'], 'Recovery changed the user event type')
+      } else {
+        assert.equal(count.rows[0].n, 0, 'Raw tool/agent return events must not be written into the world script stream')
+        assert.deepEqual(sources.rows, [], 'Raw tool/agent return events must stay in the event pool')
+      }
     }
     report.checks.oneScenePerGroup = true; report.checks.rawEventsOnce = true; report.checks.deliveriesMatchDecision = true
     const taskId = 'job-' + marker

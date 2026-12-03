@@ -64,15 +64,14 @@ export class HdsiEventBatchAdapter {
           this.service.transactionRunning = true
           try {
             await this.app.database.withTransaction((database: any) => this.service.transactionScope.run(database, async () => {
-              for (const input of batch.events) {
-                const kind = input.type === 'user_message' ? 'user-message' : 'world-event'
+              for (const input of users) {
                 const old = await this.service.dbGet('interlude_script_entry', { storyId: story.id, 'metadata.messageId': input.id })
                 if (old.length) continue
                 const original = input.correlationId
                   ? (await this.service.dbGet('interlude_script_entry', { storyId: story.id, 'metadata.messageId': eventStorageId(input.correlationId) }))[0]
                   : undefined
-                await this.service.appendEntry(story.id, { kind, actor: input.type === 'user_message' ? 'user' : 'system',
-                  content: input.type === 'user_message' ? (input.payload as { text: string }).text : JSON.stringify({ type: input.type, source: input.source, payload: input.payload }),
+                await this.service.appendEntry(story.id, { kind: 'user-message', actor: 'user',
+                  content: (input.payload as { text: string }).text,
                   occurredAt: input.occurredAt, metadata: { messageId: input.id, eventId: input.eventId, eventType: input.type,
                     eventSource: input.source, eventBatchId: batch.id, platform: 'sandbox', selfId: 'famila',
                     ...(input.correlationId ? { correlationId: input.correlationId } : {}),
@@ -81,7 +80,7 @@ export class HdsiEventBatchAdapter {
               if (!users.length) {
                 const existing = await this.service.dbGet('interlude_intent', { storyId: story.id, 'payload.eventBatchId': batch.id })
                 if (!existing.length) await this.service.appendIntent(story.id, { type: 'external-event-batch',
-                  summary: JSON.stringify(batch.events.map(e => ({ type: e.type, source: e.source, payload: e.payload }))),
+                  summary: '外部观测回流：' + batch.events.map(e => `${e.source}(${e.type})`).join('、'),
                   notBefore: new Date(now.getTime() + 1).toISOString(),
                   payload: { userInitiated: true, eventBatchId: batch.id, traceId: batch.anchorId } }, now, participant.id)
               }

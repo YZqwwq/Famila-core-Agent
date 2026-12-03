@@ -33,7 +33,7 @@ export class BackgroundSearch {
   tools(): SceneTool[] {
     const valid = (query: string) => query.trim().length > 0 && query.length <= 500
     return [{
-      name: this.provider.name, fields: ['问题'],
+      name: this.provider.name, toolId: this.provider.toolId ?? 'search_public_info', readOnly: false, fields: ['问题'],
       description: '后台搜索公开信息，只提交必要的公开查询。受理表示搜索正在等待结果，来源与结果另行到达。此时可以照常接话或保持沉默。',
       validateReply: input => {
         if (input.observations.some(o => o.tool === this.provider.name && (o.result as any)?.accepted)) {
@@ -49,9 +49,9 @@ export class BackgroundSearch {
         this.needsScan = true
         return { accepted: true, taskId: row.id, status: row.status }
       },
-    }, { name: '查看搜索', fields: [], description: '查看进行中的搜索、编号及查询条件。补充需求或取消前先查看，多个候选时询问用户。', execute: async () => (await this.jobs()).slice(0, 20) },
+    }, { name: '查看搜索', toolId: 'list_searches', readOnly: true, fields: [], description: '查看进行中的搜索、编号及查询条件。补充需求或取消前先查看，多个候选时询问用户。', execute: async () => (await this.jobs()).slice(0, 20) },
     ...['调整搜索', '取消搜索'].map((name): SceneTool => ({
-      name, fields: name === '调整搜索' ? ['编号','问题'] : ['编号'],
+      name, toolId: name === '调整搜索' ? 'update_search' : 'cancel_search', readOnly: false, fields: name === '调整搜索' ? ['编号','问题'] : ['编号'],
       description: name === '调整搜索' ? '按已查到的编号，用包含原需求和新增条件的完整问题重新查询。' : '用户消息是外部观察。由你结合上下文决定是否关闭搜索；决定关闭时，按已核实的编号执行。',
       execute: async fields => {
         const job = (await this.jobs()).find(j => j.id === fields.编号)
