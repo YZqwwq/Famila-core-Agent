@@ -9,6 +9,7 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage } from './postgres'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
+import { BackgroundCodex } from '../tasks/backgroundCodex'
 import { BackgroundSearch } from '../tasks/backgroundSearch'
 import { TaskCoordinator } from '../tasks/taskCoordinator'
 import { EventPool, eventStorageId } from '../events/eventPool'
@@ -60,6 +61,7 @@ export class HdsiRuntime implements AgentRuntime {
   private fatalListeners = new Set<(error: Error) => void>()
   private fatalNotified = false
   private gateway?: SceneGateway
+  private codex?: BackgroundCodex
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
   getTask?: (id: string) => Promise<unknown>
@@ -146,6 +148,12 @@ export class HdsiRuntime implements AgentRuntime {
           await this.search.initialize()
           actions = { ...actions, tools: [...actions.tools!.filter(t => t !== provider), ...this.search.tools()] }
         }
+        const codexSocket = process.env.FAMILA_CODEX_TEST_SOCKET
+        if (codexSocket && this.tasks && this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production') {
+          this.codex = new BackgroundCodex(this.db, this.tasks, codexSocket)
+          await this.codex.initialize()
+          actions = { ...actions, tools: [...(actions.tools ?? []), ...this.codex.tools()] }
+        }
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
           (id, stage) => this.recordProgress(id, stage))
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
@@ -194,6 +202,7 @@ export class HdsiRuntime implements AgentRuntime {
         for (const row of await this.db.all("SELECT * FROM inbox WHERE status IN ('queued','processing') ORDER BY created,rowid")) { this.pending.add(row.id); await this.submit(row, true) }
       }
       this.search?.start()
+      this.codex?.start()
       return this
     } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.release(); throw error }
   }
@@ -517,6 +526,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      await this.codex?.close()
       await this.search?.close()
       await this.drain()
       this.stopping = true

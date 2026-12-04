@@ -1,0 +1,16 @@
+[Unit]
+Description=Famila isolated Codex test supervisor
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I /opt/famila-codex-test/supervisor.py
+EnvironmentFile=-/etc/famila-codex-test.conf
+RuntimeDirectory=famila-codex-test
+RuntimeDirectoryMode=0755
+UMask=0077
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
