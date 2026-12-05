@@ -11,7 +11,7 @@ export type SceneTool = {
   fields: string[]
   readOnly?: boolean
   /** Optional host-side evidence check; not a model instruction or a tool call. */
-  validateReply?: (input: { userMessage: string; reply: string; observations: Array<{ tool: string; result: unknown }> }) => string | undefined
+  validateReply?: (input: { userMessage: string; reply: string; script?: string; observations: Array<{ tool: string; result: unknown }> }) => string | undefined
   /** A returned value means completed, not merely accepted. Honor signal and idempotencyKey. */
   execute: (fields: Record<string, string>, context: { signal: AbortSignal; idempotencyKey: string; requestId?: string }) => Promise<unknown>
 }

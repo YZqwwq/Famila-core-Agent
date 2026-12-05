@@ -1,0 +1,18 @@
+[Unit]
+Description=Mutual TLS ingress for the Famila test executor
+After=network.target famila-codex-test.service
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=ubuntu
+ExecStart=/usr/bin/python3 -I /etc/famila-codex-https/https-gateway.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

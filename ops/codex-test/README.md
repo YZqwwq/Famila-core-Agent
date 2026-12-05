@@ -30,7 +30,16 @@ Codex 使用 workspace-write 并关闭交互式自动授权，启用内置网页
 
 停止和超时处理整个任务 cgroup。监管服务重启会停止依赖它的执行单元，将中断记为失败。单独重启本机适配器时，远端仍可工作，本机重新连接后收取漏掉的回执。
 
-## 测试端配置
+## Windows 直连测试执行器
+
+HTTPS 网关独立运行，监听 TCP 18443。它校验客户端证书，仅将 GET /health 与 POST /sync 送往原有私有 socket。客户端验证服务器证书及 IP。腾讯云入站规则可限定为开发机公网出口 IP/32。正式聊天使用原有配置。
+
+1. 在仓库根目录用 PowerShell 执行 `./ops/codex-test/new-client.ps1`。已有证书的机器可直接复用。客户端私钥和签发私钥均保存在被 Git 忽略的 `.famila/codex-https/`。只将该目录中的 `client-ca.crt` 与 `ops/codex-test/{https-gateway.py,install-https.sh,famila-codex-https.service}` 放在服务器同一目录中。
+2. 在服务器该目录执行 `sudo bash install-https.sh client-ca.crt 43.165.187.223`。脚本先检查私有监管器健康状况，再生成服务端证书并启动独立网关。经可信控制台或 SSH 将服务器上的公开证书 `/etc/famila-codex-https/server.crt` 复制到本机 `.famila/codex-https/server.crt`。
+3. 在本机 `.env` 中按 `.env.example` 填入 `FAMILA_CODEX_TEST_URL` 和三个证书文件路径。使用 HTTPS 时移除 `FAMILA_CODEX_TEST_SOCKET`。在仓库根目录设置 `$env:FAMILA_DB_ENV='test'`，构建后执行 `node scripts/codex-agent-live.cjs --health-only`，此检查仅调用健康接口。测试库配置确认后再执行 `node scripts/codex-agent-live.cjs --cancel-only`。
+4. 停用公网入口可执行 `sudo systemctl disable --now famila-codex-https.service` 并撤销云安全组规则。客户端和服务端证书有效期为一年。
+
+## 私有 socket 测试端配置
 
 本机 `FAMILA_CODEX_TEST_SOCKET` 为本地 Unix socket 的绝对路径；未配置时关闭此功能。启动测试运行时进程前设置 `FAMILA_DB_ENV=test`、`FAMILA_HDSI_MODE=native`、`FAMILA_HDSI_ACTIONS=1`。数据库走已有独立 SSH 转发。每个测试库只能有一个运行时所有者。
 

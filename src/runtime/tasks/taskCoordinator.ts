@@ -10,6 +10,10 @@ const transitions: Record<string, readonly string[]> = {
 export interface TaskInput { id: string; requestId: string; instruction: string }
 export interface TaskUpdate { revision: number; status: string; summary: string }
 
+export function taskEventId(id: string, revision: number) {
+  return 'task-' + createHash('sha256').update(id).digest('hex') + '-' + revision
+}
+
 function problem(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode })
 }
@@ -73,8 +77,7 @@ export class TaskCoordinator {
       const now = Date.now()
       await query('INSERT INTO background_task_updates VALUES (?,?,?,?,?)', id, revision, input.status, input.summary, now)
       await query('UPDATE background_tasks SET revision=?,status=?,summary=? WHERE id=?', revision, input.status, input.summary, id)
-      const key = createHash('sha256').update(id).digest('hex')
-      const [event] = await this.pool.enqueueInTransaction(query, [{ id: 'task-' + key + '-' + revision,
+      const [event] = await this.pool.enqueueInTransaction(query, [{ id: taskEventId(id, revision),
         type: 'agent_result', source: 'background_tasks', correlationId: row.request_id,
         payload: { taskId: id, revision, status: input.status, summary: input.summary } }], now)
       return { row: { ...row, revision, status: input.status, summary: input.summary }, event }

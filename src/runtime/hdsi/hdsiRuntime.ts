@@ -9,6 +9,7 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage } from './postgres'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
+import { codexEndpoint } from '../tasks/codexTransport'
 import { BackgroundCodex } from '../tasks/backgroundCodex'
 import { BackgroundSearch } from '../tasks/backgroundSearch'
 import { TaskCoordinator } from '../tasks/taskCoordinator'
@@ -18,6 +19,7 @@ export type { EventInput, EventKind, JsonValue } from '../events/types'
 import type { SceneActionsOptions } from './sceneActions'
 export type { SceneTool, SceneActionsOptions } from './sceneActions'
 export { createLivingTools, livingToolOptions } from './livingTools'
+export { createMarketTools } from './marketTools'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -148,14 +150,14 @@ export class HdsiRuntime implements AgentRuntime {
           await this.search.initialize()
           actions = { ...actions, tools: [...actions.tools!.filter(t => t !== provider), ...this.search.tools()] }
         }
-        const codexSocket = process.env.FAMILA_CODEX_TEST_SOCKET
-        if (codexSocket && this.tasks && this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production') {
-          this.codex = new BackgroundCodex(this.db, this.tasks, codexSocket)
+        const executor = this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production' ? codexEndpoint() : undefined
+        if (executor && this.tasks) {
+          this.codex = new BackgroundCodex(this.db, this.tasks, executor)
           await this.codex.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.codex.tools()] }
         }
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage))
+          (id, stage) => this.recordProgress(id, stage), this.codex?.confirmedStops.bind(this.codex))
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     }

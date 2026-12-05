@@ -1,139 +1,1240 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Famila · 写作工作台</title>
 <style>
-:root{font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;color:#272842;background:#f6f6fa;--accent:#624bc2;--line:#dedfe9}
-*{box-sizing:border-box}body{margin:0}header{background:#fff;border-bottom:1px solid var(--line)}.wrap{max-width:1280px;margin:auto;padding:0 32px}
-.brand{display:flex;align-items:center;gap:12px;height:68px;font-size:23px;font-weight:700}.brand i{width:18px;height:18px;background:var(--accent);transform:rotate(45deg);border:4px double white}.brand small{font-size:14px;font-weight:400;color:#656579}
-nav{display:flex;gap:8px;overflow:auto}nav a{color:#626273;text-decoration:none;white-space:nowrap;padding:12px 15px;border-bottom:3px solid transparent}nav a[aria-current=page]{color:var(--accent);border-color:var(--accent);font-weight:600}
-.head,.cardhead{display:flex;align-items:center;justify-content:space-between;gap:16px}h1{font-size:26px;margin:28px 0 20px}h2{font-size:16px;margin:0 0 14px}p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;padding-bottom:32px}
-section,form{background:white;border:1px solid var(--line);border-radius:10px;padding:22px}.wide{grid-column:1/-1}.row{display:flex;justify-content:space-between;gap:20px;padding:9px 0;border-bottom:1px solid #eeeef4}.row:last-child{border:0}.muted,time{color:#696979;font-size:13px}article+article{border-top:1px solid var(--line);margin-top:15px;padding-top:15px}time{display:block;margin-bottom:5px}
-button,input,textarea{font:inherit}button{color:var(--accent);border:1px solid #c9c3e1;background:#fff;border-radius:6px;padding:6px 14px;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.save{background:var(--accent);color:white;border-color:var(--accent)}label{display:block;font-weight:600;font-size:14px;margin-bottom:16px}input,textarea{display:block;width:100%;margin-top:6px;border:1px solid #c9cad7;padding:9px 12px;border-radius:6px;color:inherit}textarea{resize:vertical;min-height:88px}#notice:not(:empty){margin-top:16px;background:#eeeafb;border-left:3px solid var(--accent);padding:10px 14px}#login{max-width:420px;margin:20px 0}a:focus-visible,button:focus-visible{outline:2px solid var(--accent)}@media(max-width:700px){.wrap{padding:0 16px}.grid{grid-template-columns:1fr}nav a{padding:10px}.brand{height:56px}}
-.dashboard{display:grid;grid-template-columns:minmax(0,2fr) minmax(235px,.8fr);align-items:start;gap:0 38px}
-.dashboard section{min-width:0;overflow-wrap:anywhere}.overview-head{margin:26px 0 12px}.overview-head h1{font-size:14px;font-weight:600;color:#676676;margin:0}.overview-head button{font-size:13px}
-.dashboard .identity{grid-column:1;grid-row:1;background:linear-gradient(110deg,#fff 30%,#f1eef9);border:0;border-left:4px solid #7761bf;border-radius:0 12px 12px 0;padding:28px 32px}
-.identity h2{font-size:clamp(34px,4vw,54px);letter-spacing:-.035em;line-height:1.16;margin:0 0 10px}.identity p{max-width:65ch;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.identity footer{display:flex;align-items:baseline;gap:10px 20px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:22px;padding-top:14px;font-size:14px}
-.identity footer small{color:#666475;margin-right:7px}.identity a,.scene-detail summary{color:var(--accent);font-size:13px}.identity a{margin-left:auto}
-.dashboard .scene{grid-column:1;grid-row:2;background:transparent;border:0;border-radius:0;padding:24px 0}.scene h2,.runtime h2{font-size:16px;margin:0 0 12px}.scene time{margin-bottom:8px}.scene-detail{margin:8px 0}.scene-detail summary{cursor:pointer}
-.dashboard .runtime{grid-column:2;grid-row:1 / span 2;padding:0 0 0 26px;border:0;border-left:1px solid var(--line);border-radius:0;background:transparent}.runtime .signal{display:flex;align-items:center;gap:8px;font-weight:600}
-.signal:before{content:"";width:8px;height:8px;border-radius:50%;background:#318267}.signal.wait:before{background:#a26812}
-.runtime dl{margin:14px 0}.runtime dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-top:1px solid var(--line);padding:6px 0}.runtime dt{font-size:13px;color:#666475}.runtime dd{margin:0;font-variant-numeric:tabular-nums}.runtime .muted{overflow-wrap:anywhere}
-@media(max-width:760px){.dashboard{grid-template-columns:minmax(0,1fr)}.dashboard .identity{padding:22px}.dashboard .runtime{grid-column:1;grid-row:3;border-left:0;border-top:1px solid var(--line);padding:18px 0}.identity a{margin-left:0}}
-@media(min-width:940px){header .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px}header .brand{height:62px}header nav a{padding:18px 12px 16px}}
-</style></head><body>
-<header><div class="wrap"><div class="brand"><i aria-hidden="true"></i>Famila <small>HDSI 写作工作台</small></div><nav aria-label="工作台页面"></nav></div></header>
-<main class="wrap"><p role="status" id="notice"></p><form id="login" hidden><label>服务访问令牌<input type="password" autocomplete="off" required></label><button class="save">连接工作台</button></form>
-<div class="head"><h1></h1><button id="refresh">刷新</button></div><div class="grid" id="panels"></div></main>
+:root{
+  --font:"Inter","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --mono:ui-monospace,"Cascadia Code","SFMono-Regular",Menlo,Consolas,monospace;
+  --bg:#f5f6fa;
+  --surface:#ffffff;
+  --surface-subtle:#f8f8fc;
+  --surface-tint:#f3f0fc;
+  --ink:#1d1f33;
+  --ink-2:#5c5f76;
+  --ink-3:#85889e;
+  --line:#e3e5ef;
+  --line-subtle:#eef0f6;
+  --accent:#5b46b8;
+  --accent-hover:#4b37a3;
+  --accent-soft:#efebfb;
+  --accent-border:#d3cbf0;
+  --ok:#1f7a5a;
+  --ok-bg:#e9f7f1;
+  --ok-border:#bfe6d6;
+  --warn:#9a5b13;
+  --warn-bg:#fef5e7;
+  --warn-border:#f4d5a6;
+  --err:#b93142;
+  --err-bg:#fdf0f2;
+  --err-border:#f3c4cb;
+  --info:#3c57a8;
+  --info-bg:#edf2fe;
+  --info-border:#c9d8fb;
+  --r-sm:6px;
+  --r-md:10px;
+  --r-lg:14px;
+  --r-pill:999px;
+  --shadow-sm:0 1px 2px rgba(24,26,48,.04);
+  --shadow-card:0 1px 3px rgba(24,26,48,.05),0 6px 20px rgba(24,26,48,.03);
+  font:14px/1.65 var(--font);
+  color:var(--ink);
+  background:var(--bg);
+  -webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column}
+a{color:var(--accent);text-decoration:none}
+a:hover{color:var(--accent-hover)}
+h1,h2,h3,p,dl,dd{margin:0}
+p{white-space:pre-wrap;overflow-wrap:anywhere}
+button,input,textarea{font:inherit;color:inherit}
+[hidden]{display:none !important}
+:is(a,button,input,textarea,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.wrap{width:100%;max-width:1200px;margin:0 auto;padding:0 28px}
+
+/* Top Header */
+header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.header-inner{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:60px}
+.brand{display:flex;align-items:center;gap:11px;flex-shrink:0;text-decoration:none;color:var(--ink)}
+.brand-mark{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#7e67dc);display:grid;place-items:center;box-shadow:0 2px 8px rgba(91,70,184,.25);flex-shrink:0}
+.brand-mark::after{content:"";width:9px;height:9px;border:2px solid #fff;transform:rotate(45deg);border-radius:1.5px}
+.brand-text{display:flex;align-items:baseline;gap:8px}
+.brand-name{font-size:18px;font-weight:700;letter-spacing:-.02em}
+.brand-sub{font-size:12px;font-weight:500;color:var(--ink-3);background:var(--surface-subtle);border:1px solid var(--line-subtle);padding:1px 8px;border-radius:var(--r-pill)}
+
+.nav-shell{position:relative;min-width:0;flex:1;display:flex;justify-content:center}
+nav{display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none;padding:4px 2px}
+nav::-webkit-scrollbar{display:none}
+nav a{position:relative;color:var(--ink-2);font-size:14px;font-weight:500;white-space:nowrap;padding:8px 14px;border-radius:var(--r-sm);transition:color .15s,background .15s}
+nav a:hover{color:var(--ink);background:var(--surface-subtle)}
+nav a[aria-current="page"]{color:var(--accent);background:var(--accent-soft);font-weight:600}
+
+.header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.status-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;padding:4px 10px;border-radius:var(--r-pill);border:1px solid var(--line);background:var(--surface);color:var(--ink-2);white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--ink-3)}
+.dot.ok{background:var(--ok)}
+.dot.busy{background:var(--accent);box-shadow:0 0 0 0 rgba(91,70,184,.45);animation:pulse 1.8s infinite}
+.dot.warn{background:var(--warn)}
+.dot.err{background:var(--err)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(91,70,184,.4)}70%{box-shadow:0 0 0 6px rgba(91,70,184,0)}100%{box-shadow:0 0 0 0 rgba(91,70,184,0)}}
+
+/* Buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 13px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:13px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,color .15s,box-shadow .15s;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--surface-subtle);border-color:#cfd2e2}
+.btn:active:not(:disabled){transform:translateY(.5px)}
+.btn:disabled{opacity:.52;cursor:not-allowed}
+.btn[aria-busy="true"]{cursor:progress}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn-ghost{border-color:transparent;background:transparent;color:var(--ink-2)}
+.btn-ghost:hover:not(:disabled){background:var(--surface-subtle);color:var(--ink)}
+.btn-toggle[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+.btn-sm{height:30px;padding:0 10px;font-size:12px}
+
+/* Main Workspace */
+main{flex:1;padding:24px 0 48px}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.page-title-group{display:flex;flex-direction:column;gap:4px}
+.page-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.25}
+.page-desc{font-size:13px;color:var(--ink-2)}
+.page-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sync-time{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums;margin-right:4px}
+
+/* Notice Banner */
+.notice{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:11px 14px;border-radius:var(--r-md);border:1px solid var(--info-border);background:var(--info-bg);color:var(--info);font-size:13px;margin-bottom:18px;box-shadow:var(--shadow-sm)}
+.notice[data-tone="success"]{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok)}
+.notice[data-tone="warning"]{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn)}
+.notice[data-tone="error"]{background:var(--err-bg);border-color:var(--err-border);color:var(--err)}
+.notice-body{display:flex;align-items:center;gap:9px;min-width:0}
+.notice-icon{width:16px;height:16px;flex-shrink:0}
+.notice-close{background:transparent;border:0;color:inherit;opacity:.7;cursor:pointer;padding:2px 6px;border-radius:4px;font-size:15px;line-height:1}
+.notice-close:hover{opacity:1;background:rgba(0,0,0,.06)}
+
+/* Badges / Pills */
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;padding:2px 9px;border-radius:var(--r-pill);border:1px solid var(--line);background:var(--surface-subtle);color:var(--ink-2);white-space:nowrap}
+.badge-accent{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+.badge-ok{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok)}
+.badge-warn{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn)}
+.badge-err{background:var(--err-bg);border-color:var(--err-border);color:var(--err)}
+
+/* Cards & Grids */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:22px 24px;box-shadow:var(--shadow-card);min-width:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.card-title{font-size:15px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:8px}
+.card-link{font-size:13px;font-weight:500;color:var(--accent)}
+.card-link:hover{text-decoration:underline}
+
+.dashboard{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,.95fr);gap:20px;align-items:start}
+.col-stack{display:flex;flex-direction:column;gap:20px;min-width:0}
+.sticky-col{position:sticky;top:82px}
+
+/* Overview: Identity Card */
+.identity-card{position:relative;overflow:hidden;border-color:var(--accent-border);background:linear-gradient(135deg,#ffffff 55%,var(--surface-tint) 100%)}
+.identity-card::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--accent)}
+.identity-name{font-size:clamp(22px,2.3vw,30px);font-weight:700;letter-spacing:-.02em;line-height:1.25;margin-bottom:10px;color:var(--ink)}
+.identity-profile{font-size:14px;line-height:1.75;color:var(--ink-2);max-width:66ch}
+.identity-profile.clamped{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.text-toggle{margin-top:8px;padding:0;border:0;background:transparent;color:var(--accent);font-size:13px;font-weight:500;cursor:pointer}
+.text-toggle:hover{text-decoration:underline}
+.identity-meta{margin-top:18px;padding-top:16px;border-top:1px solid var(--line-subtle);display:grid;grid-template-columns:minmax(120px,auto) minmax(0,1fr);gap:12px 24px;align-items:start}
+.meta-item{min-width:0;display:flex;flex-direction:column;gap:4px}
+.meta-label{font-size:12px;font-weight:500;color:var(--ink-3)}
+.meta-value{font-size:13.5px;color:var(--ink);line-height:1.6}
+.meta-location{display:inline-flex;align-items:center;padding:2px 10px;border-radius:var(--r-pill);background:var(--surface);border:1px solid var(--line);font-size:13px;font-weight:500;width:fit-content}
+
+/* Overview: Scenes */
+.scene-latest{background:var(--surface-subtle);border:1px solid var(--line-subtle);border-radius:var(--r-md);padding:16px 18px}
+.scene-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.scene-time{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.scene-body{font-size:14px;line-height:1.75;color:var(--ink);max-width:68ch}
+.scene-history{margin-top:14px;display:flex;flex-direction:column;gap:8px}
+.scene-history-label{font-size:12px;font-weight:600;color:var(--ink-3);letter-spacing:.02em;margin-top:4px}
+.scene-item{border:1px solid var(--line-subtle);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
+.scene-item summary{list-style:none;cursor:pointer;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;transition:background .15s}
+.scene-item summary::-webkit-details-marker{display:none}
+.scene-item summary:hover{background:var(--surface-subtle)}
+.scene-item summary:focus-visible{outline-offset:-2px}
+.scene-snippet{color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.scene-chevron{font-size:12px;color:var(--ink-3);flex-shrink:0;transition:transform .15s}
+.scene-item[open] .scene-chevron{transform:rotate(90deg)}
+.scene-item-body{padding:0 14px 14px;border-top:1px solid var(--line-subtle);padding-top:12px;font-size:13.5px;line-height:1.75;color:var(--ink);max-width:68ch}
+
+/* Overview: Runtime Sidebar */
+.signal-banner{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--line-subtle);background:var(--surface-subtle);margin-bottom:16px}
+.signal-banner.ok{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok)}
+.signal-banner.busy{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+.signal-banner.warn{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn)}
+.signal-banner.err{background:var(--err-bg);border-color:var(--err-border);color:var(--err)}
+.signal-title{font-size:14px;font-weight:600}
+.signal-sub{font-size:12px;opacity:.85;margin-top:1px}
+.kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.kpi{background:var(--surface-subtle);border:1px solid var(--line-subtle);border-radius:var(--r-md);padding:10px 6px 9px;text-align:center}
+.kpi-val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;color:var(--ink)}
+.kpi-val.active{color:var(--accent)}
+.kpi-label{font-size:11.5px;color:var(--ink-3);margin-top:4px;white-space:nowrap}
+
+.kv-list{display:flex;flex-direction:column}
+.kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line-subtle)}
+.kv-row.stack{flex-direction:column;align-items:stretch;gap:4px}
+.kv-row.stack .kv-val{text-align:left;word-break:break-all}
+.kv-row:first-child{padding-top:2px}
+.kv-row:last-child{border-bottom:0;padding-bottom:2px}
+.kv-key{font-size:13px;color:var(--ink-2);flex-shrink:0}
+.kv-val{font-size:13.5px;font-weight:600;color:var(--ink);text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.kv-val.mono{font-family:var(--mono);font-size:12.5px;font-weight:500}
+
+.quick-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.quick-tile{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--line-subtle);background:var(--surface-subtle);color:var(--ink);transition:border-color .15s,background .15s}
+.quick-tile:hover{border-color:var(--accent-border);background:var(--accent-soft);color:var(--ink)}
+.quick-tile-num{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+.quick-tile-label{font-size:12px;color:var(--ink-2)}
+
+/* Runtime Config Grid */
+.config-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;align-items:stretch}
+.config-grid .card{display:flex;flex-direction:column}
+.config-grid .kv-list{flex:1}
+
+/* Story Form */
+.story-layout{display:grid;grid-template-columns:minmax(0,1fr) 268px;gap:20px;align-items:start}
+.story-aside-list{margin:0;padding-left:16px;color:var(--ink-2);font-size:13px;display:flex;flex-direction:column;gap:8px}
+.story-aside-list li{line-height:1.55}
+.kbd{display:inline-block;padding:1px 6px;font-family:var(--mono);font-size:11.5px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:4px;color:var(--ink)}
+.form-stack{display:flex;flex-direction:column;gap:20px}
+.field-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+.field:last-child{margin-bottom:0}
+.field-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.field-label{font-size:13.5px;font-weight:600;color:var(--ink)}
+.field-req{color:var(--err);margin-left:3px}
+.field-count{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums;font-family:var(--mono)}
+.field-count.near{color:var(--warn)}
+.field-count.over{color:var(--err);font-weight:600}
+.field-hint{font-size:12px;color:var(--ink-3)}
+.field-error{font-size:12px;color:var(--err);font-weight:500}
+.input,.textarea{width:100%;border:1px solid #cfd2e2;border-radius:var(--r-sm);background:var(--surface);padding:9px 12px;font-size:14px;line-height:1.65;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+.input:hover,.textarea:hover{border-color:#b6bad0}
+.input:focus,.textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,70,184,.14)}
+.input.invalid,.textarea.invalid{border-color:var(--err);box-shadow:0 0 0 3px rgba(185,49,66,.12)}
+.textarea{resize:vertical;min-height:96px}
+.textarea.tall{min-height:136px}
+
+.form-bar{position:sticky;bottom:16px;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 18px;border-radius:var(--r-lg);background:rgba(255,255,255,.96);backdrop-filter:blur(8px);border:1px solid var(--line);box-shadow:0 8px 24px rgba(24,26,48,.1)}
+.form-bar.dirty{border-color:var(--warn-border);background:#fffdf8}
+.form-status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
+.form-actions{display:flex;align-items:center;gap:8px}
+
+/* Feed / List Views (Desk & Actions) */
+.feed-shell{max-width:900px}
+.toolbar-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.search-box{position:relative;flex:1;min-width:200px;max-width:340px}
+.search-box input{padding-left:34px;height:36px}
+.search-icon{position:absolute;left:11px;top:50%;transform:translateY(-50%);width:15px;height:15px;color:var(--ink-3);pointer-events:none}
+.feed-list{display:flex;flex-direction:column;gap:12px}
+.bubble-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:16px 20px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:8px}
+.bubble-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--ink-3)}
+.bubble-index{font-family:var(--mono);font-size:11.5px;background:var(--surface-subtle);border:1px solid var(--line-subtle);padding:1px 7px;border-radius:var(--r-pill);color:var(--ink-2)}
+.bubble-text{font-size:14px;line-height:1.75;color:var(--ink);max-width:68ch;background:var(--surface-subtle);border-radius:var(--r-md);padding:12px 15px;border-left:3px solid var(--accent-border)}
+
+.obs-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:8px}
+.obs-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.obs-title{font-size:15px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+a.obs-title{color:var(--accent);display:inline-flex;align-items:center;gap:4px}
+a.obs-title:hover{color:var(--accent-hover);text-decoration:underline}
+.obs-body{font-size:14px;line-height:1.75;color:var(--ink-2);max-width:68ch}
+
+/* Empty & Skeleton States */
+.empty-state{padding:36px 24px;text-align:center;border:1px dashed var(--line);border-radius:var(--r-md);background:var(--surface-subtle);color:var(--ink-2);display:flex;flex-direction:column;align-items:center;gap:6px}
+.empty-title{font-size:14px;font-weight:600;color:var(--ink)}
+.empty-desc{font-size:13px;color:var(--ink-3);max-width:42ch}
+
+.skel{background:linear-gradient(90deg,#eceef6 25%,#f5f6fb 50%,#eceef6 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border-radius:var(--r-sm)}
+@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.skel-line{height:14px;margin-bottom:10px}
+.skel-title{height:28px;width:45%;margin-bottom:16px}
+
+/* Auth View */
+.auth-wrap{flex:1;display:grid;place-items:center;padding:40px 16px}
+.auth-card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:28px;box-shadow:var(--shadow-card)}
+.auth-card h1{font-size:20px;margin-bottom:6px}
+.auth-desc{font-size:13px;color:var(--ink-2);margin-bottom:20px}
+.token-row{position:relative;display:flex;align-items:center}
+.token-row .input{padding-right:64px}
+.token-toggle{position:absolute;right:8px;height:26px;padding:0 8px;border:0;background:transparent;color:var(--ink-2);font-size:12px;cursor:pointer;border-radius:4px}
+.token-toggle:hover{background:var(--surface-subtle);color:var(--ink)}
+.auth-foot{margin-top:14px;font-size:12px;color:var(--ink-3)}
+
+/* Leave-Guard Dialog */
+dialog{border:1px solid var(--line);border-radius:var(--r-lg);padding:22px 24px;max-width:400px;width:calc(100% - 32px);box-shadow:0 20px 50px rgba(24,26,48,.18);color:var(--ink)}
+dialog::backdrop{background:rgba(24,26,48,.35);backdrop-filter:blur(2px)}
+.dialog-title{font-size:16px;font-weight:700;margin-bottom:8px}
+.dialog-desc{font-size:13.5px;color:var(--ink-2);margin-bottom:18px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+
+/* Responsive */
+@media(max-width:1000px){
+  .dashboard,.story-layout{grid-template-columns:minmax(0,1fr)}
+  .sticky-col{position:static}
+  .config-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .header-inner{flex-wrap:wrap;padding:10px 0 6px;gap:10px}
+  .nav-shell{order:3;flex:0 0 100%;justify-content:flex-start;border-top:1px solid var(--line-subtle);padding-top:6px;margin:0 -4px}
+  .nav-shell::after{content:"";position:absolute;top:6px;right:0;bottom:0;width:28px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.95));pointer-events:none}
+}
+@media(max-width:640px){
+  .wrap{padding:0 16px}
+  .brand-sub,.sync-time{display:none}
+  .card{padding:18px 16px}
+  .identity-meta,.field-grid-2,.config-grid{grid-template-columns:minmax(0,1fr)}
+  .page-head{align-items:flex-start}
+  .form-bar{bottom:10px;padding:12px 14px}
+}
+</style>
+</head>
+<body>
+<header id="topbar">
+  <div class="wrap header-inner">
+    <a class="brand" href="#overview" aria-label="Famila 写作工作台">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-text">
+        <span class="brand-name">Famila</span>
+        <span class="brand-sub">HDSI 写作工作台</span>
+      </span>
+    </a>
+    <div class="nav-shell" id="nav-shell">
+      <nav aria-label="工作台页面" id="nav"></nav>
+    </div>
+    <div class="header-actions" id="header-actions">
+      <span class="status-chip" id="header-status" hidden><span class="dot"></span><span></span></span>
+      <button type="button" class="btn btn-ghost btn-sm" id="logout" hidden>断开连接</button>
+    </div>
+  </div>
+</header>
+
+<section class="auth-wrap" id="auth-view" hidden>
+  <form class="auth-card" id="login">
+    <h1>连接工作台</h1>
+    <p class="auth-desc">当前服务启用了访问令牌保护，请输入令牌以查看和编辑 Famila 工作台状态。</p>
+    <div id="auth-notice" class="notice" data-tone="error" role="alert" hidden></div>
+    <div class="field">
+      <div class="field-head"><label class="field-label" for="token-input">服务访问令牌</label></div>
+      <div class="token-row">
+        <input id="token-input" class="input" type="password" autocomplete="off" placeholder="输入 Bearer 访问令牌" required>
+        <button type="button" class="token-toggle" id="token-toggle" aria-label="显示或隐藏令牌">显示</button>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary" style="width:100%;margin-top:4px" id="login-submit">连接工作台</button>
+    <p class="auth-foot">令牌仅保存在当前标签页内存中，刷新或关闭页面后会自动清除。</p>
+  </form>
+</section>
+
+<main id="workspace">
+  <div class="wrap">
+    <div id="notice" class="notice" hidden></div>
+    <div class="page-head">
+      <div class="page-title-group">
+        <div class="page-title-row">
+          <h1 id="page-title">概览</h1>
+          <span class="badge" id="page-badge" hidden></span>
+        </div>
+        <p class="page-desc" id="page-desc"></p>
+      </div>
+      <div class="page-tools">
+        <span class="sync-time" id="sync-time"></span>
+        <button type="button" class="btn btn-toggle btn-sm" id="auto-refresh" aria-pressed="false" title="每 5 秒自动同步服务状态">自动刷新</button>
+        <button type="button" class="btn btn-sm" id="refresh">刷新</button>
+      </div>
+    </div>
+    <div id="panels"></div>
+  </div>
+</main>
+
+<dialog id="leave-dialog" aria-labelledby="leave-title">
+  <h2 class="dialog-title" id="leave-title">放弃未保存的修改？</h2>
+  <p class="dialog-desc">当前故事设定有尚未保存的改动，离开页面将会丢失这些修改。</p>
+  <div class="dialog-actions">
+    <button type="button" class="btn" id="leave-stay">继续编辑</button>
+    <button type="button" class="btn btn-primary" id="leave-discard">放弃并离开</button>
+  </div>
+</dialog>
+
 <script type="module">
-const pages={overview:'概览',settings:'配置中心',story:'当前故事',desk:'考据案头',actions:'通信动作',budget:'上下文预算'}
-const fields={name:'主角姓名',profile:'人设描述',world:'世界观',location:'主要地点',supportingCast:'配角',perspective:'主角视角',relationship:'初始关系',style:'叙事文风'}
-const $=s=>document.querySelector(s)
-const el=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e}
-let snapshot,token='',page='overview',dirty=false,busy=false
-const notice=text=>$('#notice').textContent=text
-for(const [key,label] of Object.entries(pages)){
-  const link=el('a',label);link.href='#'+key
-  link.onclick=e=>{if(busy||!allowLeave())e.preventDefault();else dirty=false}
-  $('nav').append(link)
+const pages = {
+  overview: { label: '概览', desc: '角色档案、近期剧本与 HDSI 运行态势一览' },
+  story: { label: '当前故事', desc: '编辑主角档案、世界观与叙事控制参数，保存后立即写入当前故事' },
+  actions: { label: '通信动作', desc: '按时间倒序查看已送达给用户的回复气泡' },
+  desk: { label: '考据案头', desc: '查看 HDSI 在当前故事中收集到的网页观察摘要' },
+  runtime: { label: '运行配置', desc: '当前服务生效的引擎、剧情节奏与上下文预算参数', badge: '只读' }
 }
-function allowLeave(){return !dirty||confirm('放弃尚未保存的修改？')}
-window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}}
-function card(title,wide=false){const box=el('section');if(wide)box.className='wide';box.append(el('h2',title));$('#panels').append(box);return box}
-function rows(title,values){const box=card(title);for(const [k,v] of values){const r=el('div');r.className='row';r.append(el('span',k),el('strong',v??'—'));box.append(r)}}
-function entries(title,items,empty){
-  const box=card(title,true);if(!items.length)box.append(el('p',empty))
-  for(const item of items){const a=el('article');if(item.created)a.append(el('time',new Date(item.created).toLocaleString('zh-CN')));if(item.title)a.append(el('strong',item.title));a.append(el('p',item.content));box.append(a)}
-}
-function dashboard({status,setting,scenes,model}){
-  const persona=card(setting.name||'未命名角色')
-  persona.className='identity'
-  persona.append(el('p',setting.profile||'尚未填写人设描述'))
-  const meta=el('footer')
-  for(const [label,value] of [['主要地点',setting.location],['初始关系',setting.relationship]]){
-    if(!value)continue
-    const item=el('span')
-    item.append(el('small',label),document.createTextNode(value))
-    meta.append(item)
-  }
-  const edit=el('a','编辑人设')
-  edit.href='#story'
-  meta.append(edit)
-  persona.append(meta)
+const routeAliases = { settings: 'runtime', budget: 'runtime' }
 
-  const scene=card('最近一幕')
-  scene.className='scene'
-  const latest=scenes[0]
-  if(latest){
-    scene.append(el('time',new Date(latest.created).toLocaleString('zh-CN')))
-    const chars=Array.from(latest.content)
-    const preview=el('p',chars.slice(0,140).join('')+(chars.length>140?'…':''))
-    scene.append(preview)
-    if(chars.length>140){
-      const detail=el('details')
-      detail.className='scene-detail'
-      detail.append(el('summary','完整剧本'),el('p',latest.content))
-      detail.ontoggle=()=>{preview.hidden=detail.open}
-      scene.append(detail)
+const storyGroups = [
+  {
+    title: '角色核心档案',
+    desc: '定义角色身份、表达基调以及与用户的关系边界',
+    fields: [
+      { key: 'name', label: '主角姓名', type: 'input', max: 100, required: true, placeholder: '例如：法弥拉（Famila）', half: true },
+      { key: 'location', label: '主要地点', type: 'input', max: 4000, placeholder: '例如：家中、书房', half: true },
+      { key: 'profile', label: '人设描述', type: 'textarea', tall: true, max: 4000, placeholder: '描述角色性格、思考习惯、表达方式与核心特征…' },
+      { key: 'relationship', label: '初始关系', type: 'textarea', max: 4000, placeholder: '描述角色与用户之间的关系定位与相处张力…' }
+    ]
+  },
+  {
+    title: '世界观与叙事控制',
+    desc: '约束故事发生的生活场景、配角与写作视角',
+    fields: [
+      { key: 'world', label: '世界观', type: 'textarea', max: 4000, placeholder: '故事所处的时代背景、日常环境与可触及物品…' },
+      { key: 'style', label: '叙事文风', type: 'textarea', max: 4000, placeholder: '例如：克制、自然、贴近当下感官与细微动作…' },
+      { key: 'perspective', label: '主角视角', type: 'textarea', max: 4000, placeholder: '叙事人称与内心视角偏好…' },
+      { key: 'supportingCast', label: '配角', type: 'textarea', max: 4000, placeholder: '故事中可能出现的其他人物与简短设定…' }
+    ]
+  }
+]
+
+const $ = s => document.querySelector(s)
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag)
+  if (text !== undefined) node.textContent = String(text)
+  if (cls) node.className = cls
+  return node
+}
+
+let snapshot = null
+let token = ''
+let page = 'overview'
+let dirty = false
+let busy = false
+let authRequired = false
+let lastSynced = null
+let autoRefresh = false
+let autoTimer = null
+let noticeTimer = null
+let searchQuery = ''
+let pendingLeaveAction = null
+
+function resolvePage(rawHash) {
+  const key = (rawHash || '').replace(/^#/, '')
+  if (Object.hasOwn(routeAliases, key)) return routeAliases[key]
+  return Object.hasOwn(pages, key) ? key : 'overview'
+}
+
+function formatTime(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('zh-CN', { hour12: false })
+}
+
+function formatClock(date) {
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function isHttpUrl(text) {
+  return typeof text === 'string' && /^https?:\/\/\S+$/i.test(text.trim())
+}
+
+function showNotice(text, tone = 'info', autoHideMs = 0) {
+  clearTimeout(noticeTimer)
+  const box = $('#notice')
+  if (!text) {
+    box.hidden = true
+    box.replaceChildren()
+    return
+  }
+  box.hidden = false
+  box.dataset.tone = tone
+  box.setAttribute('role', tone === 'error' ? 'alert' : 'status')
+  box.replaceChildren()
+  const body = el('div', undefined, 'notice-body')
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('viewBox', '0 0 16 16')
+  icon.setAttribute('fill', 'currentColor')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.setAttribute('class', 'notice-icon')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  const paths = {
+    success: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm2.85 5.1-3.3 3.45a.65.65 0 0 1-.94 0L5.15 8.55a.65.65 0 1 1 .93-.9l1 1.03 2.84-2.98a.65.65 0 1 1 .93.9Z',
+    error: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm0 3.2c.36 0 .65.29.65.65v3.1a.65.65 0 0 1-1.3 0v-3.1c0-.36.29-.65.65-.65Zm0 6.55a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z',
+    warning: 'M7.42 2.18a.67.67 0 0 1 1.16 0l5.6 9.8A.67.67 0 0 1 13.6 13H2.4a.67.67 0 0 1-.58-1.02l5.6-9.8ZM8 5.6a.65.65 0 0 0-.65.65v2.6a.65.65 0 1 0 1.3 0v-2.6A.65.65 0 0 0 8 5.6Zm0 5.75a.78.78 0 1 0 0-1.56.78.78 0 0 0 0 1.56Z',
+    info: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm0 2.9a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm-.65 3.1a.65.65 0 0 1 1.3 0v3.55a.65.65 0 0 1-1.3 0V7.5Z'
+  }
+  path.setAttribute('d', paths[tone] || paths.info)
+  icon.append(path)
+  body.append(icon, el('span', text))
+  const close = el('button', '×', 'notice-close')
+  close.type = 'button'
+  close.setAttribute('aria-label', '关闭提示')
+  close.onclick = () => showNotice('')
+  box.append(body, close)
+  if (autoHideMs > 0) noticeTimer = setTimeout(() => showNotice(''), autoHideMs)
+}
+
+function showAuthError(text) {
+  const box = $('#auth-notice')
+  if (!text) { box.hidden = true; box.textContent = ''; return }
+  box.hidden = false
+  box.textContent = text
+}
+
+function confirmLeave(onConfirm) {
+  if (!dirty) { onConfirm(); return }
+  const dialog = $('#leave-dialog')
+  pendingLeaveAction = onConfirm
+  if (typeof dialog.showModal === 'function') dialog.showModal()
+  else if (confirm('放弃尚未保存的修改？')) { dirty = false; onConfirm() }
+}
+
+$('#leave-stay').onclick = () => { pendingLeaveAction = null; $('#leave-dialog').close() }
+$('#leave-discard').onclick = () => {
+  const action = pendingLeaveAction
+  pendingLeaveAction = null
+  dirty = false
+  $('#leave-dialog').close()
+  if (action) action()
+}
+window.onbeforeunload = e => { if (dirty) { e.preventDefault(); e.returnValue = '' } }
+
+// Build navigation
+for (const [key, meta] of Object.entries(pages)) {
+  const link = el('a', meta.label)
+  link.href = '#' + key
+  link.dataset.page = key
+  link.onclick = e => {
+    e.preventDefault()
+    if (busy || key === page) return
+    confirmLeave(() => {
+      showNotice('')
+      searchQuery = ''
+      location.hash = '#' + key
+    })
+  }
+  $('#nav').append(link)
+}
+
+function setAuthMode(required) {
+  authRequired = required
+  $('#auth-view').hidden = !required
+  $('#workspace').hidden = required
+  $('#nav-shell').hidden = required
+  $('#header-actions').hidden = required
+  if (required) {
+    stopAutoRefresh()
+    $('#token-input').focus()
+  }
+}
+
+function computeSignal(status) {
+  if (!status) return { tone: 'warn', label: '连接中', sub: '正在获取服务状态' }
+  const available = status.ready && status.accepting
+  const active = (status.pendingTurns || 0) > 0 || (status.pendingRequests || 0) > 0
+  if (!available) return { tone: 'err', label: '暂未就绪', sub: status.accepting ? 'Worker 正在初始化' : '服务正在优雅停机' }
+  if (active) return { tone: 'busy', label: '正在处理消息', sub: '存在进行中的对话回合或排队请求' }
+  if ((status.backgroundTails || 0) > 0) return { tone: 'warn', label: '正在整理叙事', sub: '后台正在补全剧本或异步尾流' }
+  return { tone: 'ok', label: '在线 · 等待消息', sub: '服务运行正常，可随时接收对话' }
+}
+
+function updateHeaderStatus() {
+  const chip = $('#header-status')
+  const logout = $('#logout')
+  logout.hidden = !token
+  if (!snapshot) { chip.hidden = true; return }
+  const sig = computeSignal(snapshot.status)
+  chip.hidden = false
+  chip.firstChild.className = 'dot ' + sig.tone
+  chip.lastChild.textContent = sig.label
+}
+
+function makeCard(title, linkText, linkHash) {
+  const box = el('section', undefined, 'card')
+  if (title) {
+    const head = el('div', undefined, 'card-head')
+    head.append(el('h2', title, 'card-title'))
+    if (linkText && linkHash) {
+      const a = el('a', linkText, 'card-link')
+      a.href = linkHash
+      a.onclick = e => {
+        e.preventDefault()
+        confirmLeave(() => { showNotice(''); searchQuery = ''; location.hash = linkHash })
+      }
+      head.append(a)
     }
-  }else{
-    const empty=el('p','尚无剧本记录')
-    empty.className='muted'
-    scene.append(empty)
+    box.append(head)
+  }
+  return box
+}
+
+function makeEmpty(title, desc) {
+  const box = el('div', undefined, 'empty-state')
+  box.append(el('div', title, 'empty-title'))
+  if (desc) box.append(el('div', desc, 'empty-desc'))
+  return box
+}
+
+function renderSkeleton() {
+  const host = $('#panels')
+  host.replaceChildren()
+  if (page === 'overview') {
+    const grid = el('div', undefined, 'dashboard')
+    const left = el('div', undefined, 'col-stack')
+    const right = el('div', undefined, 'col-stack')
+    const c1 = el('section', undefined, 'card')
+    c1.append(el('div', undefined, 'skel skel-title'), el('div', undefined, 'skel skel-line'), el('div', undefined, 'skel skel-line'))
+    const c2 = el('section', undefined, 'card')
+    c2.append(el('div', undefined, 'skel skel-title'), el('div', undefined, 'skel skel-line'), el('div', undefined, 'skel skel-line'))
+    const c3 = el('section', undefined, 'card')
+    c3.append(el('div', undefined, 'skel skel-title'), el('div', undefined, 'skel skel-line'), el('div', undefined, 'skel skel-line'))
+    left.append(c1, c2); right.append(c3); grid.append(left, right); host.append(grid)
+  } else {
+    const c = el('section', undefined, 'card')
+    c.append(el('div', undefined, 'skel skel-title'), el('div', undefined, 'skel skel-line'), el('div', undefined, 'skel skel-line'), el('div', undefined, 'skel skel-line'))
+    host.append(c)
+  }
+}
+
+function renderOverview({ status, setting, scenes = [], replies = [], research = [], model, storyId }) {
+  const grid = el('div', undefined, 'dashboard')
+  const left = el('div', undefined, 'col-stack')
+  const right = el('div', undefined, 'col-stack sticky-col')
+
+  // 1. Identity Card
+  const identity = makeCard('', '', '')
+  identity.classList.add('identity-card')
+  const idHead = el('div', undefined, 'card-head')
+  const idBadges = el('div', undefined, 'page-title-row')
+  idBadges.append(el('span', '当前角色', 'badge badge-accent'))
+  idBadges.append(el('span', storyId ? '已持久化故事' : '默认人设模板', 'badge'))
+  const editLink = el('a', '编辑人设 →', 'card-link')
+  editLink.href = '#story'
+  idHead.append(idBadges, editLink)
+  identity.append(idHead)
+
+  identity.append(el('h2', setting.name || '未命名角色', 'identity-name'))
+  const profileText = setting.profile || '尚未填写人设描述'
+  const profile = el('p', profileText, 'identity-profile')
+  const longProfile = Array.from(profileText).length > 110
+  if (longProfile) profile.classList.add('clamped')
+  identity.append(profile)
+  if (longProfile) {
+    const toggle = el('button', '展开完整人设', 'text-toggle')
+    toggle.type = 'button'
+    toggle.onclick = () => {
+      const collapsed = profile.classList.toggle('clamped')
+      toggle.textContent = collapsed ? '展开完整人设' : '收起人设'
+    }
+    identity.append(toggle)
   }
 
-  const runtime=card('服务运行')
-  runtime.className='runtime'
-  const available=status.ready && status.accepting
-  const active=status.pendingTurns>0 || status.pendingRequests>0
-  const signal=el('div',!available?'暂未就绪':active?'正在处理消息':status.backgroundTails?'正在整理叙事':'在线 · 等待消息')
-  signal.className=available?'signal':'signal wait'
-  runtime.append(signal)
-  const metrics=el('dl')
-  for(const [label,value] of [['待处理请求',status.pendingRequests],['待处理回合',status.pendingTurns],['后台叙事',status.backgroundTails]]){
-    const item=el('div')
-    item.append(el('dt',label),el('dd',value??'—'))
-    metrics.append(item)
+  if (setting.location || setting.relationship) {
+    const meta = el('div', undefined, 'identity-meta')
+    if (setting.location) {
+      const loc = el('div', undefined, 'meta-item')
+      loc.append(el('span', '主要地点', 'meta-label'), el('span', setting.location, 'meta-location'))
+      meta.append(loc)
+    }
+    if (setting.relationship) {
+      const rel = el('div', undefined, 'meta-item')
+      rel.append(el('span', '初始关系', 'meta-label'), el('p', setting.relationship, 'meta-value'))
+      meta.append(rel)
+    }
+    identity.append(meta)
   }
-  const engine=el('p',[status.engine?.toUpperCase(),status.executionMode,model].filter(Boolean).join(' · '))
-  engine.className='muted'
-  runtime.append(metrics,engine)
+  left.append(identity)
+
+  // 2. Scenes Card (all recent scenes, latest highlighted + earlier collapsible)
+  const sceneCard = makeCard('近期剧本')
+  if (scenes.length) {
+    sceneCard.querySelector('.card-title').append(el('span', `最近 ${scenes.length} 幕`, 'badge'))
+    const latest = scenes[0]
+    const latestBox = el('div', undefined, 'scene-latest')
+    const metaRow = el('div', undefined, 'scene-meta')
+    metaRow.append(el('span', '最新一幕', 'badge badge-accent'), el('time', formatTime(latest.created), 'scene-time'))
+    latestBox.append(metaRow)
+    const chars = Array.from(latest.content || '')
+    const isLong = chars.length > 180
+    let expanded = false
+    const body = el('p', isLong ? chars.slice(0, 180).join('') + '…' : latest.content, 'scene-body')
+    latestBox.append(body)
+    if (isLong) {
+      const btn = el('button', '展开完整剧本', 'text-toggle')
+      btn.type = 'button'
+      btn.onclick = () => {
+        expanded = !expanded
+        body.textContent = expanded ? latest.content : chars.slice(0, 180).join('') + '…'
+        btn.textContent = expanded ? '收起剧本' : '展开完整剧本'
+      }
+      latestBox.append(btn)
+    }
+    sceneCard.append(latestBox)
+
+    if (scenes.length > 1) {
+      const hist = el('div', undefined, 'scene-history')
+      hist.append(el('div', `更早剧本（${scenes.length - 1} 幕）`, 'scene-history-label'))
+      for (const s of scenes.slice(1)) {
+        const d = el('details', undefined, 'scene-item')
+        const sum = el('summary')
+        const oneLine = (s.content || '').replace(/\s+/g, ' ').trim()
+        sum.append(el('time', formatTime(s.created), 'scene-time'), el('span', oneLine, 'scene-snippet'), el('span', '›', 'scene-chevron'))
+        d.append(sum, el('p', s.content, 'scene-item-body'))
+        hist.append(d)
+      }
+      sceneCard.append(hist)
+    }
+  } else {
+    sceneCard.append(makeEmpty('尚无剧本记录', '发起对话后，HDSI 提交的叙事剧本会实时展示在这里。'))
+  }
+  left.append(sceneCard)
+
+  // 3. Runtime Sidebar Card
+  const rt = makeCard('服务运行', '运行配置 →', '#runtime')
+  const sig = computeSignal(status)
+  const banner = el('div', undefined, 'signal-banner ' + sig.tone)
+  const dot = el('span', undefined, 'dot ' + sig.tone)
+  const sigText = el('div')
+  sigText.append(el('div', sig.label, 'signal-title'), el('div', sig.sub, 'signal-sub'))
+  banner.append(dot, sigText)
+  rt.append(banner)
+
+  const kpis = el('div', undefined, 'kpi-grid')
+  for (const [label, val] of [
+    ['待处理请求', status.pendingRequests ?? 0],
+    ['待处理回合', status.pendingTurns ?? 0],
+    ['后台叙事', status.backgroundTails ?? 0]
+  ]) {
+    const k = el('div', undefined, 'kpi')
+    k.append(el('div', val, val > 0 ? 'kpi-val active' : 'kpi-val'), el('div', label, 'kpi-label'))
+    kpis.append(k)
+  }
+  rt.append(kpis)
+
+  const kv = el('div', undefined, 'kv-list')
+  for (const [k, v, mono] of [
+    ['执行引擎', [status.engine?.toUpperCase(), status.executionMode].filter(Boolean).join(' · ') || '—', false],
+    ['主叙事模型', model || '—', true],
+    ['情景行动', status.sceneActionsEnabled ? '开启' : '关闭', false]
+  ]) {
+    const row = el('div', undefined, 'kv-row')
+    row.append(el('span', k, 'kv-key'))
+    if (k === '情景行动') {
+      row.append(el('span', v, status.sceneActionsEnabled ? 'badge badge-ok' : 'badge'))
+    } else {
+      row.append(el('span', v, mono ? 'kv-val mono' : 'kv-val'))
+    }
+    kv.append(row)
+  }
+  rt.append(kv)
+  right.append(rt)
+
+  // 4. Quick Activity Card
+  const act = makeCard('活动概览')
+  const tiles = el('div', undefined, 'quick-links')
+  for (const [num, label, href] of [
+    [replies.length, '近期送达气泡', '#actions'],
+    [research.length, '网页观察记录', '#desk']
+  ]) {
+    const t = el('a', undefined, 'quick-tile')
+    t.href = href
+    t.append(el('span', num, 'quick-tile-num'), el('span', label, 'quick-tile-label'))
+    tiles.append(t)
+  }
+  act.append(tiles)
+  right.append(act)
+
+  grid.append(left, right)
+  $('#panels').append(grid)
 }
-function render(){
-  const requested=location.hash.slice(1);page=Object.hasOwn(pages,requested)?requested:'overview'
-  $('.head').classList.toggle('overview-head',page==='overview')
-  $('h1').textContent=page==='overview'?'当前角色':pages[page]
-  for(const a of $('nav').children)a.setAttribute('aria-current',a.hash==='#'+page?'page':'false')
-  $('#panels').classList.toggle('dashboard',page==='overview')
-  $('#panels').replaceChildren();if(!snapshot)return
-  const {status:s,config:c,setting,model,scenes,replies,research}=snapshot
-  if(page==='overview'){
-    dashboard(snapshot)
-  }else if(page==='settings'){
-    rows('模型与引擎',[['引擎',s.engine],['主叙事模型',model],['情景行动',s.sceneActionsEnabled?'开启':'关闭']])
-    rows('剧情节奏',[['消息合并（秒）',c.debounce],['拆分气泡',c.split?'开启':'关闭'],['自动推进',c.autoAdvance?'开启':'关闭']])
-  }else if(page==='story'){
-    const form=el('form');form.className='wide';$('#panels').append(form)
-    for(const [key,title] of Object.entries(fields)){const label=el('label',title),input=el(['name','location'].includes(key)?'input':'textarea');input.name=key;input.value=setting[key]??'';input.maxLength=key==='name'?100:4000;input.required=key==='name';label.append(input);form.append(label)}
-    const save=el('button','保存故事设定');save.className='save';form.append(save);form.oninput=()=>{dirty=true;notice('有尚未保存的修改')}
-    form.onsubmit=async e=>{e.preventDefault();if(busy)return;const patch=Object.fromEntries([...new FormData(form)].filter(([k,v])=>v!==(setting[k]??'')));if(!Object.keys(patch).length){dirty=false;notice('设定没有变化');return}save.disabled=true;form.inert=true;try{await load(patch)}finally{form.inert=false;save.disabled=false}}
-  }else if(page==='desk'){entries('近期网页观察',research,'当前故事尚无 HDSI 网页观察记录。')}
-  else if(page==='actions'){entries('最近送达的气泡',replies,'尚无已送达的气泡。')}
-  else{rows('近期剧本',[['条目下限',c.contextEntries],['保护时间窗（分钟）',c.contextMinutes]]);rows('主叙事输出',[['最大输出 Token',c.outputTokens]])}
+
+function renderStory({ setting, storyId }) {
+  const layout = el('div', undefined, 'story-layout')
+  const form = el('form', undefined, 'form-stack')
+  form.id = 'story-form'
+  form.noValidate = true
+
+  const inputs = new Map()
+  const counters = new Map()
+  const errors = new Map()
+
+  const updateFieldMeta = field => {
+    const input = inputs.get(field.key)
+    const len = input.value.length
+    const counter = counters.get(field.key)
+    counter.textContent = `${len} / ${field.max}`
+    counter.className = 'field-count' + (len > field.max ? ' over' : len > field.max * 0.85 ? ' near' : '')
+    const err = errors.get(field.key)
+    if (field.required && !input.value.trim()) {
+      input.classList.add('invalid')
+      err.textContent = '主角姓名不能为空或纯空格'
+      err.hidden = false
+      return false
+    }
+    input.classList.remove('invalid')
+    err.hidden = true
+    return true
+  }
+
+  for (const group of storyGroups) {
+    const card = makeCard(group.title)
+    if (group.desc) {
+      const desc = el('p', group.desc, 'page-desc')
+      desc.style.marginTop = '-10px'
+      desc.style.marginBottom = '18px'
+      card.append(desc)
+    }
+    let halfRow = null
+    for (const field of group.fields) {
+      const wrap = el('div', undefined, 'field')
+      const head = el('div', undefined, 'field-head')
+      const lbl = el('label', field.label, 'field-label')
+      lbl.htmlFor = 'field-' + field.key
+      if (field.required) lbl.append(el('span', '*', 'field-req'))
+      const counter = el('span', '', 'field-count')
+      head.append(lbl, counter)
+
+      const ctrl = el(field.type, undefined, field.type === 'input' ? 'input' : (field.tall ? 'textarea tall' : 'textarea'))
+      ctrl.id = 'field-' + field.key
+      ctrl.name = field.key
+      ctrl.value = setting[field.key] ?? ''
+      ctrl.maxLength = field.max
+      ctrl.placeholder = field.placeholder || ''
+      if (field.required) ctrl.required = true
+
+      const err = el('div', '', 'field-error')
+      err.hidden = true
+
+      inputs.set(field.key, ctrl)
+      counters.set(field.key, counter)
+      errors.set(field.key, err)
+      wrap.append(head, ctrl, err)
+
+      if (field.half) {
+        if (!halfRow) { halfRow = el('div', undefined, 'field-grid-2'); halfRow.style.marginBottom = '16px'; card.append(halfRow) }
+        wrap.style.marginBottom = '0'
+        halfRow.append(wrap)
+      } else {
+        halfRow = null
+        card.append(wrap)
+      }
+      updateFieldMeta(field)
+    }
+    form.append(card)
+  }
+
+  // Sticky Save Bar
+  const bar = el('div', undefined, 'form-bar')
+  const statusWrap = el('div', undefined, 'form-status')
+  const statusDot = el('span', undefined, 'dot ok')
+  const statusText = el('span', '当前与服务端设定一致')
+  statusWrap.append(statusDot, statusText)
+
+  const actions = el('div', undefined, 'form-actions')
+  const resetBtn = el('button', '放弃修改', 'btn')
+  resetBtn.type = 'button'
+  resetBtn.disabled = true
+  const saveBtn = el('button', '保存故事设定', 'btn btn-primary')
+  saveBtn.type = 'submit'
+  saveBtn.disabled = true
+  actions.append(resetBtn, saveBtn)
+  bar.append(statusWrap, actions)
+  form.append(bar)
+
+  const allFields = storyGroups.flatMap(g => g.fields)
+  const computePatch = () => {
+    const patch = {}
+    for (const f of allFields) {
+      const val = inputs.get(f.key).value
+      if (val !== (setting[f.key] ?? '')) patch[f.key] = val
+    }
+    return patch
+  }
+
+  const syncDirtyState = () => {
+    const changed = Object.keys(computePatch()).length
+    dirty = changed > 0
+    bar.classList.toggle('dirty', dirty)
+    resetBtn.disabled = !dirty
+    saveBtn.disabled = !dirty
+    statusDot.className = dirty ? 'dot warn' : 'dot ok'
+    statusText.textContent = dirty ? `有 ${changed} 项尚未保存的修改` : '当前与服务端设定一致'
+  }
+
+  form.oninput = e => {
+    const f = allFields.find(item => item.key === e.target?.name)
+    if (f) updateFieldMeta(f)
+    syncDirtyState()
+  }
+
+  resetBtn.onclick = () => {
+    for (const f of allFields) {
+      inputs.get(f.key).value = setting[f.key] ?? ''
+      updateFieldMeta(f)
+    }
+    syncDirtyState()
+    showNotice('已恢复为服务端保存的版本', 'info', 2600)
+  }
+
+  form.onsubmit = async e => {
+    e.preventDefault()
+    if (busy) return
+    let firstInvalid = null
+    for (const f of allFields) {
+      if (!updateFieldMeta(f) && !firstInvalid) firstInvalid = inputs.get(f.key)
+    }
+    if (firstInvalid) {
+      firstInvalid.focus()
+      showNotice('请先修正表单中的必填项错误', 'error')
+      return
+    }
+    const patch = computePatch()
+    if (!Object.keys(patch).length) {
+      syncDirtyState()
+      showNotice('故事设定没有变化', 'info', 2500)
+      return
+    }
+    saveBtn.disabled = true
+    saveBtn.setAttribute('aria-busy', 'true')
+    saveBtn.textContent = '保存中…'
+    resetBtn.disabled = true
+    form.inert = true
+    try {
+      await load(patch)
+    } finally {
+      if (form.isConnected) {
+        form.inert = false
+        saveBtn.removeAttribute('aria-busy')
+        saveBtn.textContent = '保存故事设定'
+        syncDirtyState()
+      }
+    }
+  }
+
+  const aside = el('aside', undefined, 'col-stack sticky-col')
+  const metaCard = makeCard('故事状态')
+  const kv = el('div', undefined, 'kv-list')
+  const r1 = el('div', undefined, 'kv-row')
+  r1.append(el('span', '持久化状态', 'kv-key'), el('span', storyId ? '已创建故事' : '默认模板', storyId ? 'badge badge-ok' : 'badge'))
+  const r2 = el('div', undefined, 'kv-row stack')
+  const idVal = el('span', storyId || '首次保存后生成', 'kv-val mono')
+  if (storyId) idVal.title = storyId
+  r2.append(el('span', '故事标识', 'kv-key'), idVal)
+  kv.append(r1, r2)
+  metaCard.append(kv)
+
+  const tipCard = makeCard('编辑说明')
+  const list = el('ul', undefined, 'story-aside-list')
+  const tips = [
+    '仅会向服务端提交实际发生变化的字段，未改动内容保持原样。',
+    '主角姓名为必填项（最多 100 字符，不可纯空格）；其余字段最多 4000 字符。',
+    '保存后立即写入当前 HDSI 故事并在后续对话回合中生效。'
+  ]
+  for (const t of tips) list.append(el('li', t))
+  const keyTip = el('li')
+  keyTip.append(document.createTextNode('支持快捷键 '), el('span', 'Ctrl / ⌘ + S', 'kbd'), document.createTextNode(' 快速保存。'))
+  list.append(keyTip)
+  tipCard.append(list)
+
+  aside.append(metaCard, tipCard)
+  layout.append(form, aside)
+  $('#panels').append(layout)
 }
-async function load(patch){
-  if(busy)return;busy=true;$('#refresh').disabled=true
-  try{
-    const headers=token?{Authorization:'Bearer '+token}:{}
-    if(patch)headers['Content-Type']='application/json'
-    const r=await fetch(patch?'/workbench/story':'/workbench/data',{method:patch?'PATCH':'GET',headers,body:patch?JSON.stringify(patch):undefined,cache:'no-store'})
-    if(r.status===401){$('#login').hidden=false;notice('请输入服务访问令牌');return}
-    if(!r.ok)throw Error('请求失败（HTTP '+r.status+'）')
-    snapshot=await r.json();dirty=false;$('#login').hidden=true;notice(patch?'故事设定已保存':'');render()
-  }catch(e){notice(e.message)}finally{busy=false;$('#refresh').disabled=false}
+
+function renderFeed(items, { emptyTitle, emptyDesc, searchPlaceholder, renderItem }) {
+  const shell = el('div', undefined, 'feed-shell')
+  if (!items.length) {
+    const card = el('section', undefined, 'card')
+    card.append(makeEmpty(emptyTitle, emptyDesc))
+    shell.append(card)
+    $('#panels').append(shell)
+    return
+  }
+
+  const toolbar = el('div', undefined, 'toolbar-row')
+  const searchWrap = el('div', undefined, 'search-box')
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('viewBox', '0 0 16 16')
+  icon.setAttribute('fill', 'none')
+  icon.setAttribute('stroke', 'currentColor')
+  icon.setAttribute('stroke-width', '1.6')
+  icon.setAttribute('class', 'search-icon')
+  icon.innerHTML = '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/>'
+  const input = el('input', undefined, 'input')
+  input.type = 'search'
+  input.placeholder = searchPlaceholder
+  input.value = searchQuery
+  searchWrap.append(icon, input)
+
+  const countBadge = el('span', '', 'badge')
+  toolbar.append(searchWrap, countBadge)
+  shell.append(toolbar)
+
+  const list = el('div', undefined, 'feed-list')
+  shell.append(list)
+
+  const paint = () => {
+    const q = searchQuery.trim().toLowerCase()
+    const filtered = q
+      ? items.filter(it => `${it.title || ''} ${it.content || ''}`.toLowerCase().includes(q))
+      : items
+    countBadge.textContent = q ? `匹配 ${filtered.length} / ${items.length} 条` : `共 ${items.length} 条`
+    list.replaceChildren()
+    if (!filtered.length) {
+      const card = el('section', undefined, 'card')
+      card.append(makeEmpty('未找到匹配记录', `没有包含 “${searchQuery}” 的内容，请尝试其他关键词。`))
+      list.append(card)
+      return
+    }
+    filtered.forEach((item, idx) => list.append(renderItem(item, idx)))
+  }
+
+  input.oninput = () => { searchQuery = input.value; paint() }
+  paint()
+  $('#panels').append(shell)
 }
-$('#refresh').onclick=()=>{if(allowLeave())load()}
-$('#login').onsubmit=e=>{e.preventDefault();token=$('#login input').value;$('#login input').value='';load()}
-window.onhashchange=()=>{if(dirty&&!allowLeave()){history.replaceState(null,'','#'+page);return}dirty=false;render()}
-render();load()
-</script></body></html>
+
+function renderActions({ replies = [] }) {
+  renderFeed(replies, {
+    emptyTitle: '尚无已送达的气泡',
+    emptyDesc: '角色发出可见回复后，系统会在这里按最新优先记录每一条送达内容。',
+    searchPlaceholder: '筛选回复气泡内容…',
+    renderItem: (item, idx) => {
+      const card = el('article', undefined, 'bubble-item')
+      const head = el('div', undefined, 'bubble-head')
+      head.append(el('span', `#${idx + 1}`, 'bubble-index'), el('time', formatTime(item.created)))
+      card.append(head, el('p', item.content || '', 'bubble-text'))
+      return card
+    }
+  })
+}
+
+function renderDesk({ research = [] }) {
+  renderFeed(research, {
+    emptyTitle: '当前故事尚无网页观察记录',
+    emptyDesc: '当角色触发网页检索或观察外部页面时，摘要会自动沉淀到考据案头。',
+    searchPlaceholder: '筛选标题或摘要…',
+    renderItem: item => {
+      const card = el('article', undefined, 'obs-item')
+      const head = el('div', undefined, 'obs-head')
+      const titleText = item.title || '网页观察'
+      if (isHttpUrl(titleText)) {
+        const a = el('a', titleText + ' ↗', 'obs-title')
+        a.href = titleText
+        a.target = '_blank'
+        a.rel = 'noopener noreferrer'
+        head.append(a)
+      } else {
+        head.append(el('h3', titleText, 'obs-title'))
+      }
+      if (item.created) head.append(el('time', formatTime(item.created), 'scene-time'))
+      card.append(head)
+      const content = item.content || '（无摘要内容）'
+      card.append(el('p', content, 'obs-body'))
+      return card
+    }
+  })
+}
+
+function renderRuntime({ status: s, config: c, model }) {
+  const grid = el('div', undefined, 'config-grid')
+  const groups = [
+    {
+      title: '模型与引擎',
+      rows: [
+        { k: '核心引擎', v: s.engine ? s.engine.toUpperCase() : '—' },
+        { k: '执行模式', v: s.executionMode || '—' },
+        { k: '主叙事模型', v: model || '—', mono: true },
+        { k: '情景行动', bool: !!s.sceneActionsEnabled }
+      ]
+    },
+    {
+      title: '剧情节奏',
+      rows: [
+        { k: '消息合并窗口', v: c.debounce !== undefined ? `${c.debounce} 秒` : '—' },
+        { k: '拆分回复气泡', bool: !!c.split },
+        { k: '自动推进剧情', bool: !!c.autoAdvance }
+      ]
+    },
+    {
+      title: '上下文预算',
+      rows: [
+        { k: '近期剧本条目下限', v: c.contextEntries !== undefined ? `${c.contextEntries} 条` : '—' },
+        { k: '上下文保护时间窗', v: c.contextMinutes !== undefined ? `${c.contextMinutes} 分钟` : '—' },
+        { k: '主叙事最大输出', v: c.outputTokens !== undefined ? `${c.outputTokens} tokens` : '—', mono: true }
+      ]
+    }
+  ]
+
+  for (const g of groups) {
+    const card = makeCard(g.title)
+    const list = el('div', undefined, 'kv-list')
+    for (const r of g.rows) {
+      const row = el('div', undefined, 'kv-row')
+      row.append(el('span', r.k, 'kv-key'))
+      if ('bool' in r) {
+        row.append(el('span', r.bool ? '开启' : '关闭', r.bool ? 'badge badge-ok' : 'badge'))
+      } else {
+        row.append(el('span', r.v, r.mono ? 'kv-val mono' : 'kv-val'))
+      }
+      list.append(row)
+    }
+    card.append(list)
+    grid.append(card)
+  }
+  $('#panels').append(grid)
+}
+
+function render() {
+  page = resolvePage(location.hash)
+  const meta = pages[page]
+  $('#page-title').textContent = meta.label
+  $('#page-desc').textContent = meta.desc
+  const badge = $('#page-badge')
+  if (meta.badge) { badge.textContent = meta.badge; badge.hidden = false }
+  else badge.hidden = true
+
+  for (const a of $('#nav').children) {
+    if (a.dataset.page === page) a.setAttribute('aria-current', 'page')
+    else a.removeAttribute('aria-current')
+  }
+
+  updateHeaderStatus()
+  if (authRequired) return
+  if (!snapshot) { renderSkeleton(); return }
+
+  $('#panels').replaceChildren()
+  if (page === 'overview') renderOverview(snapshot)
+  else if (page === 'story') renderStory(snapshot)
+  else if (page === 'actions') renderActions(snapshot)
+  else if (page === 'desk') renderDesk(snapshot)
+  else renderRuntime(snapshot)
+}
+
+async function load(patch, { silent = false } = {}) {
+  if (busy) return
+  busy = true
+  const refreshBtn = $('#refresh')
+  refreshBtn.disabled = true
+  if (!silent) {
+    refreshBtn.setAttribute('aria-busy', 'true')
+    refreshBtn.textContent = patch ? '保存中…' : '刷新中…'
+  }
+  try {
+    const headers = token ? { Authorization: 'Bearer ' + token } : {}
+    if (patch) headers['Content-Type'] = 'application/json'
+    const res = await fetch(patch ? '/workbench/story' : '/workbench/data', {
+      method: patch ? 'PATCH' : 'GET',
+      headers,
+      body: patch ? JSON.stringify(patch) : undefined,
+      cache: 'no-store'
+    })
+    if (res.status === 401) {
+      setAuthMode(true)
+      showAuthError(token ? '访问令牌无效，请检查后重新输入。' : '')
+      token = ''
+      return
+    }
+    if (!res.ok) {
+      let detail = ''
+      try { const j = await res.json(); detail = j.error || j.message || '' } catch {}
+      throw Error(detail ? `请求失败（HTTP ${res.status}）：${detail}` : `请求失败（HTTP ${res.status}）`)
+    }
+    snapshot = await res.json()
+    lastSynced = new Date()
+    $('#sync-time').textContent = `更新于 ${formatClock(lastSynced)}`
+    dirty = false
+    setAuthMode(false)
+    showAuthError('')
+    if (patch) showNotice('故事设定已保存并同步到当前故事', 'success', 3500)
+    else if (!silent) showNotice('')
+    render()
+  } catch (err) {
+    if (authRequired) showAuthError(err.message || '连接服务失败，请稍后重试。')
+    else showNotice(err.message || '无法连接工作台服务', 'error')
+  } finally {
+    busy = false
+    refreshBtn.disabled = false
+    refreshBtn.removeAttribute('aria-busy')
+    refreshBtn.textContent = '刷新'
+  }
+}
+
+function stopAutoRefresh() {
+  autoRefresh = false
+  clearInterval(autoTimer)
+  autoTimer = null
+  $('#auto-refresh').setAttribute('aria-pressed', 'false')
+  $('#auto-refresh').textContent = '自动刷新'
+}
+
+$('#auto-refresh').onclick = () => {
+  if (autoRefresh) { stopAutoRefresh(); return }
+  autoRefresh = true
+  $('#auto-refresh').setAttribute('aria-pressed', 'true')
+  $('#auto-refresh').textContent = '自动刷新 · 开'
+  autoTimer = setInterval(() => {
+    if (!document.hidden && !dirty && !busy && !authRequired) load(undefined, { silent: true })
+  }, 5000)
+}
+
+$('#refresh').onclick = () => confirmLeave(() => load())
+
+$('#logout').onclick = () => confirmLeave(() => {
+  token = ''
+  snapshot = null
+  dirty = false
+  showNotice('')
+  setAuthMode(true)
+})
+
+$('#token-toggle').onclick = () => {
+  const input = $('#token-input')
+  const show = input.type === 'password'
+  input.type = show ? 'text' : 'password'
+  $('#token-toggle').textContent = show ? '隐藏' : '显示'
+}
+
+$('#login').onsubmit = async e => {
+  e.preventDefault()
+  const val = $('#token-input').value.trim()
+  if (!val) { showAuthError('请输入服务访问令牌'); return }
+  token = val
+  $('#token-input').value = ''
+  const btn = $('#login-submit')
+  btn.disabled = true
+  btn.setAttribute('aria-busy', 'true')
+  btn.textContent = '验证中…'
+  try { await load() } finally {
+    btn.disabled = false
+    btn.removeAttribute('aria-busy')
+    btn.textContent = '连接工作台'
+  }
+}
+
+window.onhashchange = () => {
+  const next = resolvePage(location.hash)
+  if (next === page) return
+  if (dirty) {
+    history.replaceState(null, '', '#' + page)
+    confirmLeave(() => {
+      showNotice('')
+      searchQuery = ''
+      location.hash = '#' + next
+    })
+    return
+  }
+  showNotice('')
+  searchQuery = ''
+  render()
+}
+
+window.onkeydown = e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && page === 'story' && !authRequired) {
+    e.preventDefault()
+    $('#story-form')?.requestSubmit()
+  }
+}
+
+render()
+load()
+</script>
+</body>
+</html>
