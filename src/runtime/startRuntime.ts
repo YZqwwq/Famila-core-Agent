@@ -16,7 +16,10 @@ export function startAgentRuntime(options: FamilaCoreOptions, engine = process.e
       mode: (process.env.FAMILA_HDSI_MODE ?? 'native') as 'native' | 'fast',
       eventBatchWindowMs: Number(process.env.FAMILA_EVENT_BATCH_WINDOW_MS ?? 200),
       ...(process.env.FAMILA_HDSI_ACTIONS === '1'
-        ? { sceneActions: { tools: [...createLivingTools(livingToolOptions(options.model)), ...(marketEnabled ? createMarketTools() : [])] } }
+        ? {
+            sceneActions: { tools: [...createLivingTools(livingToolOptions(options.model)), ...(marketEnabled ? createMarketTools() : [])] },
+            marketWatchlist: marketEnabled
+          }
         : {})
     })
   }

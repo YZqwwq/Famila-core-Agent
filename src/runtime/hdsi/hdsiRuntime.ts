@@ -20,6 +20,8 @@ import type { SceneActionsOptions } from './sceneActions'
 export type { SceneTool, SceneActionsOptions } from './sceneActions'
 export { createLivingTools, livingToolOptions } from './livingTools'
 export { createMarketTools } from './marketTools'
+export { MarketWatchlist } from './marketWatchlist'
+import { MarketWatchlist } from './marketWatchlist'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -35,6 +37,8 @@ export type HdsiExecutionOptions = {
   normalizedTransport?: boolean
   /** Outer harness only; HDSI's source and native commit flow are unchanged. */
   sceneActions?: SceneActionsOptions
+  /** Enable persistent A-share watchlist/thesis journal tools on the active HdsiDatabase. */
+  marketWatchlist?: boolean
   /** Local evaluation only. Callback never crosses IPC or HTTP. */
   onDiagnostic?: (text: string) => void
   /** Fixed collection window before a native event group enters HDSI. */
@@ -155,6 +159,11 @@ export class HdsiRuntime implements AgentRuntime {
           this.codex = new BackgroundCodex(this.db, this.tasks, executor)
           await this.codex.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.codex.tools()] }
+        }
+        if (this.execution.marketWatchlist) {
+          const watchlist = new MarketWatchlist(this.db)
+          await watchlist.initialize()
+          actions = { ...actions, tools: [...(actions.tools ?? []), ...watchlist.tools()] }
         }
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
           (id, stage) => this.recordProgress(id, stage), this.codex?.confirmedStops.bind(this.codex))

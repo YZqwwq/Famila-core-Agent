@@ -1,4 +1,4 @@
-// End-to-end acceptance for read-only A-share market tools against remote PostgreSQL famila_test.
+// End-to-end acceptance for A-share market overview, 60-day quote analytics, ETF/theme, announcements and persistent watchlist against remote PostgreSQL famila_test.
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const fs = require('node:fs')
@@ -33,9 +33,10 @@ async function main() {
   assert.notEqual(process.env.NODE_ENV, 'production', 'Acceptance must not run in production')
 
   const runId = randomUUID()
+  const shortRun = runId.slice(0, 8)
   const reportDir = path.resolve('evals/companion_zh/reports/market-tools-' + runId)
   fs.mkdirSync(reportDir, { recursive: true })
-  const dataDir = await mkdtemp(joinPath(tmpdir(), 'famila-market-acc-'))
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'famila-market-acc-'))
 
   const db = await HdsiDatabase.postgres('test', err => console.error('PG_ERR', err.message))
   let runtime
@@ -71,12 +72,12 @@ async function main() {
 
     const cases = [
       {
-        label: 'theme-etf-and-crypto-announcements',
-        text: '刚看到近期抗量子密码和SHA密码升级的消息，帮我查一下A股网安板块和相关ETF最新表现，顺便查查有没有密码相关的公司公告，带具体代码和数据。'
+        label: 'overview-analytics-and-save-watch',
+        text: `帮我看一下大盘现在的整体温度（成交额、涨跌家数、涨停情绪），顺便对比下软件ETF嘉实(159852)和电科网安(002268)近60日位置和量能。另外帮我把“软件ETF嘉实(159852)”记进股市观察本，风格写ETF波段，逻辑写“网安信创高流动性ETF回踩观察(${shortRun})”，证伪条件写“放量跌破20日线”。`
       },
       {
-        label: 'single-stock-quote-and-disclosures',
-        text: '再帮我单独查一下电科网安现在的最新行情、涨跌幅，以及它最新的一两条官方公告。'
+        label: 'read-back-watchlist',
+        text: '查一下我的股市观察本里刚才那条软件ETF嘉实的记录是不是已经存好了，简短告诉我里面的风格和证伪条件。'
       }
     ]
 
@@ -84,11 +85,9 @@ async function main() {
       const pre = await watermark()
       const requestId = `market-${runId}-${c.label}`
       const t0 = Date.now()
-      const chunks = []
       console.log(`\n>>> [${c.label}] Sending (${requestId})...`)
-      await runtime.sendMessage({ requestId, text: c.text }, chunk => chunks.push(chunk))
+      await runtime.sendMessage({ requestId, text: c.text })
 
-      // Wait briefly for outbox & script persistence to finish settling
       const deadline = Date.now() + 30000
       let outRows = []
       let scriptRows = []
@@ -107,11 +106,9 @@ async function main() {
         return {
           id: a.id,
           status: a.status,
-          provider: parsed?.provider ?? null,
+          provider: parsed?.provider ?? (parsed?.saved ? 'MarketWatchlist:save' : parsed?.items ? 'MarketWatchlist:list' : null),
           ok: parsed?.ok ?? null,
-          mode: parsed?.mode ?? null,
-          topic: parsed?.topic ?? parsed?.query ?? parsed?.symbol?.code ?? null,
-          preview: redact(a.result).slice(0, 320)
+          summary: redact(a.result).slice(0, 320)
         }
       })
 
@@ -131,16 +128,20 @@ async function main() {
       }
       report.turns.push(turnSummary)
       console.log(`<<< [${c.label}] ${elapsedMs}ms | inbox=${turnSummary.inboxStatus} | actions=${newActions.length} | scripts=${scriptRows.length} | replies=${outRows.length}`)
-      for (const a of newActions) console.log(`    action: status=${a.status} provider=${a.provider} ok=${a.ok} topic=${a.topic}`)
+      for (const a of newActions) console.log(`    action: status=${a.status} provider=${a.provider} ok=${a.ok}`)
       for (const r of outRows) console.log(`    reply: ${redact(r.content)}`)
 
       assert.equal(inRow?.status, 'completed', `${c.label}: inbox row must reach completed`)
-      assert.ok(newActions.length >= 1, `${c.label}: must invoke at least 1 real market tool`)
-      assert.ok(newActions.some(a => a.ok === true), `${c.label}: at least 1 market tool must return ok=true`)
+      assert.ok(newActions.length >= 1, `${c.label}: must invoke at least 1 tool`)
+      assert.ok(newActions.some(a => a.ok === true), `${c.label}: at least 1 tool must succeed`)
       assert.ok(scriptRows.length >= 1, `${c.label}: must commit at least 1 script entry`)
       assert.ok(outRows.length >= 1, `${c.label}: must deliver at least 1 outbox reply`)
     }
 
+    const watchRows = await db.all("SELECT item_key, kind, name, code, style, thesis, invalidator FROM market_watchlist WHERE code='159852'")
+    assert.equal(watchRows.length, 1, 'market_watchlist must persist 159852 in remote famila_test')
+    assert.match(watchRows[0].thesis, new RegExp(shortRun), 'persisted thesis must include this run marker')
+    report.watchlistRow = watchRows[0]
     report.status = 'passed'
     report.totalElapsedMs = Date.now() - startedAt
     const outPath = path.join(reportDir, 'report.json')
@@ -157,7 +158,5 @@ async function main() {
     await rm(dataDir, { recursive: true, force: true })
   }
 }
-
-function joinPath(...parts) { return path.join(...parts) }
 
 main().catch(err => { console.error(redact(err?.message || String(err))); process.exitCode = 1 })

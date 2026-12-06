@@ -8,8 +8,10 @@ const EM_HEADERS = {
 }
 const EM_SUGGEST = 'https://searchapi.eastmoney.com/api/suggest/get'
 const EM_QUOTE = 'https://push2.eastmoney.com/api/qt/stock/get'
+const EM_ULIST = 'https://push2.eastmoney.com/api/qt/ulist.np/get'
 const EM_CLIST = 'https://push2.eastmoney.com/api/qt/clist/get'
 const EM_KLINE = 'https://push2his.eastmoney.com/api/qt/stock/kline/get'
+const EM_ZTPOOL = 'https://push2ex.eastmoney.com/getTopicZTPool'
 const EM_ANN = 'https://np-anotice-stock.eastmoney.com/api/security/ann'
 const EM_FASTNEWS = 'https://np-listapi.eastmoney.com/comm/web/getFastNewsList'
 const CNINFO_QUERY = 'https://www.cninfo.com.cn/new/hisAnnouncement/query'
@@ -60,6 +62,13 @@ const num = (value: unknown): number | null => {
   const n = Number(value)
   return Number.isFinite(n) ? n : null
 }
+const round = (value: number | null, digits = 2): number | null => {
+  if (value === null || !Number.isFinite(value)) return null
+  const factor = 10 ** digits
+  return Math.round(value * factor) / factor
+}
+/** Convert RMB yuan to 亿元 (1e8) with 2 decimals to prevent LLM mental-math unit errors. */
+const toYi = (yuan: number | null): number | null => yuan === null ? null : round(yuan / 1e8, 2)
 const bjTime = (ms: number | null): string | null => {
   if (!ms || !Number.isFinite(ms)) return null
   return new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
@@ -75,7 +84,82 @@ type SuggestItem = {
   QuoteID: string
 }
 
-/** Host-side read-only A-share market, theme/ETF, official announcement, and telegraph tools. */
+type KlineBar = {
+  date: string
+  open: number | null
+  close: number | null
+  high: number | null
+  low: number | null
+  volumeHands: number | null
+  turnoverYuan: number | null
+  turnoverYi: number | null
+  changePct: number | null
+}
+
+function periodReturnPct(bars: KlineBar[], lookback: number): number | null {
+  if (bars.length < 2) return null
+  const last = bars[bars.length - 1]?.close
+  const baseIdx = Math.max(0, bars.length - 1 - lookback)
+  const base = bars[baseIdx]?.close
+  if (last === null || base === null || base <= 0) return null
+  return round(((last - base) / base) * 100, 2)
+}
+
+function computeAnalytics(bars: KlineBar[], shBars: KlineBar[], currentPrice: number | null, currentTurnoverYuan: number | null) {
+  if (!bars.length) return null
+  const closes = bars.map(b => b.close).filter((v): v is number => v !== null && v > 0)
+  const highs = bars.map(b => b.high).filter((v): v is number => v !== null && v > 0)
+  const lows = bars.map(b => b.low).filter((v): v is number => v !== null && v > 0)
+  const latestClose = currentPrice ?? closes[closes.length - 1] ?? null
+  const high60d = highs.length ? Math.max(...highs) : null
+  const low60d = lows.length ? Math.min(...lows) : null
+  const position60dPct = (latestClose !== null && high60d !== null && low60d !== null && high60d > low60d)
+    ? round(((latestClose - low60d) / (high60d - low60d)) * 100, 1)
+    : null
+  const drawdownFrom60dHighPct = (latestClose !== null && high60d !== null && high60d > 0)
+    ? round(((latestClose - high60d) / high60d) * 100, 2)
+    : null
+  const ma = (n: number) => {
+    if (closes.length < n) return null
+    const slice = closes.slice(-n)
+    return round(slice.reduce((a, b) => a + b, 0) / slice.length, 3)
+  }
+  const ma5 = ma(5), ma20 = ma(20), ma60 = ma(60)
+
+  // Compare latest turnover vs prior 5 sessions average turnover
+  const priorTurnovers = bars.slice(-6, -1).map(b => b.turnoverYuan).filter((v): v is number => v !== null && v > 0)
+  const latestTurnover = currentTurnoverYuan ?? bars[bars.length - 1]?.turnoverYuan ?? null
+  const avg5dTurnover = priorTurnovers.length ? priorTurnovers.reduce((a, b) => a + b, 0) / priorTurnovers.length : null
+  const turnoverRatio5d = (latestTurnover !== null && avg5dTurnover !== null && avg5dTurnover > 0)
+    ? round(latestTurnover / avg5dTurnover, 2)
+    : null
+
+  const return5dPct = periodReturnPct(bars, 5)
+  const return20dPct = periodReturnPct(bars, 20)
+  const return60dPct = periodReturnPct(bars, 59)
+  const sh5d = periodReturnPct(shBars, 5)
+  const sh20d = periodReturnPct(shBars, 20)
+
+  return {
+    barsUsed: bars.length,
+    return5dPct,
+    return20dPct,
+    return60dPct,
+    high60d,
+    low60d,
+    position60dPct,
+    drawdownFrom60dHighPct,
+    ma5,
+    ma20,
+    ma60,
+    aboveMa20: latestClose !== null && ma20 !== null ? latestClose >= ma20 : null,
+    turnoverRatio5d,
+    relativeToShIndex5dPct: return5dPct !== null && sh5d !== null ? round(return5dPct - sh5d, 2) : null,
+    relativeToShIndex20dPct: return20dPct !== null && sh20d !== null ? round(return20dPct - sh20d, 2) : null
+  }
+}
+
+/** Host-side read-only A-share market overview, quote analytics, theme/ETF, official announcement, and telegraph tools. */
 export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[] {
   const request = options.fetch ?? fetch
 
@@ -100,11 +184,14 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   }
 
   const fetchQuote = async (secid: string, signal: AbortSignal) => {
-    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f116,f117,f162,f167,f168,f169,f170'
+    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f104,f105,f116,f117,f162,f167,f168,f169,f170'
     const url = `${EM_QUOTE}?${new URLSearchParams({ fltt: '2', invt: '2', secid, fields })}`
     const data = await fetchJson(url, signal)
     const d = data?.data
     if (!d || typeof d.f57 !== 'string') return null
+    const turnoverYuan = num(d.f48)
+    const totalMarketCapYuan = num(d.f116)
+    const floatMarketCapYuan = num(d.f117)
     return {
       url,
       code: d.f57,
@@ -117,26 +204,30 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
       change: num(d.f169),
       changePct: num(d.f170),
       volumeHands: num(d.f47),
-      turnoverYuan: num(d.f48),
+      turnoverYuan,
+      turnoverYi: toYi(turnoverYuan),
       turnoverRatePct: num(d.f168),
       peTtm: num(d.f162),
       pb: num(d.f167),
-      totalMarketCapYuan: num(d.f116),
-      floatMarketCapYuan: num(d.f117),
+      totalMarketCapYi: toYi(totalMarketCapYuan),
+      floatMarketCapYi: toYi(floatMarketCapYuan),
+      upCount: num(d.f104),
+      downCount: num(d.f105),
       quoteTime: bjTime(num(d.f86) ? num(d.f86)! * 1000 : null)
     }
   }
 
-  const fetchRecentKlines = async (secid: string, signal: AbortSignal) => {
+  const fetchKlines = async (secid: string, limit: number, signal: AbortSignal): Promise<KlineBar[]> => {
     const url = `${EM_KLINE}?${new URLSearchParams({
       secid, fields1: 'f1,f2,f3', fields2: 'f51,f52,f53,f54,f55,f56,f57,f59',
-      klt: '101', fqt: '1', end: '20500101', lmt: '5'
+      klt: '101', fqt: '1', end: '20500101', lmt: String(limit)
     })}`
     const data = await fetchJson(url, signal)
     const lines: unknown = data?.data?.klines
     if (!Array.isArray(lines)) return []
     return lines.map(line => {
       const [date, open, close, high, low, volumeHands, turnoverYuan, changePct] = String(line).split(',')
+      const tYuan = num(turnoverYuan)
       return {
         date,
         open: num(open),
@@ -144,7 +235,8 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
         high: num(high),
         low: num(low),
         volumeHands: num(volumeHands),
-        turnoverYuan: num(turnoverYuan),
+        turnoverYuan: tYuan,
+        turnoverYi: toYi(tYuan),
         changePct: num(changePct)
       }
     }).filter(row => !!row.date)
@@ -195,19 +287,135 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
     }
   }
 
+  const overviewTool: SceneTool = {
+    name: '查询A股大盘概览',
+    toolId: 'query_ashare_overview',
+    readOnly: true,
+    fields: [],
+    description: '查询A股市场全貌：主要指数（上证/深证/创业板/科创50/北证50）、沪深北总成交额（亿元）、全市场涨跌家数、领涨/领跌前5概念板块及最新交易日涨停池情绪与最高连板梯队。适合聊大盘温度、市场风格与题材情绪时调用。',
+    async execute(_fields, { signal }) {
+      try {
+        const indexUrl = `${EM_ULIST}?${new URLSearchParams({
+          fltt: '2', invt: '2',
+          fields: 'f2,f3,f4,f6,f12,f14,f104,f105,f106',
+          secids: '1.000001,0.399001,0.399006,1.000688,0.899050'
+        })}`
+        const topConceptUrl = `${EM_CLIST}?${new URLSearchParams({
+          pn: '1', pz: '5', po: '1', np: '1', fltt: '2', invt: '2', fid: 'f3',
+          fs: 'm:90+t:3', fields: 'f12,f14,f3,f6,f104,f105,f128,f136,f140'
+        })}`
+        const botConceptUrl = `${EM_CLIST}?${new URLSearchParams({
+          pn: '1', pz: '5', po: '0', np: '1', fltt: '2', invt: '2', fid: 'f3',
+          fs: 'm:90+t:3', fields: 'f12,f14,f3,f6,f104,f105'
+        })}`
+
+        const [idxData, topData, botData, shLatest] = await Promise.all([
+          fetchJson(indexUrl, signal),
+          fetchJson(topConceptUrl, signal).catch(() => null),
+          fetchJson(botConceptUrl, signal).catch(() => null),
+          fetchKlines('1.000001', 1, signal).catch(() => [])
+        ])
+        const diff = Array.isArray(idxData?.data?.diff) ? idxData.data.diff : []
+        if (!diff.length) return fail('fetch_failed', '大盘指数接口未返回有效数据。')
+
+        const tradeDateIso = shLatest[shLatest.length - 1]?.date ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+        const indices = diff.map((r: any) => ({
+          code: clip(r.f12, 16),
+          name: clip(r.f14, 32),
+          price: num(r.f2),
+          changePct: num(r.f3),
+          change: num(r.f4),
+          turnoverYi: toYi(num(r.f6)),
+          upCount: num(r.f104),
+          downCount: num(r.f105),
+          flatCount: num(r.f106)
+        }))
+
+        // Sum SH + SZ + BJ breadth & turnover (000001 + 399001 + 899050)
+        const marketRoots = diff.filter((r: any) => ['000001', '399001', '899050'].includes(String(r.f12)))
+        const totalTurnoverYuan = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f6) ?? 0), 0)
+        const upCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f104) ?? 0), 0)
+        const downCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f105) ?? 0), 0)
+        const flatCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f106) ?? 0), 0)
+        const totalStocks = upCount + downCount + flatCount
+        const upRatioPct = totalStocks > 0 ? round((upCount / totalStocks) * 100, 1) : null
+
+        // Derive latest trading date (YYYYMMDD) for limit-up pool
+        const ztDate = tradeDateIso.replace(/-/g, '')
+        let sentiment: Record<string, unknown> | null = null
+        if (/^\d{8}$/.test(ztDate)) {
+          const ztUrl = `${EM_ZTPOOL}?${new URLSearchParams({
+            ut: '7eea3edcaed734bea9cbfc24409ed989', dpt: 'wz.ztzt',
+            Pageindex: '0', pagesize: '100', sort: 'fbt:asc', date: ztDate
+          })}`
+          const zt = await fetchJson(ztUrl, signal).catch(() => null)
+          if (zt?.data) {
+            const pool = (Array.isArray(zt.data.pool) ? [...zt.data.pool] : [])
+              .sort((a: any, b: any) => (num(b.lbc) ?? 0) - (num(a.lbc) ?? 0) || (num(b.amount) ?? 0) - (num(a.amount) ?? 0))
+            const maxStreak = pool.reduce((m: number, p: any) => Math.max(m, num(p.lbc) ?? 0), 0)
+            sentiment = {
+              tradeDate: String(zt.data.qdate ?? ztDate),
+              limitUpCount: num(zt.data.tc) ?? pool.length,
+              maxStreak,
+              topStreaks: pool.slice(0, 5).map((p: any) => ({
+                code: clip(p.c, 16),
+                name: clip(p.n, 32),
+                streak: num(p.lbc),
+                industry: clip(p.hybk, 32),
+                turnoverYi: toYi(num(p.amount))
+              }))
+            }
+          }
+        }
+
+        const mapConcept = (r: any) => ({
+          code: clip(r.f12, 16),
+          name: clip(r.f14, 40),
+          changePct: num(r.f3),
+          turnoverYi: toYi(num(r.f6)),
+          upCount: num(r.f104),
+          downCount: num(r.f105),
+          ...(r.f128 ? { leadStock: { code: clip(r.f140, 16), name: clip(r.f128, 32), changePct: num(r.f136) } } : {})
+        })
+
+        return {
+          ok: true,
+          provider: 'Eastmoney',
+          accessedAt: new Date().toISOString(),
+          tradeDate: tradeDateIso,
+          indices,
+          breadth: {
+            totalTurnoverYi: toYi(totalTurnoverYuan),
+            upCount,
+            downCount,
+            flatCount,
+            upRatioPct
+          },
+          sentiment,
+          topConcepts: Array.isArray(topData?.data?.diff) ? topData.data.diff.map(mapConcept) : [],
+          bottomConcepts: Array.isArray(botData?.data?.diff) ? botData.data.diff.map(mapConcept) : [],
+          sources: [indexUrl, topConceptUrl],
+          note: '成交额已统一换算为“亿元”（turnoverYi）。休市期间展示最近交易日收盘盘面。'
+        }
+      } catch {
+        return fail('fetch_failed', 'A股大盘概览数据源暂时不可用，请如实说明无法获取当前大盘数据。')
+      }
+    }
+  }
+
   const quoteTool: SceneTool = {
     name: '查询A股行情',
     toolId: 'query_ashare_quote',
     readOnly: true,
     fields: ['标的'],
-    description: '实时查询沪深北A股个股、场内ETF或主要指数的行情、涨跌幅、成交额、估值及近5个交易日走势。支持6位代码（如 002268、159537）或中文名称（如 电科网安、上证指数）。只在获得成功观察后才可引用具体价格与涨跌幅。',
+    description: '实时查询沪深北A股个股、场内ETF或主要指数的行情、涨跌幅、成交额（亿元）、市值（亿元）、估值，并自动计算近5/20/60日涨跌幅、60日价格分位、MA5/20/60、5日量比及相对上证指数强弱。支持6位代码或中文名称。只在获得成功观察后才可引用具体价格与涨跌幅。',
     validateReply({ userMessage, reply, observations }) {
       if (!/股价|现价|收盘价|涨跌幅|涨了多少|跌了多少|行情|点位/.test(userMessage)) return
       const ok = observations.some(o =>
-        (o.tool === '查询A股行情' || o.tool === '查询A股板块ETF') && (o.result as { ok?: boolean } | null)?.ok === true
+        ['查询A股行情', '查询A股板块ETF', '查询A股大盘概览'].includes(o.tool) && (o.result as { ok?: boolean } | null)?.ok === true
       )
       if (!ok && /\d+(?:\.\d+)?\s*(?:元|块|%|点)/.test(reply)) {
-        return '当前没有成功的A股行情观察，不能编造具体价格、点位或涨跌幅。请先调用查询A股行情或查询A股板块ETF；若查询失败，请如实说明无法确认。'
+        return '当前没有成功的A股行情观察，不能编造具体价格、点位或涨跌幅。请先调用查询A股行情、查询A股板块ETF或查询A股大盘概览；若查询失败，请如实说明无法确认。'
       }
     },
     async execute(fields, { signal }) {
@@ -223,21 +431,29 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
           }
           return fail('not_found', `未在沪深北A股及场内ETF中找到“${target}”。`)
         }
-        const [quote, recentDays] = await Promise.all([
+        const [quote, klines60, shKlines] = await Promise.all([
           fetchQuote(resolved.item.secid, signal),
-          fetchRecentKlines(resolved.item.secid, signal).catch(() => [])
+          fetchKlines(resolved.item.secid, 60, signal).catch(() => []),
+          resolved.item.secid === '1.000001'
+            ? Promise.resolve<KlineBar[]>([])
+            : fetchKlines('1.000001', 25, signal).catch(() => [])
         ])
         if (!quote) return fail('fetch_failed', '行情接口返回数据不完整，未能确认当前价格。')
-        const { url, ...quoteData } = quote
+        const { url, upCount: _u, downCount: _d, ...quoteData } = quote
+        const analytics = computeAnalytics(klines60, shKlines, quoteData.price, quoteData.turnoverYuan)
         return {
           ok: true,
           provider: 'Eastmoney',
           accessedAt: new Date().toISOString(),
           symbol: { code: quoteData.code, name: quoteData.name, market: resolved.item.market, type: resolved.item.type },
           quote: quoteData,
-          recentDays,
+          analytics,
+          recentDays: klines60.slice(-5).map(d => ({
+            date: d.date, open: d.open, close: d.close, high: d.high, low: d.low,
+            turnoverYi: d.turnoverYi, changePct: d.changePct
+          })),
           source: url,
-          note: '成交量单位为手（1手=100股），成交额与市值单位为人民币元；休市期间返回最近交易日收盘快照。数据仅供讨论与核对，不构成投资建议。'
+          note: '成交额与市值已直接换算为亿元（turnoverYi / totalMarketCapYi / floatMarketCapYi），引用大数时请直接使用亿元字段。position60dPct表示近60日区间分位（0%最低，100%最高），turnoverRatio5d表示当日成交额与前5日均额之比。休市期间返回最近交易日收盘快照。数据仅供讨论与核对，不构成投资建议。'
         }
       } catch {
         return fail('fetch_failed', 'A股行情数据源暂时不可用，未取得报价；请如实说明无法确认，不要凭记忆编造价格。')
@@ -250,7 +466,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
     toolId: 'query_ashare_theme',
     readOnly: true,
     fields: ['主题'],
-    description: '按行业、概念或催化事件方向（如 网安、密码、信创、算力、半导体、机器人、红利）查询A股对应概念板块涨跌幅、领涨及高成交核心个股、以及可交易的相关场内ETF列表。',
+    description: '按行业、概念或催化事件方向（如 网安、密码、信创、算力、半导体、机器人、红利）查询A股对应概念板块涨跌幅、涨跌家数（判断普涨还是分化）、成交额（亿元）、领涨及高成交核心个股、以及可交易的相关场内ETF列表。',
     async execute(fields, { signal }) {
       const topic = clip(fields['主题'], 60)
       if (!topic) return fail('invalid_input', '主题不能为空，请提供行业或概念关键词（如 网安、信创、芯片）。')
@@ -292,13 +508,15 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
           ])
           const mapMember = (r: any) => ({
             code: clip(r.f12, 16), name: clip(r.f14, 40),
-            price: num(r.f2), changePct: num(r.f3), turnoverYuan: num(r.f6)
+            price: num(r.f2), changePct: num(r.f3), turnoverYi: toYi(num(r.f6))
           })
           return {
             code: s.Code,
             name: s.Name,
             changePct: sq?.changePct ?? null,
-            turnoverYuan: sq?.turnoverYuan ?? null,
+            turnoverYi: sq?.turnoverYi ?? null,
+            upCount: sq?.upCount ?? null,
+            downCount: sq?.downCount ?? null,
             quoteTime: sq?.quoteTime ?? null,
             memberCount: num(byGain?.data?.total),
             topGainers: Array.isArray(byGain?.data?.diff) ? byGain.data.diff.map(mapMember) : [],
@@ -323,10 +541,13 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
             market: e.SecurityTypeName,
             price: q?.price ?? null,
             changePct: q?.changePct ?? null,
+            turnoverYi: q?.turnoverYi ?? null,
             turnoverYuan: q?.turnoverYuan ?? null,
             quoteTime: q?.quoteTime ?? null
           }
-        }))).sort((a, b) => (b.turnoverYuan ?? -1) - (a.turnoverYuan ?? -1)).slice(0, 6)
+        }))).sort((a, b) => (b.turnoverYuan ?? -1) - (a.turnoverYuan ?? -1))
+          .slice(0, 6)
+          .map(({ turnoverYuan: _raw, ...rest }) => rest)
 
         if (!sectors.length && !etfQuotes.length) {
           return {
@@ -350,7 +571,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
           sectors,
           etfs: etfQuotes,
           sources: [EM_SUGGEST, EM_CLIST, EM_QUOTE],
-          note: `${expansion ? expansion.note + ' ' : ''}ETF已按成交额从高到低排序，优先关注流动性较好的标的。数据仅供讨论参考，不构成投资建议。`
+          note: `${expansion ? expansion.note + ' ' : ''}成交额已直接换算为亿元（turnoverYi）；ETF已按成交额从高到低排序，优先关注流动性较好的标的。数据仅供讨论参考，不构成投资建议。`
         }
       } catch {
         return fail('fetch_failed', 'A股板块与ETF数据源暂时不可用，未取得实时列表；请如实说明无法确认，不要凭记忆编造股票或ETF代码。')
@@ -519,5 +740,5 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
     }
   }
 
-  return [quoteTool, themeTool, announcementsTool, newsTool]
+  return [overviewTool, quoteTool, themeTool, announcementsTool, newsTool]
 }
