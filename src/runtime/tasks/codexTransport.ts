@@ -5,19 +5,33 @@ import { request as httpsRequest } from 'node:https'
 type HttpsEndpoint = { origin: URL; ca: Buffer; cert: Buffer; key: Buffer }
 export type CodexEndpoint = string | HttpsEndpoint
 
-export function codexEndpoint(env = process.env): CodexEndpoint | undefined {
-  const url = env.FAMILA_CODEX_TEST_URL
-  if (!url) return env.FAMILA_CODEX_TEST_SOCKET
-  if (env.FAMILA_CODEX_TEST_SOCKET) throw Error('Configure only one Codex test transport')
+function parseEndpoint(prefix: 'FAMILA_CODEX_TEST' | 'FAMILA_CODEX', env: NodeJS.ProcessEnv): CodexEndpoint | undefined {
+  const url = env[`${prefix}_URL`]?.trim()
+  const socket = env[`${prefix}_SOCKET`]?.trim()
+  if (!url) return socket || undefined
+  if (socket) throw Error(`Configure only one ${prefix} transport`)
   const origin = new URL(url)
   if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash)
-    throw Error('FAMILA_CODEX_TEST_URL must be an HTTPS origin')
+    throw Error(`${prefix}_URL must be an HTTPS origin`)
   function credential(name: string) {
-    if (!env[name]) throw Error('Missing ' + name)
-    return readFileSync(env[name]!)
+    const val = env[name]?.trim()
+    if (!val) throw Error('Missing ' + name)
+    return readFileSync(val)
   }
-  return { origin, ca: credential('FAMILA_CODEX_TEST_CA_FILE'), cert: credential('FAMILA_CODEX_TEST_CERT_FILE'),
-    key: credential('FAMILA_CODEX_TEST_KEY_FILE') }
+  return {
+    origin,
+    ca: credential(`${prefix}_CA_FILE`),
+    cert: credential(`${prefix}_CERT_FILE`),
+    key: credential(`${prefix}_KEY_FILE`),
+  }
+}
+
+export function codexEndpoint(env = process.env, stage: 'test' | 'prod' = 'test'): CodexEndpoint | undefined {
+  if (stage === 'test' && env.NODE_ENV !== 'production') {
+    return parseEndpoint('FAMILA_CODEX_TEST', env) ?? parseEndpoint('FAMILA_CODEX', env)
+  }
+  // Test endpoints are strictly forbidden in production.
+  return parseEndpoint('FAMILA_CODEX', env)
 }
 
 export function requestCodex(endpoint: CodexEndpoint, body?: object): Promise<any> {

@@ -62,7 +62,8 @@ export class TaskCoordinator {
     }))
   }
 
-  async update(id: string, input: TaskUpdate, searchQuery?: string) {
+  async update(id: string, input: TaskUpdate, searchQuery?: string, options?: { emitEvent?: boolean }) {
+    const emitEvent = options?.emitEvent !== false
     const result = await this.db.transaction(async query => {
       const row = (await query('SELECT * FROM background_tasks WHERE id=?', id)).rows[0]
       if (!row) throw problem(404, 'Unknown task')
@@ -77,9 +78,11 @@ export class TaskCoordinator {
       const now = Date.now()
       await query('INSERT INTO background_task_updates VALUES (?,?,?,?,?)', id, revision, input.status, input.summary, now)
       await query('UPDATE background_tasks SET revision=?,status=?,summary=? WHERE id=?', revision, input.status, input.summary, id)
-      const [event] = await this.pool.enqueueInTransaction(query, [{ id: taskEventId(id, revision),
-        type: 'agent_result', source: 'background_tasks', correlationId: row.request_id,
-        payload: { taskId: id, revision, status: input.status, summary: input.summary } }], now)
+      const [event] = emitEvent
+        ? await this.pool.enqueueInTransaction(query, [{ id: taskEventId(id, revision),
+            type: 'agent_result', source: 'background_tasks', correlationId: row.request_id,
+            payload: { taskId: id, revision, status: input.status, summary: input.summary } }], now)
+        : [undefined]
       return { row: { ...row, revision, status: input.status, summary: input.summary }, event }
     })
     if (result.event) this.wake(result.event.id)

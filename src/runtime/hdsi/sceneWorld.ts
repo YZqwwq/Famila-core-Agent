@@ -1,11 +1,11 @@
 import { HdsiDatabase, type Query } from './hdsiDatabase'
 // The simulated PC belongs to this HDSI identity. Document names never resolve to host paths.
 export const editorActions = [
-  { name: '查看文稿', toolId: 'view_document', readOnly: true, fields: [], description: '查看电脑编辑器当前打开的文稿与正文；尚未打开时返回空。' },
-  { name: '打开文稿', toolId: 'open_document', readOnly: false, fields: ['标题'], description: '在电脑编辑器打开文稿。新标题是一张空白页，打开过的标题会恢复上次的草稿。' },
-  { name: '编辑文稿', toolId: 'edit_document', readOnly: false, fields: ['内容'], description: '把当前页改成给出的完整正文。光标留在编辑器里，改动尚未存盘。' },
-  { name: '保存文稿', toolId: 'save_document', readOnly: false, fields: [], description: '将当前页的正文存盘。' },
-  { name: '查看天气页', toolId: 'view_weather_page', readOnly: true, fields: [], description: '查看手机里上次打开的天气页记录；需要最新或指定日期预报请使用查询天气。' }
+  { name: '查看文稿', toolId: 'view_document', readOnly: true, fields: [], brief: '查看当前打开文稿', description: '查看电脑编辑器当前打开的文稿与正文；尚未打开时返回空。' },
+  { name: '打开文稿', toolId: 'open_document', readOnly: false, fields: ['标题'], brief: '打开或新建指定文稿', description: '在电脑编辑器打开文稿。新标题是一张空白页，打开过的标题会恢复上次的草稿。' },
+  { name: '编辑文稿', toolId: 'edit_document', readOnly: false, fields: ['内容'], brief: '替换当前页完整草稿', description: '把当前页改成给出的完整正文。光标留在编辑器里，改动尚未存盘。' },
+  { name: '保存文稿', toolId: 'save_document', readOnly: false, fields: [], brief: '将当前页草稿存盘', description: '将当前页的正文存盘。' },
+  { name: '查看天气页', toolId: 'view_weather_page', readOnly: true, fields: [], brief: '查看上次天气页快照', hidden: true, description: '查看手机里上次打开的天气页记录；需要最新或指定日期预报请使用查询天气。' }
 ]
 
 const inkMark = /【\/?文稿落字/

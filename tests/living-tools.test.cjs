@@ -55,7 +55,9 @@ test('living tools: ambiguous city requires clarification; search requires real 
   assert.equal(search.validateReply({ userMessage: '帮我联网查一下做法', reply: '先烧水。', observations: [{ tool: '搜索公开信息', result }] }), undefined)
   const noSources = createLivingTools({ searchKey: 'key', fetch: async () => response({ output: { choices: [{ message: { content: '无依据答案' } }] } }) })[1]
   assert.equal((await noSources.execute({ '问题': '查询' }, ctx())).ok, false)
-  assert.equal(livingToolOptions({ baseURL: 'https://example.com', modelKey: 'other-provider-key' }).searchKey, process.env.DASHSCOPE_API_KEY?.trim() || undefined)
+  const envDash = process.env.DASHSCOPE_API_KEY?.trim()
+  const expectedEnvKey = envDash && /^sk-(?!ws-)[\w-]{10,}$/.test(envDash) ? envDash : undefined
+  assert.equal(livingToolOptions({ baseURL: 'https://example.com', modelKey: 'other-provider-key' }).searchKey, expectedEnvKey)
 })
 
 test('wttr forecast: selected local date, 3-hour evidence, tonight filtering, range and wrong-location rejection', async () => {

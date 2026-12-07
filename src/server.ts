@@ -11,6 +11,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     logger: options.logger ? { redact: ['req.headers.authorization'] } : false,
     bodyLimit: 256 * 1024,
     keepAliveTimeout: 5000,
+    pluginTimeout: 120000,
     // Reject extra fields rather than silently accepting an application workspace/file contract.
     ajv: { customOptions: { removeAdditional: false } }
   })

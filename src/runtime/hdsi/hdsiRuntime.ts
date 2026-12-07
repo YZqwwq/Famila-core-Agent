@@ -12,14 +12,16 @@ import { SceneGateway } from './sceneGateway'
 import { codexEndpoint } from '../tasks/codexTransport'
 import { BackgroundCodex } from '../tasks/backgroundCodex'
 import { BackgroundSearch } from '../tasks/backgroundSearch'
+import { BackgroundWorkManager, createDashScopeFastLookup, type FastLookupFn } from '../tasks/backgroundWork'
 import { TaskCoordinator } from '../tasks/taskCoordinator'
 import { EventPool, eventStorageId } from '../events/eventPool'
 import type { EventInput, EventBatch } from '../events/types'
 export type { EventInput, EventKind, JsonValue } from '../events/types'
-import type { SceneActionsOptions } from './sceneActions'
-export type { SceneTool, SceneActionsOptions } from './sceneActions'
+import type { SceneActionsOptions, SceneToolset } from './sceneActions'
+export type { SceneTool, SceneToolset, SceneActionsOptions } from './sceneActions'
 export { createLivingTools, livingToolOptions } from './livingTools'
-export { createMarketTools } from './marketTools'
+export { createMarketTools, createMarketToolset, ASHARE_TOOLSET_NAME, ASHARE_TOOLSET_KEYWORDS } from './marketTools'
+import { ASHARE_TOOLSET_NAME, ASHARE_TOOLSET_KEYWORDS } from './marketTools'
 export { MarketWatchlist } from './marketWatchlist'
 import { MarketWatchlist } from './marketWatchlist'
 
@@ -39,6 +41,13 @@ export type HdsiExecutionOptions = {
   sceneActions?: SceneActionsOptions
   /** Enable persistent A-share watchlist/thesis journal tools on the active HdsiDatabase. */
   marketWatchlist?: boolean
+  /** Unified background work butler (fast external web lookup + remote Codex routing); replaces direct mind search tools. */
+  backgroundWork?: {
+    searchKey?: string
+    searchModel?: string
+    fastLookup?: FastLookupFn
+    legacyCodexAliases?: boolean
+  }
   /** Local evaluation only. Callback never crosses IPC or HTTP. */
   onDiagnostic?: (text: string) => void
   /** Fixed collection window before a native event group enters HDSI. */
@@ -68,6 +77,7 @@ export class HdsiRuntime implements AgentRuntime {
   private fatalNotified = false
   private gateway?: SceneGateway
   private codex?: BackgroundCodex
+  private work?: BackgroundWorkManager
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
   getTask?: (id: string) => Promise<unknown>
@@ -154,8 +164,21 @@ export class HdsiRuntime implements AgentRuntime {
           await this.search.initialize()
           actions = { ...actions, tools: [...actions.tools!.filter(t => t !== provider), ...this.search.tools()] }
         }
-        const executor = this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production' ? codexEndpoint() : undefined
-        if (executor && this.tasks) {
+        const executor = this.execution.databaseStage ? codexEndpoint(process.env, this.execution.databaseStage) : undefined
+        if (this.execution.backgroundWork && this.tasks) {
+          const fastLookup = this.execution.backgroundWork.fastLookup
+            ?? createDashScopeFastLookup({
+              searchKey: this.execution.backgroundWork.searchKey,
+              searchModel: this.execution.backgroundWork.searchModel
+            })
+          this.work = new BackgroundWorkManager(this.db, this.tasks, {
+            codexEndpoint: executor,
+            fastLookup,
+            legacyCodexAliases: this.execution.backgroundWork.legacyCodexAliases ?? !!executor
+          })
+          await this.work.initialize()
+          actions = { ...actions, tools: [...(actions.tools ?? []), ...this.work.tools()] }
+        } else if (executor && this.tasks && this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production') {
           this.codex = new BackgroundCodex(this.db, this.tasks, executor)
           await this.codex.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.codex.tools()] }
@@ -163,10 +186,28 @@ export class HdsiRuntime implements AgentRuntime {
         if (this.execution.marketWatchlist) {
           const watchlist = new MarketWatchlist(this.db)
           await watchlist.initialize()
-          actions = { ...actions, tools: [...(actions.tools ?? []), ...watchlist.tools()] }
+          const watchTools = watchlist.tools()
+          const existingSets = actions.toolsets ?? []
+          if (existingSets.some(ts => ts.name === ASHARE_TOOLSET_NAME)) {
+            actions = {
+              ...actions,
+              toolsets: existingSets.map(ts => ts.name === ASHARE_TOOLSET_NAME ? { ...ts, tools: [...ts.tools, ...watchTools] } : ts)
+            }
+          } else {
+            actions = {
+              ...actions,
+              toolsets: [
+                ...existingSets,
+                { name: ASHARE_TOOLSET_NAME, brief: 'A股大盘、行情指标、板块ETF、公告快讯与观察本', keywords: ASHARE_TOOLSET_KEYWORDS, tools: watchTools }
+              ]
+            }
+          }
         }
+        const confirmedStops = this.work
+          ? this.work.confirmedStops.bind(this.work)
+          : this.codex?.confirmedStops.bind(this.codex)
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage), this.codex?.confirmedStops.bind(this.codex))
+          (id, stage) => this.recordProgress(id, stage), confirmedStops)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     }
@@ -196,7 +237,7 @@ export class HdsiRuntime implements AgentRuntime {
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, onDiagnostic, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
@@ -213,6 +254,7 @@ export class HdsiRuntime implements AgentRuntime {
         for (const row of await this.db.all("SELECT * FROM inbox WHERE status IN ('queued','processing') ORDER BY created,rowid")) { this.pending.add(row.id); await this.submit(row, true) }
       }
       this.search?.start()
+      this.work?.start()
       this.codex?.start()
       return this
     } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.release(); throw error }
@@ -537,6 +579,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      await this.work?.close()
       await this.codex?.close()
       await this.search?.close()
       await this.drain()

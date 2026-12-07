@@ -1,4 +1,7 @@
-import type { SceneTool } from './sceneActions'
+import type { SceneTool, SceneToolset } from './sceneActions'
+
+export const ASHARE_TOOLSET_NAME = 'A股投研'
+export const ASHARE_TOOLSET_KEYWORDS = /A股|沪深|大盘|沪指|深证|深成指|创业板|科创50|北证50|涨停|跌停|连板|板块|概念股|个股|股票|股价|现价|收盘价|涨跌|行情|点位|成交额|量比|均线|分位|回撤|观察本|自选股|证伪|巨潮|公告|快讯|电报|ETF|(?:^|\D)(?:00|30|60|68|15|51|56|58|83|87)\d{4}(?:\D|$)/i
 
 type MarketToolsOptions = { fetch?: typeof fetch }
 
@@ -290,6 +293,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   const overviewTool: SceneTool = {
     name: '查询A股大盘概览',
     toolId: 'query_ashare_overview',
+    brief: 'A股指数、成交额与涨停情绪',
     readOnly: true,
     fields: [],
     description: '查询A股市场全貌：主要指数（上证/深证/创业板/科创50/北证50）、沪深北总成交额（亿元）、全市场涨跌家数、领涨/领跌前5概念板块及最新交易日涨停池情绪与最高连板梯队。适合聊大盘温度、市场风格与题材情绪时调用。',
@@ -406,6 +410,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   const quoteTool: SceneTool = {
     name: '查询A股行情',
     toolId: 'query_ashare_quote',
+    brief: '个股/ETF/指数行情与60日指标',
     readOnly: true,
     fields: ['标的'],
     description: '实时查询沪深北A股个股、场内ETF或主要指数的行情、涨跌幅、成交额（亿元）、市值（亿元）、估值，并自动计算近5/20/60日涨跌幅、60日价格分位、MA5/20/60、5日量比及相对上证指数强弱。支持6位代码或中文名称。只在获得成功观察后才可引用具体价格与涨跌幅。',
@@ -464,6 +469,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   const themeTool: SceneTool = {
     name: '查询A股板块ETF',
     toolId: 'query_ashare_theme',
+    brief: '概念板块、核心股与场内ETF',
     readOnly: true,
     fields: ['主题'],
     description: '按行业、概念或催化事件方向（如 网安、密码、信创、算力、半导体、机器人、红利）查询A股对应概念板块涨跌幅、涨跌家数（判断普涨还是分化）、成交额（亿元）、领涨及高成交核心个股、以及可交易的相关场内ETF列表。',
@@ -582,6 +588,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   const announcementsTool: SceneTool = {
     name: '查询A股公告',
     toolId: 'query_ashare_announcements',
+    brief: '查个股或关键词官方公告',
     readOnly: true,
     fields: ['关键词或代码'],
     description: '检索A股官方披露公告（东方财富公告库与巨潮资讯）。输入股票代码/名称可查该股最新公告；输入主题关键词（如 抗量子密码、商密、中标、业绩预告）可查全市场相关公司公告及官方原文链接。',
@@ -675,6 +682,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   const newsTool: SceneTool = {
     name: '查询A股快讯',
     toolId: 'query_ashare_news',
+    brief: '查7x24财经电报快讯',
     readOnly: true,
     fields: ['关键词'],
     description: '查询最新7×24小时A股及全球财经电报快讯。填“最新”或“今日”获取近期头条快讯；填具体关键词（如 密码、网安、芯片、央行、汇率）在近期快讯中筛选相关消息。',
@@ -741,4 +749,13 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
   }
 
   return [overviewTool, quoteTool, themeTool, announcementsTool, newsTool]
+}
+
+export function createMarketToolset(options: MarketToolsOptions = {}, extraTools: SceneTool[] = []): SceneToolset {
+  return {
+    name: ASHARE_TOOLSET_NAME,
+    brief: 'A股大盘、行情指标、板块ETF、公告快讯与观察本',
+    keywords: ASHARE_TOOLSET_KEYWORDS,
+    tools: [...createMarketTools(options), ...extraTools]
+  }
 }

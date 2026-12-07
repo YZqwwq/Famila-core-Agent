@@ -88,6 +88,7 @@ export class MarketWatchlist {
     const listTool: SceneTool = {
       name: '查看股市观察本',
       toolId: 'list_market_watch',
+      brief: '读取自选标的与逻辑',
       readOnly: true,
       fields: [],
       description: '读取用户已保存的A股自选个股、关注ETF、题材主题以及此前讨论过的核心逻辑与证伪条件，用于持续跟踪和跨天复盘。',
@@ -115,6 +116,7 @@ export class MarketWatchlist {
     const saveTool: SceneTool = {
       name: '记录股市观察',
       toolId: 'save_market_watch',
+      brief: '保存关注标的、逻辑与证伪条件',
       readOnly: false,
       fields: ['类型', '名称', '代码', '风格', '逻辑', '证伪条件'],
       description: '将用户关注的A股个股、ETF或题材主题及其核心逻辑、风格（如 题材短线/ETF波段）与证伪/风险条件写入持久观察本；同代码或同主题会覆盖更新。主题无代码时“代码”填“无”。',
@@ -165,6 +167,7 @@ export class MarketWatchlist {
     const removeTool: SceneTool = {
       name: '移除股市观察',
       toolId: 'remove_market_watch',
+      brief: '移除观察本标的或主题',
       readOnly: false,
       fields: ['名称或代码'],
       description: '从股市观察本中移除不再跟踪的个股、ETF或题材主题（支持按6位代码或名称匹配）。',

@@ -12,7 +12,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const gate = () => { let release; const promise = new Promise(resolve => { release = resolve }); return { promise, release } }
 async function until(check, label) {
   const start = Date.now()
-  while (!(await check())) { if (Date.now() - start > 25000) throw Error('Timed out: ' + label); await sleep(20) }
+  while (!(await check())) { if (Date.now() - start > 45000) throw Error('Timed out: ' + label); await sleep(120) }
 }
 function connection(stage) { const { connection, connect_timeout, ...config } = postgresConfig(stage); return new Client({ ...config, connectionTimeoutMillis: 8000, options: '-c search_path=famila' }) }
 
@@ -23,8 +23,8 @@ async function main() {
   const marker = randomUUID()
   const directory = path.resolve('evals/companion_zh/reports/event-batches-' + marker)
   fs.mkdirSync(directory, { recursive: true })
-  // Leave room for remote transaction latency between separate HTTP admissions.
-  const windowMs = 1000
+  // Leave room for remote transaction latency between separate HTTP admissions over SSH.
+  const windowMs = Number(process.env.FAMILA_SMOKE_WINDOW_MS ?? 2000)
   const report = { marker, database: 'famila_test', windowMs, status: 'pending', checks: {} }
   const mainRequests = [], gates = []
   let closeSearchDecision = false

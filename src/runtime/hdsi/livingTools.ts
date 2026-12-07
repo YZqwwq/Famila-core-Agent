@@ -1,6 +1,6 @@
 import type { SceneTool } from './sceneActions'
 
-type Options = { searchKey?: string; searchModel?: string; fetch?: typeof fetch; weatherProvider?: 'open-meteo' | 'wttr' }
+type Options = { searchKey?: string; searchModel?: string; fetch?: typeof fetch; weatherProvider?: 'open-meteo' | 'wttr'; includeSearch?: boolean }
 const geocoding = 'https://geocoding-api.open-meteo.com/v1/search'
 const forecast = 'https://api.open-meteo.com/v1/forecast'
 const searchEndpoint = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation'
@@ -18,7 +18,7 @@ export function createLivingTools(options: Options = {}): SceneTool[] {
     return JSON.parse(text)
   }
   const weather: SceneTool = {
-    name: '查询天气', toolId: 'query_weather', readOnly: true,
+    name: '查询天气', toolId: 'query_weather', brief: '查城市近期天气预报', readOnly: true,
     description: `真实查询城市未来${options.weatherProvider === 'wttr' ? '3天（含分时）' : '7天'}的天气预报，供出门、晾衣、穿衣等场景使用。必须给城市和日期；城市可写“杭州，浙江”以消除同名地点，用户给了省份就保留。日期为今天/明天/后天/今晚/本周/未来几天或 YYYY-MM-DD。缺城市先问，不猜地点。天气是预报，不是保证；只有获得成功观察后才可说查到了。`,
     fields: ['城市', '日期'],
     validateReply({ userMessage, reply, observations }) {
@@ -118,14 +118,27 @@ export function createLivingTools(options: Options = {}): SceneTool[] {
       } catch { return failed('联网搜索暂时不可用，未取得可核验信息；请如实说明，不要编造搜索结果。') }
     }
   }
-  return [weather, search]
+  return options.includeSearch === false ? [weather] : [weather, search]
 }
 
-/** Reuse the chat credential only when it belongs to this exact regional service. */
+/** Reuse a DashScope native API key (sk-..., excluding workspace compatible-only sk-ws- keys). */
+export function isNativeDashScopeSearchKey(key?: string): key is string {
+  return typeof key === 'string' && /^sk-(?!ws-)[\w-]{10,}$/.test(key.trim())
+}
+
 export function livingToolOptions(model?: { baseURL?: string; modelKey?: string }): Options {
   let sameService = false
   try { sameService = new URL(model?.baseURL ?? '').hostname === 'dashscope.aliyuncs.com' } catch {}
+  const envKey = process.env.DASHSCOPE_API_KEY?.trim()
+  const mainKey = model?.modelKey?.trim()
+  const validSearchKey = isNativeDashScopeSearchKey(envKey)
+    ? envKey
+    : (sameService && isNativeDashScopeSearchKey(mainKey) ? mainKey : undefined)
   const weatherProvider = process.env.FAMILA_WEATHER_PROVIDER?.trim() || 'wttr'
   if (!['wttr', 'open-meteo'].includes(weatherProvider)) throw new Error('FAMILA_WEATHER_PROVIDER must be wttr or open-meteo.')
-  return { weatherProvider: weatherProvider as 'wttr' | 'open-meteo', searchKey: process.env.DASHSCOPE_API_KEY?.trim() || (sameService ? model?.modelKey : undefined), searchModel: process.env.DASHSCOPE_WEB_SEARCH_MODEL?.trim() || 'qwen-plus' }
+  return {
+    weatherProvider: weatherProvider as 'wttr' | 'open-meteo',
+    searchKey: validSearchKey,
+    searchModel: process.env.DASHSCOPE_WEB_SEARCH_MODEL?.trim() || 'qwen-plus'
+  }
 }
