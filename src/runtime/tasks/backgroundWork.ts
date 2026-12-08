@@ -222,7 +222,7 @@ export class BackgroundWorkManager {
       fieldEnums: { 动作: ['委派', '查看', '停止'] },
       readOnly: false,
       isReadCall: fields => fields['动作'] === '查看',
-      validateReply: ({ userMessage, reply, script = '', observations }) => {
+      validateReply: ({ reply, observations }) => {
         const workObs = observations.filter(o => ['后台工作', '委派后台工作', '停止后台工作'].includes(o.tool))
         const dispatched = workObs.some(o => {
           const r = o.result as { accepted?: boolean; stopRequest?: boolean } | null
@@ -233,33 +233,14 @@ export class BackgroundWorkManager {
           return (o.tool === '停止后台工作' || r?.stopRequest === true) && r?.accepted === true
         })
 
-        // 1. After dispatch is merely accepted, prevent hallucinating the pending external lookup result in the same turn.
+        // Keep only non-coercive technical receipt boundaries when an action actually ran in this turn:
+        // 1. A newly accepted async dispatch has no result yet; do not fabricate its outcome in the same turn.
         if (dispatched && claimsPendingLookupResult(reply)) {
-          return '本次后台工作仅收到受理回执，外部查询结果尚未返回。请只自然回应已交给后台跟进或照常接话，等结果回执到达后再汇报结论。'
+          return '本次后台工作仅收到受理回执，结果尚未返回。请按眼前已有的信息自然回应。'
         }
-
-        // 2. Prevent fake dispatch claims when user explicitly requested Codex or external web search.
-        const explicitWebOrCodex = (/(?:让|请|交给|委派给?)\s*Codex.{0,14}(?:做|写|查|执行|研究|整理|生成|创建)|(?:工作|任务).{0,6}交给\s*Codex/i.test(userMessage)
-          && !/(?:不用|不要|别|无需)(?:再)?(?:让|请|交给|委派给?)\s*Codex/i.test(userMessage))
-          || (/联网|外网|搜一下|去网上查/.test(userMessage) && !/不用联网|不要联网|无需联网|别搜/.test(userMessage))
-        if (explicitWebOrCodex && !dispatched) {
-          if (/^(?:好[的啊呀]?|行|收到|接单)[。！!～~]?$/.test(reply.trim())
-            || /已受理|已接单|(?:点击|按下|点下)提交|已.{0,4}(?:派出|派给|排入队列|交给后台)|挂上了队列/.test(script + '\n' + reply)
-            || (/联网|外网|搜一下|去网上查/.test(userMessage) && claimsPendingLookupResult(reply))) {
-            return '尚未收到真实的后台工作委派回执。若要查询外部资料或派发任务，请调用 background_work（动作="委派"，填写任务）；否则只能如实说明尚未派单。'
-          }
-        }
-
-        // 3. Two-phase stop verification: never claim "already stopped" before terminal cancellation receipt arrives.
-        const stopAttempted = workObs.some(o => o.tool === '停止后台工作' || (o.result as any)?.stopRequest !== undefined)
-          || (/后台|任务|计时记录|查询|搜索|Codex/i.test(userMessage) && /停掉|停止|取消|喊停|不用做了|不用查了/.test(userMessage))
-        if (stopAttempted) {
-          if (!stopAccepted && /停了|停掉了|已停|已.{0,4}取消|已.{0,6}停止请求/.test(reply)) {
-            return '尚无停止受理回执。请先用 background_work（动作="查看"）核对12位编号，再执行动作="停止"；若目标已结束或不明确请如实说明。'
-          }
-          if (stopAccepted && /停了|停掉了|已经?停止了|已取消/.test(reply)) {
-            return pendingStopReplyError
-          }
+        // 2. A newly accepted stop request has not received remote process-exit confirmation yet.
+        if (stopAccepted && /停了|停掉了|已经?停止了|已取消/.test(reply)) {
+          return pendingStopReplyError
         }
       },
       execute: async (fields, ctx) => {

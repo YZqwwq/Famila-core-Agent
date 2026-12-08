@@ -24,6 +24,8 @@ export { createMarketTools, createMarketToolset, ASHARE_TOOLSET_NAME, ASHARE_TOO
 import { ASHARE_TOOLSET_NAME, ASHARE_TOOLSET_KEYWORDS } from './marketTools'
 export { MarketWatchlist } from './marketWatchlist'
 import { MarketWatchlist } from './marketWatchlist'
+export { MIND_STANCE_PRESETS, MindStanceStore, defaultMindStance, mindStancePrompt, normalizeMindStance, type MindStanceId } from './mindStance'
+import { MIND_STANCE_PRESETS, MindStanceStore, mindStancePrompt } from './mindStance'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -80,6 +82,7 @@ export class HdsiRuntime implements AgentRuntime {
   private work?: BackgroundWorkManager
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
+  private stance?: MindStanceStore
   getTask?: (id: string) => Promise<unknown>
   listTasks?: () => Promise<unknown>
   private pool?: EventPool
@@ -206,8 +209,10 @@ export class HdsiRuntime implements AgentRuntime {
         const confirmedStops = this.work
           ? this.work.confirmedStops.bind(this.work)
           : this.codex?.confirmedStops.bind(this.codex)
+        this.stance = new MindStanceStore(this.db)
+        await this.stance.initialize()
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage), confirmedStops)
+          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()))
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     }
@@ -530,9 +535,31 @@ export class HdsiRuntime implements AgentRuntime {
       sourceId: 'famila-' + hash(requestId).slice(0, 40), observation })
   }
   async workbench(patch?: Record<string, string>) {
-    const snapshot = await this.workerQuery({ type: 'famila-workbench', patch })
-    return { ...snapshot, status: this.getStatus(), model: this.options.model?.model,
-      replies: await this.db.all('SELECT content,created FROM outbox ORDER BY rowid DESC LIMIT 40') }
+    let storyPatch = patch
+    if (patch && Object.hasOwn(patch, 'mindStance')) {
+      if (!this.stance) {
+        this.stance = new MindStanceStore(this.db)
+        await this.stance.initialize()
+      }
+      await this.stance.set(patch.mindStance)
+      const { mindStance: _stance, ...rest } = patch
+      storyPatch = Object.keys(rest).length ? rest : undefined
+    }
+    const snapshot = await this.workerQuery({ type: 'famila-workbench', patch: storyPatch })
+    const tasks = this.tasks ? await this.tasks.list(20) : []
+    if (!this.stance) {
+      this.stance = new MindStanceStore(this.db)
+      await this.stance.initialize()
+    }
+    return {
+      ...snapshot,
+      status: this.getStatus(),
+      model: this.options.model?.model,
+      tasks,
+      mindStance: this.stance.get(),
+      mindStancePresets: MIND_STANCE_PRESETS.map(({ id, label, brief }) => ({ id, label, brief })),
+      replies: await this.db.all('SELECT content,created FROM outbox ORDER BY rowid DESC LIMIT 40')
+    }
   }
   private async workerQuery(frame: Record<string, unknown>): Promise<any> {
     if (this.childError || !this.child?.connected) throw this.childError ?? new Error('Worker unavailable.')

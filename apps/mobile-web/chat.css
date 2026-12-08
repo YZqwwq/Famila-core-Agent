@@ -735,6 +735,91 @@ nav.tabbar a.active {
 .badge-completed { background: rgba(34, 181, 115, 0.15); color: var(--online); }
 .badge-failed { background: rgba(224, 79, 95, 0.15); color: var(--danger); }
 
+/* Chat header live task perception pill & inline drawer */
+.header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  flex-shrink: 0;
+}
+.task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .36rem;
+  height: 28px;
+  padding: 0 .62rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  font: 600 .75rem/1 inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.task-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--online);
+  flex-shrink: 0;
+}
+.task-pill.busy {
+  border-color: rgba(36, 129, 230, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.task-pill.busy .task-pill-dot {
+  background: var(--accent);
+  animation: task-pulse 1.6s infinite;
+}
+.task-pill.warn {
+  border-color: rgba(217, 130, 43, 0.4);
+  background: rgba(217, 130, 43, 0.14);
+  color: var(--offline);
+}
+.task-pill.warn .task-pill-dot { background: var(--offline); }
+.task-pill.offline .task-pill-dot { background: var(--offline); opacity: .6; }
+@keyframes task-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(36, 129, 230, 0.45); }
+  70% { box-shadow: 0 0 0 5px rgba(36, 129, 230, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(36, 129, 230, 0); }
+}
+
+.task-drawer {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: .68rem .9rem .8rem;
+  max-height: 44vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-card);
+  z-index: 9;
+}
+.task-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  font-size: .84rem;
+}
+.task-drawer-link {
+  font-size: .78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-drawer-body { margin-top: .45rem; }
+.task-drawer-empty {
+  margin: .2rem 0 0;
+  font-size: .8rem;
+  color: var(--text-muted);
+}
+.task-drawer-group {
+  margin-top: .65rem;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.task-list-compact .task-item { padding: .52rem .68rem; }
+
 /* Login & Error screen */
 .login, .error-page {
   flex: 1;

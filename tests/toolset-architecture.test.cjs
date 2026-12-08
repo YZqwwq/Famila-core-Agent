@@ -348,3 +348,56 @@ test('unified BackgroundWorkManager: fast-lane external lookup, heavy-lane Codex
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('scene gateway strips legacy disabled-browsing line, injects mind stance weight, and allows non-coercive free refusal', async () => {
+  const { SceneGateway } = require('../dist/runtime/hdsi/sceneGateway')
+  const { mindStancePrompt } = require('../dist/runtime/hdsi/mindStance')
+  const seenSystemPrompts = []
+  const provider = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk
+    const { messages } = JSON.parse(raw)
+    seenSystemPrompts.push(messages.filter(m => m.role === 'system').map(m => m.content).join('\n'))
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      choices: [{
+        finish_reason: 'stop',
+        message: {
+          content: JSON.stringify({
+            script: '她靠在椅背里喝茶，决定先不查资料，发出：<say id="r">这两个问题太广了，我现在不想查，先随便聊聊？</say>。',
+            interaction: { seen: true, reply: { mode: 'immediate', content: '这两个问题太广了，我现在不想查，先随便聊聊？' } }
+          })
+        }
+      }]
+    }))
+  })
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
+  const db = { all: async () => [], run: async () => ({ changes: 1 }), transaction: async fn => fn(async () => ({ rows: [] })) }
+  const bg = new BackgroundWorkManager(db, {}, { fastLookup: async () => ({ ok: true, summary: 's', sources: [{ title: 't', url: 'https://example.com' }] }) })
+  const gateway = new SceneGateway(
+    { baseURL: 'http://127.0.0.1:' + provider.address().port },
+    db,
+    { tools: bg.tools() },
+    undefined,
+    undefined,
+    () => mindStancePrompt('grounded')
+  )
+  try {
+    const { baseURL, modelKey } = await gateway.start()
+    const legacySystem = 'living stage script\nMessage splitting is disabled.\nNew browsing is unavailable in this turn. Existing webContext remains usable evidence; leave browserIntents empty.'
+    const context = { authoringWindow: { phase: 'user-message' }, incomingEvent: { event: { content: '帮我联网查一下美股23h交易影响' } } }
+    const res = await fetch(baseURL + '/chat/completions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + modelKey },
+      body: JSON.stringify({ messages: [{ role: 'system', content: legacySystem }, { role: 'user', content: JSON.stringify(context) }] })
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    const reply = JSON.parse(body.choices[0].message.content).interaction.reply.content
+    assert.match(reply, /不想查/)
+    assert.equal(seenSystemPrompts.length, 1, 'Free refusal/casual reply must not be coerced into retry')
+    assert.equal(seenSystemPrompts[0].includes('New browsing is unavailable in this turn'), false, 'Legacy disabled-browsing sentence must be stripped cleanly')
+    assert.match(seenSystemPrompts[0], /续写与行动倾向：严谨务实/)
+  } finally {
+    await gateway.close()
+    provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve))
+  }
+})

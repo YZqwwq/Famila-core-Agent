@@ -546,6 +546,100 @@ if (byId('compose')) {
     connectFeed()
   })
 
+  const taskPill = byId('task-pill')
+  const taskPillText = byId('task-pill-text')
+  const taskDrawer = byId('task-drawer')
+  const taskDrawerTitle = byId('task-drawer-title')
+  const taskDrawerBody = byId('task-drawer-body')
+  if (taskPill && taskDrawer) {
+    taskPill.onclick = () => {
+      const nextHidden = !taskDrawer.hidden
+      taskDrawer.hidden = nextHidden
+      taskPill.setAttribute('aria-expanded', nextHidden ? 'false' : 'true')
+      if (!nextHidden) pollActivity()
+    }
+  }
+
+  function renderTaskDrawer(agentOnline, allTasks) {
+    if (!taskDrawerTitle || !taskDrawerBody) return
+    taskDrawerBody.textContent = ''
+    if (!agentOnline) {
+      taskDrawerTitle.textContent = 'Agent 暂不可用'
+      const p = document.createElement('p')
+      p.className = 'task-drawer-empty'
+      p.textContent = '当前无法读取后台任务状态。'
+      taskDrawerBody.append(p)
+      return
+    }
+    if (!Array.isArray(allTasks)) {
+      taskDrawerTitle.textContent = '后台任务状态不可用'
+      const p = document.createElement('p')
+      p.className = 'task-drawer-empty'
+      p.textContent = '当前 Agent 为兼容模式，暂未上报任务列表。'
+      taskDrawerBody.append(p)
+      return
+    }
+    const active = allTasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
+    const recent = allTasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status)).slice(0, 3)
+    taskDrawerTitle.textContent = active.length
+      ? `当前有 ${active.length} 个后台任务挂起`
+      : '当前后台空闲（0 个挂起任务）'
+
+    const appendTaskItems = (items, heading) => {
+      if (!items.length) return
+      if (heading) {
+        const h = document.createElement('div')
+        h.className = 'task-drawer-group'
+        h.textContent = heading
+        taskDrawerBody.append(h)
+      }
+      const ul = document.createElement('ul')
+      ul.className = 'task-list task-list-compact'
+      for (const task of items) {
+        const li = document.createElement('li')
+        li.className = 'task-item task-' + task.status
+        const head = document.createElement('div')
+        head.className = 'task-head'
+        const title = document.createElement('span')
+        title.className = 'task-title'
+        const laneTag = String(task.id || '').startsWith('codex-') ? '[Codex] ' : String(task.id || '').startsWith('fast-') ? '[快查] ' : ''
+        title.textContent = laneTag + String(task.instruction || task.id || '').slice(0, 80)
+        const badge = document.createElement('span')
+        badge.className = 'badge badge-' + task.status
+        badge.textContent = TASK_STATUS_LABELS[task.status] || task.status
+        head.append(title, badge)
+        li.append(head)
+        const sum = summarizeTask(task.summary)
+        if (sum) {
+          const p = document.createElement('p')
+          p.className = 'task-summary'
+          p.textContent = sum
+          li.append(p)
+        }
+        const meta = document.createElement('div')
+        meta.className = 'task-meta'
+        const rev = document.createElement('span')
+        rev.textContent = `v${Number(task.revision) || 0}`
+        const tm = document.createElement('span')
+        tm.textContent = task.updatedAt ? formatClock(task.updatedAt) : ''
+        meta.append(rev, tm)
+        li.append(meta)
+        ul.append(li)
+      }
+      taskDrawerBody.append(ul)
+    }
+
+    if (!active.length) {
+      const p = document.createElement('p')
+      p.className = 'task-drawer-empty'
+      p.textContent = '当前没有挂起或执行中的任务，后台处于空闲状态。'
+      taskDrawerBody.append(p)
+    } else {
+      appendTaskItems(active, '')
+    }
+    if (recent.length) appendTaskItems(recent, '最近结束')
+  }
+
   let activityTimer = null
   async function pollActivity() {
     if (activityTimer) { clearTimeout(activityTimer); activityTimer = null }
@@ -576,16 +670,30 @@ if (byId('compose')) {
           }
           if (activeTasks.length) {
             const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
-            parts.push(waiting ? `${waiting} 个任务待确认` : `${activeTasks.length} 个后台任务`)
+            parts.push(waiting ? `${waiting} 个任务待确认` : `${activeTasks.length} 个后台任务挂起`)
             busy = true
             if (stateKind === 'online') stateKind = 'busy'
           }
         }
         if (presenceDot) presenceDot.className = 'presence-dot ' + stateKind
         if (activityEl) {
-          activityEl.textContent = parts.length ? parts.join(' · ') : '在线'
+          activityEl.textContent = parts.length ? parts.join(' · ') : '在线 · 后台空闲'
           activityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
         }
+        if (taskPill && taskPillText) {
+          if (!data.agentOnline) {
+            taskPill.className = 'task-pill offline'
+            taskPillText.textContent = '离线'
+          } else if (activeTasks.length) {
+            const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
+            taskPill.className = 'task-pill ' + (waiting ? 'warn' : 'busy')
+            taskPillText.textContent = waiting ? `待确认 ${waiting}` : `挂起 ${activeTasks.length} 项`
+          } else {
+            taskPill.className = 'task-pill idle'
+            taskPillText.textContent = '后台空闲'
+          }
+        }
+        renderTaskDrawer(data.agentOnline, data.tasks)
       }
     } catch {}
     finally {

@@ -5,6 +5,8 @@ import { randomUUID, createHash } from 'node:crypto'
 import { SceneActionStore, parseSceneAction, type SceneActionsOptions } from './sceneActions'
 import { readInlineInk } from './sceneWorld'
 
+const LEGACY_DISABLED_BROWSING_LINE = /\n?New browsing is unavailable in this turn\. Existing webContext remains usable evidence; leave browserIntents empty\./g
+
 export class SceneGateway {
   private server?: Server
   readonly store: SceneActionStore
@@ -17,7 +19,8 @@ export class SceneGateway {
 
   constructor(private model: { baseURL?: string; modelKey?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
     private readonly onProgress?: (batchId: string, stage: string) => void,
-    private readonly confirmedStops?: (events: any[]) => Promise<string[]>) {
+    private readonly confirmedStops?: (events: any[]) => Promise<string[]>,
+    private readonly getStancePrompt?: () => string | undefined) {
     this.maxActions = options.maxActions ?? 4
     if (!Number.isInteger(this.maxActions) || this.maxActions < 1 || this.maxActions > 8) throw new Error('maxActions must be 1..8.')
     this.store = new SceneActionStore(file, options.tools, options.toolsets)
@@ -78,7 +81,12 @@ export class SceneGateway {
           phase: context?.authoringWindow?.phase, eventBatchId: context?.incomingEvent?.event?.batch?.id }))
       }
       timing('scene_received')
-      const messages = body.messages.map((m: any) => ({ ...m }))
+      const messages = body.messages.map((m: any) => {
+        if (enabled && m?.role === 'system' && typeof m.content === 'string' && m.content.includes('New browsing is unavailable in this turn.')) {
+          return { ...m, content: m.content.replace(LEGACY_DISABLED_BROWSING_LINE, '') }
+        }
+        return { ...m }
+      })
       let page: Awaited<ReturnType<typeof this.store.world.view>>['电脑编辑器'] = null
       const events = context?.incomingEvent?.event?.batch?.events
       const userEventText = context?.incomingEvent?.event?.content ?? ''
@@ -96,7 +104,7 @@ export class SceneGateway {
           touchedToolsets.add(matched)
         }
       }
-      if (enabled) messages.push({ role: 'system', content: this.store.prompt(activeToolsets) })
+      if (enabled) messages.push({ role: 'system', content: this.store.prompt(activeToolsets, this.getStancePrompt?.()) })
       const phase = context?.authoringWindow?.phase
       const stops = Array.isArray(events) && (enabled || phase === 'intent-due') && this.confirmedStops
         ? await this.confirmedStops(events) : []

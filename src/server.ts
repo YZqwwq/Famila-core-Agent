@@ -37,8 +37,11 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     app.get('/workbench/data', async (_, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.workbench!()))
     app.patch<{ Body: Record<string, string> }>('/workbench/story', { schema: { body: {
       type: 'object', minProperties: 1, additionalProperties: false,
-      properties: Object.fromEntries(['name','profile','world','location','supportingCast','perspective','relationship','style']
-        .map(key => [key, { type: 'string', maxLength: key === 'name' ? 100 : 4000, ...(key === 'name' ? { pattern: '\\S' } : {}) }]))
+      properties: {
+        ...Object.fromEntries(['name','profile','world','location','supportingCast','perspective','relationship','style']
+          .map(key => [key, { type: 'string', maxLength: key === 'name' ? 100 : 4000, ...(key === 'name' ? { pattern: '\\S' } : {}) }])),
+        mindStance: { type: 'string', enum: ['grounded', 'balanced', 'casual'] }
+      }
     } } }, async (req, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.workbench!(req.body)))
   }
   const feeds = new Set<AbortController>()

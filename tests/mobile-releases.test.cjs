@@ -96,6 +96,8 @@ test('signed mobile session survives server restart, supports logout, and serves
     assert.equal(chat.statusCode, 200)
     assert.match(chat.body, /href="\/dashboard"/)
     assert.match(chat.body, /class="composer"/)
+    assert.match(chat.body, /id="task-pill"/)
+    assert.match(chat.body, /id="task-drawer"/)
 
     const logout = await app2.inject({ method: 'POST', url: '/logout', headers: { origin, cookie } })
     assert.equal(logout.statusCode, 204)

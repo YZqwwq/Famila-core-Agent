@@ -75,6 +75,21 @@ nav a[aria-current="page"]{color:var(--accent);background:var(--accent-soft);fon
 
 .header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .status-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;padding:4px 10px;border-radius:var(--r-pill);border:1px solid var(--line);background:var(--surface);color:var(--ink-2);white-space:nowrap}
+.status-chip.clickable{cursor:pointer;transition:border-color .15s,background .15s}
+.status-chip.clickable:hover{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent)}
+.stance-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.stance-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:10px 11px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--surface-subtle);cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+.stance-btn:hover:not(:disabled){border-color:var(--accent-border);background:var(--surface-tint)}
+.stance-btn[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.stance-btn-title{font-size:13px;font-weight:600;color:var(--ink)}
+.stance-btn[aria-pressed="true"] .stance-btn-title{color:var(--accent)}
+.stance-btn-brief{font-size:11px;line-height:1.4;color:var(--ink-2)}
+.task-row-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.task-row{padding:9px 11px;border-radius:var(--r-md);border:1px solid var(--line-subtle);background:var(--surface-subtle)}
+.task-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.task-row-title{font-size:13px;font-weight:600;color:var(--ink);word-break:break-word}
+.task-row-summary{margin-top:4px;font-size:12px;color:var(--ink-2);word-break:break-word}
+.task-row-meta{display:flex;justify-content:space-between;margin-top:5px;font-size:11px;color:var(--ink-3)}
 .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--ink-3)}
 .dot.ok{background:var(--ok)}
 .dot.busy{background:var(--accent);box-shadow:0 0 0 0 rgba(91,70,184,.45);animation:pulse 1.8s infinite}
@@ -308,6 +323,7 @@ dialog::backdrop{background:rgba(24,26,48,.35);backdrop-filter:blur(2px)}
       <nav aria-label="工作台页面" id="nav"></nav>
     </div>
     <div class="header-actions" id="header-actions">
+      <button type="button" class="status-chip clickable" id="header-tasks" hidden><span class="dot"></span><span></span></button>
       <span class="status-chip" id="header-status" hidden><span class="dot"></span><span></span></span>
       <button type="button" class="btn btn-ghost btn-sm" id="logout" hidden>断开连接</button>
     </div>
@@ -537,13 +553,32 @@ function computeSignal(status) {
 
 function updateHeaderStatus() {
   const chip = $('#header-status')
+  const taskChip = $('#header-tasks')
   const logout = $('#logout')
   logout.hidden = !token
-  if (!snapshot) { chip.hidden = true; return }
+  if (!snapshot) { chip.hidden = true; taskChip.hidden = true; return }
   const sig = computeSignal(snapshot.status)
   chip.hidden = false
   chip.firstChild.className = 'dot ' + sig.tone
   chip.lastChild.textContent = sig.label
+
+  const allTasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : []
+  const activeTasks = allTasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
+  const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
+  taskChip.hidden = false
+  taskChip.firstChild.className = 'dot ' + (waiting ? 'warn' : activeTasks.length ? 'busy' : 'ok')
+  taskChip.lastChild.textContent = waiting
+    ? `待确认 (${waiting})`
+    : activeTasks.length
+      ? `挂起任务 (${activeTasks.length})`
+      : '后台空闲 (0)'
+  taskChip.onclick = () => {
+    if (page !== 'overview') {
+      confirmLeave(() => { showNotice(''); location.hash = '#overview' })
+    } else {
+      document.getElementById('workbench-tasks-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }
 }
 
 function makeCard(title, linkText, linkHash) {
@@ -593,7 +628,7 @@ function renderSkeleton() {
   }
 }
 
-function renderOverview({ status, setting, scenes = [], replies = [], research = [], model, storyId }) {
+function renderOverview({ status, setting, scenes = [], replies = [], research = [], tasks = [], mindStance = 'balanced', mindStancePresets = [], model, storyId }) {
   const grid = el('div', undefined, 'dashboard')
   const left = el('div', undefined, 'col-stack')
   const right = el('div', undefined, 'col-stack sticky-col')
@@ -725,6 +760,79 @@ function renderOverview({ status, setting, scenes = [], replies = [], research =
   }
   rt.append(kv)
   right.append(rt)
+
+  // 3.5 Live Background Tasks Transparency Card
+  const activeTasks = Array.isArray(tasks) ? tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
+  const recentTasks = Array.isArray(tasks) ? tasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status)).slice(0, 4) : []
+  const taskCard = makeCard('后台任务状态')
+  taskCard.id = 'workbench-tasks-card'
+  taskCard.querySelector('.card-title').append(
+    el('span', activeTasks.length ? `${activeTasks.length} 项挂起` : '后台空闲', activeTasks.length ? 'badge badge-accent' : 'badge badge-ok')
+  )
+  const taskLabels = { queued: '排队中', running: '执行中', waiting_confirmation: '等待确认', completed: '已完成', failed: '已失败', cancelled: '已取消' }
+  const formatTaskSummary = raw => {
+    if (!raw) return ''
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed.summary === 'string') return parsed.summary.slice(0, 140)
+    } catch {}
+    return String(raw).slice(0, 140)
+  }
+  const renderTaskItems = items => {
+    const list = el('div', undefined, 'task-row-list')
+    for (const t of items) {
+      const row = el('div', undefined, 'task-row')
+      const head = el('div', undefined, 'task-row-head')
+      const lane = String(t.id || '').startsWith('codex-') ? '[Codex] ' : String(t.id || '').startsWith('fast-') ? '[快查] ' : ''
+      head.append(
+        el('span', lane + String(t.instruction || t.id || '').slice(0, 72), 'task-row-title'),
+        el('span', taskLabels[t.status] || t.status, ['queued', 'running'].includes(t.status) ? 'badge badge-accent' : t.status === 'completed' ? 'badge badge-ok' : 'badge')
+      )
+      row.append(head)
+      const sum = formatTaskSummary(t.summary)
+      if (sum) row.append(el('div', sum, 'task-row-summary'))
+      const meta = el('div', undefined, 'task-row-meta')
+      meta.append(el('span', `v${Number(t.revision) || 0}`), el('span', t.updatedAt ? formatTime(t.updatedAt) : ''))
+      row.append(meta)
+      list.append(row)
+    }
+    return list
+  }
+  if (!activeTasks.length) {
+    taskCard.append(el('p', '当前没有挂起或运行中的后台任务，法弥拉后台处于空闲状态。', 'page-desc'))
+  } else {
+    taskCard.append(renderTaskItems(activeTasks))
+  }
+  if (recentTasks.length) {
+    const label = el('div', '最近结束', 'scene-history-label')
+    label.style.marginTop = '12px'
+    taskCard.append(label, renderTaskItems(recentTasks))
+  }
+  right.append(taskCard)
+
+  // 3.6 Mind Continuation Stance Weight Selector
+  const presets = mindStancePresets.length ? mindStancePresets : [
+    { id: 'grounded', label: '严谨务实', brief: '偏高事实反馈与主动查证' },
+    { id: 'balanced', label: '自然均衡', brief: '好奇心与生活随性感平衡' },
+    { id: 'casual', label: '随性松弛', brief: '偏生活陪伴与高随意性' }
+  ]
+  const stanceCard = makeCard('心智续写倾向权重')
+  stanceCard.id = 'workbench-stance-card'
+  stanceCard.append(el('p', '调节角色在「严格反馈事实/主动查证」与「随性自由/允许敷衍」之间的软倾向，不设硬性拦截。', 'page-desc'))
+  const stanceGrid = el('div', undefined, 'stance-grid')
+  for (const preset of presets) {
+    const btn = el('button', undefined, 'stance-btn')
+    btn.type = 'button'
+    btn.setAttribute('aria-pressed', mindStance === preset.id ? 'true' : 'false')
+    btn.append(el('span', preset.label, 'stance-btn-title'), el('span', preset.brief, 'stance-btn-brief'))
+    btn.onclick = () => {
+      if (busy || mindStance === preset.id) return
+      load({ mindStance: preset.id })
+    }
+    stanceGrid.append(btn)
+  }
+  stanceCard.append(stanceGrid)
+  right.append(stanceCard)
 
   // 4. Quick Activity Card
   const act = makeCard('活动概览')
