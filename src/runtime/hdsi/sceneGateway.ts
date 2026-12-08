@@ -4,12 +4,14 @@ import { createServer, type Server } from 'node:http'
 import { randomUUID, createHash } from 'node:crypto'
 import { SceneActionStore, parseSceneAction, type SceneActionsOptions } from './sceneActions'
 import { readInlineInk } from './sceneWorld'
+import { ModelProviderPool, resolveModelPoolProviders } from './modelPool'
 
 const LEGACY_DISABLED_BROWSING_LINE = /\n?New browsing is unavailable in this turn\. Existing webContext remains usable evidence; leave browserIntents empty\./g
 
 export class SceneGateway {
   private server?: Server
   readonly store: SceneActionStore
+  readonly pool: ModelProviderPool
   private token = randomUUID()
   private tasks = new Map<string, Promise<any>>()
   private controllers = new Set<AbortController>()
@@ -17,13 +19,20 @@ export class SceneGateway {
   /** Short 2-turn topic lease so opened toolsets stay warm across immediate follow-ups, then auto-close. */
   private recentToolsets = new Map<string, number>()
 
-  constructor(private model: { baseURL?: string; modelKey?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
+  constructor(private model: { baseURL?: string; modelKey?: string; model?: string; vendor?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
     private readonly onProgress?: (batchId: string, stage: string) => void,
     private readonly confirmedStops?: (events: any[]) => Promise<string[]>,
-    private readonly getStancePrompt?: () => string | undefined) {
+    private readonly getStancePrompt?: () => string | undefined,
+    pool?: ModelProviderPool) {
     this.maxActions = options.maxActions ?? 4
     if (!Number.isInteger(this.maxActions) || this.maxActions < 1 || this.maxActions > 8) throw new Error('maxActions must be 1..8.')
     this.store = new SceneActionStore(file, options.tools, options.toolsets)
+    this.pool = pool ?? new ModelProviderPool(resolveModelPoolProviders({
+      baseURL: model.baseURL,
+      modelKey: model.modelKey,
+      model: model.model ?? 'default',
+      vendor: model.vendor as any
+    }))
   }
 
   async start() {
@@ -47,7 +56,7 @@ export class SceneGateway {
     })
     await new Promise<void>(resolve => this.server!.listen(0, '127.0.0.1', resolve))
     const address = this.server.address() as { port: number }
-    return { baseURL: `http://127.0.0.1:${address.port}`, modelKey: this.token }
+    return { baseURL: `http://127.0.0.1:${address.port}`, modelKey: this.token, model: this.pool.primaryProvider().model, vendor: 'openai' as const }
   }
 
   private async run(body: any) {
@@ -183,16 +192,17 @@ export class SceneGateway {
           // its final drafting round a bounded wait so the terminal event can run.
           const signal = acceptedStop && !otherWrite && !stops.length
             ? AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]) : controller.signal
-          const response = await fetch(this.model.baseURL!.replace(/\/$/, '') + '/chat/completions', {
-            method: 'POST', redirect: 'error', signal,
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.model.modelKey ?? ''}` },
-            body: JSON.stringify({ ...providerBody, messages: acceptedStop
-              ? [...messages, { role: 'system', content: '已收到停止请求的受理回执，无需再查同一任务或重复点击。结束回执将单独到达。此刻可以看完受理提示就安静收幕，也可以继续处理本幕其他事情。' }]
-              : messages })
+          const pooled = await this.pool.request({ ...providerBody, messages: acceptedStop
+            ? [...messages, { role: 'system', content: '已收到停止请求的受理回执，无需再查同一任务或重复点击。结束回执将单独到达。此刻可以看完受理提示就安静收幕，也可以继续处理本幕其他事情。' }]
+            : messages }, {
+            signal,
+            onHeaders: () => timing('model_headers', round)
           })
-          timing('model_headers', round)
-          if (!response.ok) throw new Error('Provider failed')
-          payload = await response.json() as any
+          payload = pooled.payload
+          if (process.env.FAMILA_TIMING === '1') {
+            console.info(JSON.stringify({ timing: 'model_provider', at: Date.now(), scope, round,
+              providerId: pooled.providerId, kind: pooled.kind, model: pooled.model, failovers: pooled.failovers, latencyMs: pooled.latencyMs }))
+          }
         } catch (error) {
           if (acceptedStop && !otherWrite && !stops.length && controller.signal.reason?.name !== 'AbortError') {
             timing('stop_receipt_checkpoint', round)

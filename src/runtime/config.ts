@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { loadEnvFile } from 'node:process'
 import type { ModelConfigInput } from '../share/cache/AItype/model/modelConfigPayload'
 import type { ModelVendor } from '../share/cache/AItype/model/modelVender'
+import { DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL } from './hdsi/modelPool'
 
 export function loadRuntimeConfig() {
   if (existsSync('.env')) loadEnvFile('.env')
@@ -22,10 +23,17 @@ export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env) {
   const put = <K extends keyof ModelConfigInput>(key: K, item: ModelConfigInput[K] | undefined) => {
     if (item !== undefined) model[key] = item
   }
-  put('model', value('FAMILA_MODEL'))
-  put('modelKey', value('FAMILA_MODEL_API_KEY'))
-  put('baseURL', value('FAMILA_MODEL_BASE_URL'))
-  put('vendor', vendor('FAMILA_MODEL_VENDOR'))
+  const geminiKey = value('FAMILA_GEMINI_API_KEY') ?? value('GEMINI_API_KEY') ?? value('GOOGLE_API_KEY')
+  const configuredVendor = vendor('FAMILA_MODEL_VENDOR')
+  const configuredKey = value('FAMILA_MODEL_API_KEY')
+  const configuredBaseURL = value('FAMILA_MODEL_BASE_URL')
+  const configuredModel = value('FAMILA_MODEL')
+  const useGeminiAsBase = configuredVendor === 'google' || (!configuredKey && !configuredBaseURL && !!geminiKey)
+
+  put('model', configuredModel ?? (useGeminiAsBase ? (value('FAMILA_GEMINI_MODEL') ?? DEFAULT_GEMINI_MODEL) : undefined))
+  put('modelKey', configuredKey ?? (useGeminiAsBase ? geminiKey : undefined))
+  put('baseURL', configuredBaseURL ?? (useGeminiAsBase ? (value('FAMILA_GEMINI_BASE_URL') ?? DEFAULT_GEMINI_BASE_URL) : undefined))
+  put('vendor', configuredVendor ?? (useGeminiAsBase ? 'google' : undefined))
   // Explicit main-model overrides also configure the quick model unless separately overridden.
   put('quickModel', value('FAMILA_QUICK_MODEL') ?? model.model)
   put('quickModelKey', value('FAMILA_QUICK_API_KEY') ?? model.modelKey)

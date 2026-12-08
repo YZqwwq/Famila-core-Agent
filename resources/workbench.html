@@ -744,9 +744,12 @@ function renderOverview({ status, setting, scenes = [], replies = [], research =
   rt.append(kpis)
 
   const kv = el('div', undefined, 'kv-list')
+  const poolInfo = status.modelPool
+  const activeEntry = poolInfo?.providers?.find(p => p.id === poolInfo.activeProviderId) || poolInfo?.providers?.[0]
+  const activeModelText = activeEntry ? `${activeEntry.label} · ${activeEntry.model}` : (model || '—')
   for (const [k, v, mono] of [
     ['执行引擎', [status.engine?.toUpperCase(), status.executionMode].filter(Boolean).join(' · ') || '—', false],
-    ['主叙事模型', model || '—', true],
+    ['当前生效通道', activeModelText, true],
     ['情景行动', status.sceneActionsEnabled ? '开启' : '关闭', false]
   ]) {
     const row = el('div', undefined, 'kv-row')
@@ -1141,7 +1144,8 @@ function renderDesk({ research = [] }) {
   })
 }
 
-function renderRuntime({ status: s, config: c, model }) {
+function renderRuntime({ status: s, config: c, model, modelPool }) {
+  const pool = modelPool || s.modelPool
   const grid = el('div', undefined, 'config-grid')
   const groups = [
     {
@@ -1149,7 +1153,7 @@ function renderRuntime({ status: s, config: c, model }) {
       rows: [
         { k: '核心引擎', v: s.engine ? s.engine.toUpperCase() : '—' },
         { k: '执行模式', v: s.executionMode || '—' },
-        { k: '主叙事模型', v: model || '—', mono: true },
+        { k: '当前生效模型', v: pool?.activeModel || model || '—', mono: true },
         { k: '情景行动', bool: !!s.sceneActionsEnabled }
       ]
     },
@@ -1188,6 +1192,33 @@ function renderRuntime({ status: s, config: c, model }) {
     grid.append(card)
   }
   $('#panels').append(grid)
+
+  if (pool && Array.isArray(pool.providers) && pool.providers.length) {
+    const poolCard = makeCard('模型 API 适配池（按优先级自动容灾）')
+    poolCard.style.marginTop = '18px'
+    poolCard.querySelector('.card-title').append(
+      el('span', `累计切换 ${pool.failoverCount ?? 0} 次`, pool.failoverCount ? 'badge badge-warn' : 'badge badge-ok')
+    )
+    const rows = el('div', undefined, 'task-row-list')
+    for (const p of pool.providers) {
+      const row = el('div', undefined, 'task-row')
+      const head = el('div', undefined, 'task-row-head')
+      const isActive = pool.activeProviderId === p.id
+      head.append(
+        el('span', `P${p.priority} · ${p.label} (${p.model})`, 'task-row-title'),
+        el('span', !p.healthy ? '冷却中' : (isActive ? '当前生效' : '备用就绪'), !p.healthy ? 'badge badge-warn' : (isActive ? 'badge badge-accent' : 'badge badge-ok'))
+      )
+      row.append(head)
+      const meta = el('div', undefined, 'task-row-meta')
+      const statsText = `成功 ${p.totalSuccesses} / 失败 ${p.totalFailures}${p.lastLatencyMs != null ? ` · ${p.lastLatencyMs}ms` : ''}`
+      meta.append(el('span', p.endpointHost || '—'), el('span', statsText))
+      row.append(meta)
+      if (p.lastError) row.append(el('div', `最近异常：${p.lastError}`, 'task-row-summary'))
+      rows.append(row)
+    }
+    poolCard.append(rows)
+    $('#panels').append(poolCard)
+  }
 }
 
 function render() {

@@ -9,6 +9,8 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage } from './postgres'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
+import { ModelProviderPool, ModelPoolProxy, resolveModelPoolProviders, type ModelPoolProvider } from './modelPool'
+export { ModelProviderPool, ModelPoolProxy, resolveModelPoolProviders, adaptRequestBody, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL, DEFAULT_QWEN_BASE_URL, DEFAULT_QWEN_MODEL, type ModelPoolProvider, type ModelPoolStatus, type ModelPoolProviderStatus, type ModelProviderKind } from './modelPool'
 import { codexEndpoint } from '../tasks/codexTransport'
 import { BackgroundCodex } from '../tasks/backgroundCodex'
 import { BackgroundSearch } from '../tasks/backgroundSearch'
@@ -54,6 +56,8 @@ export type HdsiExecutionOptions = {
   onDiagnostic?: (text: string) => void
   /** Fixed collection window before a native event group enters HDSI. */
   eventBatchWindowMs?: number
+  /** Optional explicit ordered model API provider pool (defaults to Google Gemini first, then Qwen/OpenAI-compatible fallback). */
+  modelPool?: ModelPoolProvider[]
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -78,6 +82,8 @@ export class HdsiRuntime implements AgentRuntime {
   private fatalListeners = new Set<(error: Error) => void>()
   private fatalNotified = false
   private gateway?: SceneGateway
+  private modelPool?: ModelProviderPool
+  private modelProxy?: ModelPoolProxy
   private codex?: BackgroundCodex
   private work?: BackgroundWorkManager
   private search?: BackgroundSearch
@@ -110,7 +116,9 @@ export class HdsiRuntime implements AgentRuntime {
     if (execution.mode && !['native', 'fast'].includes(execution.mode)) throw new Error('HDSI mode must be native or fast.')
     if (execution.sceneActions && execution.mode === 'fast') throw new Error('Scene actions require native HDSI execution.')
     if (options.dataSource || options.databasePath) throw new Error('HDSI owns its database; supply dataDirectory only.')
-    if (options.model?.vendor && options.model.vendor !== 'openai') throw new Error('HDSI adapter currently requires an OpenAI-compatible model connection.')
+    if (options.model?.vendor && !['openai', 'google'].includes(options.model.vendor)) {
+      throw new Error('HDSI adapter currently requires an OpenAI-compatible or Google Gemini model connection.')
+    }
   }
 
   private async openTransport() {
@@ -158,6 +166,10 @@ export class HdsiRuntime implements AgentRuntime {
   async start(): Promise<this> {
     await this.openTransport()
     let workerModel = this.options.model
+    const resolvedProviders = this.execution.modelPool ?? resolveModelPoolProviders(this.options.model)
+    if (resolvedProviders.length) {
+      this.modelPool = new ModelProviderPool(resolvedProviders)
+    }
     if (this.execution.sceneActions) {
       try {
         let actions = this.execution.sceneActions
@@ -212,9 +224,14 @@ export class HdsiRuntime implements AgentRuntime {
         this.stance = new MindStanceStore(this.db)
         await this.stance.initialize()
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()))
+          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
+    } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
+      try {
+        this.modelProxy = new ModelPoolProxy(this.modelPool)
+        workerModel = { ...this.options.model, ...await this.modelProxy.start() } as typeof workerModel
+      } catch (error) { await this.modelProxy?.close(); await this.release(); throw error }
     }
     const diagnostics = this.execution.evaluation && !!this.execution.onDiagnostic
     const worker = fork(resolve(__dirname, 'worker.js'), [], { stdio: ['ignore', diagnostics ? 'pipe' : 'ignore', 'pipe', 'ipc'],
@@ -222,9 +239,13 @@ export class HdsiRuntime implements AgentRuntime {
     this.child = worker
     // Upstream diagnostics may contain model material. Do not relay them to HTTP consumers.
     const diagnostic = (data: Buffer) => {
+      const secrets = new Set<string>()
+      for (const secret of [this.options.model?.modelKey, workerModel?.modelKey, ...resolvedProviders.map(p => p.apiKey)]) {
+        if (secret) secrets.add(secret)
+      }
       if (this.execution.evaluation && this.execution.onDiagnostic) {
         let text = data.toString()
-        for (const secret of [this.options.model?.modelKey, workerModel?.modelKey]) if (secret) text = text.split(secret).join('[redacted]')
+        for (const secret of secrets) text = text.split(secret).join('[redacted]')
         try { this.execution.onDiagnostic(text) } catch {}
       }
     }
@@ -242,7 +263,7 @@ export class HdsiRuntime implements AgentRuntime {
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, backgroundWork, onDiagnostic, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
@@ -262,12 +283,13 @@ export class HdsiRuntime implements AgentRuntime {
       this.work?.start()
       this.codex?.start()
       return this
-    } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.release(); throw error }
+    } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
   }
 
   getStatus() {
     return { engine: 'hdsi', executionMode: this.execution.mode ?? 'native', sceneActionsEnabled: !!this.execution.sceneActions, accepting: this.accepting && !this.childError,
       pendingRequests: this.pending.size,
+      modelPool: this.modelPool?.getStatus(),
       eventPool: this.pool ? { phase: this.activeBatch ? 'processing' : this.pending.size ? 'collecting' : 'idle',
         lastReceipt: this.lastReceipt ? { ...this.lastReceipt } : null,
         activeBatchId: this.activeBatch?.id ?? null, progress: this.progress ? { ...this.progress } : null, windowMs: this.pool.windowMs } : undefined,
@@ -554,7 +576,8 @@ export class HdsiRuntime implements AgentRuntime {
     return {
       ...snapshot,
       status: this.getStatus(),
-      model: this.options.model?.model,
+      model: this.modelPool?.activeModel() ?? this.options.model?.model,
+      modelPool: this.modelPool?.getStatus(),
       tasks,
       mindStance: this.stance.get(),
       mindStancePresets: MIND_STANCE_PRESETS.map(({ id, label, brief }) => ({ id, label, brief })),
@@ -623,6 +646,7 @@ export class HdsiRuntime implements AgentRuntime {
         await exited
       }
       await this.gateway?.close()
+      await this.modelProxy?.close()
       await this.operations
       await this.release()
     })()
