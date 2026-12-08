@@ -43,6 +43,21 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         mindStance: { type: 'string', enum: ['grounded', 'balanced', 'casual'] }
       }
     } } }, async (req, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.workbench!(req.body)))
+    if (runtime.updateUserPortrait) {
+      app.patch<{ Body: Record<string, unknown> }>('/workbench/portrait', { schema: { body: {
+        type: 'object', minProperties: 1, additionalProperties: false,
+        properties: {
+          summary: { type: 'string', maxLength: 300 },
+          chatPreferences: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 100 } },
+          livingHabits: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 100 } },
+          interestsAndFocus: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 100 } },
+          boundariesAndTaboos: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 100 } }
+        }
+      } } }, async (req, reply) => reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.updateUserPortrait!(req.body) }))
+    }
+    if (runtime.reflectUserPortrait) {
+      app.post('/workbench/portrait/reflect', async (_req, reply) => reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.reflectUserPortrait!(true) }))
+    }
   }
   const feeds = new Set<AbortController>()
   if (runtime.deliveries) {

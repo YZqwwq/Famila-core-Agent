@@ -23,7 +23,8 @@ export class SceneGateway {
     private readonly onProgress?: (batchId: string, stage: string) => void,
     private readonly confirmedStops?: (events: any[]) => Promise<string[]>,
     private readonly getStancePrompt?: () => string | undefined,
-    pool?: ModelProviderPool) {
+    pool?: ModelProviderPool,
+    private readonly getPortraitPrompt?: () => string | undefined) {
     this.maxActions = options.maxActions ?? 4
     if (!Number.isInteger(this.maxActions) || this.maxActions < 1 || this.maxActions > 8) throw new Error('maxActions must be 1..8.')
     this.store = new SceneActionStore(file, options.tools, options.toolsets)
@@ -113,7 +114,11 @@ export class SceneGateway {
           touchedToolsets.add(matched)
         }
       }
-      if (enabled) messages.push({ role: 'system', content: this.store.prompt(activeToolsets, this.getStancePrompt?.()) })
+      if (enabled) {
+        messages.push({ role: 'system', content: this.store.prompt(activeToolsets, this.getStancePrompt?.()) })
+        const portraitNote = this.getPortraitPrompt?.()
+        if (portraitNote) messages.push({ role: 'system', content: portraitNote })
+      }
       const phase = context?.authoringWindow?.phase
       const stops = Array.isArray(events) && (enabled || phase === 'intent-due') && this.confirmedStops
         ? await this.confirmedStops(events) : []

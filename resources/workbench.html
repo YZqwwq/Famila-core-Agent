@@ -628,7 +628,7 @@ function renderSkeleton() {
   }
 }
 
-function renderOverview({ status, setting, scenes = [], replies = [], research = [], tasks = [], mindStance = 'balanced', mindStancePresets = [], model, storyId }) {
+function renderOverview({ status, setting, scenes = [], replies = [], research = [], tasks = [], mindStance = 'balanced', mindStancePresets = [], userPortrait, model, storyId }) {
   const grid = el('div', undefined, 'dashboard')
   const left = el('div', undefined, 'col-stack')
   const right = el('div', undefined, 'col-stack sticky-col')
@@ -836,6 +836,74 @@ function renderOverview({ status, setting, scenes = [], replies = [], research =
   }
   stanceCard.append(stanceGrid)
   right.append(stanceCard)
+
+  // 3.7 User Portrait (Chat Preferences & Living Habits)
+  if (userPortrait) {
+    const pCard = makeCard('用户画像（偏好与习惯）')
+    pCard.id = 'workbench-portrait-card'
+    const m = userPortrait.meta || {}
+    const badgeText = m.reflecting
+      ? '空闲整理中'
+      : m.eligibleNow
+        ? '已达标 · 待空闲整理'
+        : `累计 ${m.newTurnsSinceReflection ?? 0} / ${m.minTurnsRequired ?? 50} 轮`
+    const badgeCls = m.reflecting || m.eligibleNow ? 'badge badge-accent' : (userPortrait.hasContent ? 'badge badge-ok' : 'badge')
+    pCard.querySelector('.card-title').append(el('span', badgeText, badgeCls))
+    const ruleHint = `单用户满 ${m.minTurnsRequired ?? 50} 轮且距上次整理满 ${m.minIntervalHours ?? 24} 小时后，于空闲时自动归纳。`
+    pCard.append(el('p', ruleHint, 'page-desc'))
+
+    const prof = userPortrait.profile || {}
+    if (userPortrait.hasContent) {
+      const box = el('div', undefined, 'task-row-list')
+      if (prof.summary) {
+        const r = el('div', undefined, 'task-row')
+        r.append(el('div', '整体印象', 'task-row-title'), el('div', prof.summary, 'task-row-summary'))
+        box.append(r)
+      }
+      for (const [label, arr] of [
+        ['聊天偏好', prof.chatPreferences],
+        ['生活习惯与作息', prof.livingHabits],
+        ['长期关注方向', prof.interestsAndFocus],
+        ['在意与避讳', prof.boundariesAndTaboos]
+      ]) {
+        if (Array.isArray(arr) && arr.length) {
+          const r = el('div', undefined, 'task-row')
+          r.append(el('div', label, 'task-row-title'), el('div', arr.join('；'), 'task-row-summary'))
+          box.append(r)
+        }
+      }
+      pCard.append(box)
+    } else {
+      const emptyNote = el('p', '尚未沉淀画像内容；达到条件后将在空闲时自动整理，也可手动立即整理。', 'task-row-summary')
+      emptyNote.style.marginTop = '8px'
+      pCard.append(emptyNote)
+    }
+    const metaRow = el('div', undefined, 'task-row-meta')
+    metaRow.style.marginTop = '10px'
+    metaRow.append(
+      el('span', `总对话 ${m.totalUserTurns ?? 0} 轮 · 已整理 ${m.reflectionCount ?? 0} 次`),
+      el('span', m.lastReflectedAt ? `上次：${formatTime(m.lastReflectedAt)}` : '尚未整理')
+    )
+    pCard.append(metaRow)
+    if (m.lastError) pCard.append(el('div', `最近整理异常：${m.lastError}`, 'task-row-summary'))
+
+    const actionsRow = el('div', undefined, 'page-tools')
+    actionsRow.style.marginTop = '12px'
+    const reflectBtn = el('button', m.reflecting ? '整理中…' : '立即整理一次', 'btn btn-sm')
+    reflectBtn.type = 'button'
+    reflectBtn.disabled = !!m.reflecting || (m.totalUserTurns ?? 0) === 0
+    reflectBtn.onclick = () => runPortraitAction('reflect')
+    actionsRow.append(reflectBtn)
+    if (userPortrait.hasContent) {
+      const clearBtn = el('button', '清空画像', 'btn btn-sm btn-ghost')
+      clearBtn.type = 'button'
+      clearBtn.disabled = !!m.reflecting
+      clearBtn.onclick = () => runPortraitAction('clear')
+      actionsRow.append(clearBtn)
+    }
+    pCard.append(actionsRow)
+    right.append(pCard)
+  }
 
   // 4. Quick Activity Card
   const act = makeCard('活动概览')
@@ -1245,6 +1313,36 @@ function render() {
   else if (page === 'actions') renderActions(snapshot)
   else if (page === 'desk') renderDesk(snapshot)
   else renderRuntime(snapshot)
+}
+
+async function runPortraitAction(kind) {
+  if (busy) return
+  busy = true
+  try {
+    const headers = token ? { Authorization: 'Bearer ' + token } : {}
+    let res
+    if (kind === 'reflect') {
+      showNotice('正在整理用户画像，请稍候…', 'info')
+      res = await fetch('/workbench/portrait/reflect', { method: 'POST', headers, cache: 'no-store' })
+    } else {
+      headers['Content-Type'] = 'application/json'
+      res = await fetch('/workbench/portrait', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ summary: '', chatPreferences: [], livingHabits: [], interestsAndFocus: [], boundariesAndTaboos: [] }),
+        cache: 'no-store'
+      })
+    }
+    if (!res.ok) throw Error(`画像操作失败（HTTP ${res.status}）`)
+    const data = await res.json()
+    if (snapshot && data.userPortrait) snapshot.userPortrait = data.userPortrait
+    showNotice(kind === 'reflect' ? '用户画像已完成整理更新' : '已清空用户画像内容', 'success', 3500)
+    render()
+  } catch (err) {
+    showNotice(err.message || '用户画像操作失败', 'error')
+  } finally {
+    busy = false
+  }
 }
 
 async function load(patch, { silent = false } = {}) {

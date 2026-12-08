@@ -15,6 +15,8 @@ export interface AgentRuntime {
   getTask?(id: string): Promise<unknown>
   listTasks?(): Promise<unknown>
   workbench?(patch?: Record<string, string>): Promise<unknown>
+  updateUserPortrait?(patch: Record<string, unknown>): Promise<unknown>
+  reflectUserPortrait?(force?: boolean): Promise<unknown>
   getStatus(): { accepting: boolean; pendingRequests: number }
   sendMessage(input: { text: string; requestId?: string }, onChunk?: (chunk: StreamChunk) => void): Promise<void>
   sendEvent?(event: EventInput, onChunk?: (chunk: StreamChunk) => void): Promise<void>

@@ -28,6 +28,8 @@ export { MarketWatchlist } from './marketWatchlist'
 import { MarketWatchlist } from './marketWatchlist'
 export { MIND_STANCE_PRESETS, MindStanceStore, defaultMindStance, mindStancePrompt, normalizeMindStance, type MindStanceId } from './mindStance'
 import { MIND_STANCE_PRESETS, MindStanceStore, mindStancePrompt } from './mindStance'
+export { UserPortraitManager, emptyPortraitProfile, formatPortraitPrompt, normalizePortraitProfile, portraitHasContent, DEFAULT_PORTRAIT_MIN_TURNS, DEFAULT_PORTRAIT_MIN_INTERVAL_MS, type UserPortraitProfile, type UserPortraitStatus, type UserPortraitOptions } from './userPortrait'
+import { UserPortraitManager, type UserPortraitOptions, type UserPortraitProfile } from './userPortrait'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -58,6 +60,8 @@ export type HdsiExecutionOptions = {
   eventBatchWindowMs?: number
   /** Optional explicit ordered model API provider pool (defaults to Google Gemini first, then Qwen/OpenAI-compatible fallback). */
   modelPool?: ModelPoolProvider[]
+  /** Idle user-portrait reflection config (enabled by default in native mode; set false to disable). */
+  userPortrait?: UserPortraitOptions | false
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -89,6 +93,7 @@ export class HdsiRuntime implements AgentRuntime {
   private search?: BackgroundSearch
   private tasks?: TaskCoordinator
   private stance?: MindStanceStore
+  private portrait?: UserPortraitManager
   getTask?: (id: string) => Promise<unknown>
   listTasks?: () => Promise<unknown>
   private pool?: EventPool
@@ -170,6 +175,22 @@ export class HdsiRuntime implements AgentRuntime {
     if (resolvedProviders.length) {
       this.modelPool = new ModelProviderPool(resolvedProviders)
     }
+    const portraitEnabled = this.execution.userPortrait !== false
+      && process.env.FAMILA_USER_PORTRAIT !== '0'
+      && this.execution.mode !== 'fast'
+      && !this.execution.upstreamBundle
+    if (portraitEnabled) {
+      const portraitOpts: UserPortraitOptions = typeof this.execution.userPortrait === 'object' ? this.execution.userPortrait : {}
+      this.portrait = new UserPortraitManager(this.db, this.modelPool, {
+        ...portraitOpts,
+        hasPoolColumns: !!this.pool,
+        isIdle: portraitOpts.isIdle ?? (() =>
+          this.accepting && !this.childError && !this.stopping
+          && this.pending.size === 0 && !this.activeBatch
+          && this.state.pendingTurns === 0 && this.state.backgroundTails === 0)
+      })
+      await this.portrait.initialize()
+    }
     if (this.execution.sceneActions) {
       try {
         let actions = this.execution.sceneActions
@@ -224,7 +245,8 @@ export class HdsiRuntime implements AgentRuntime {
         this.stance = new MindStanceStore(this.db)
         await this.stance.initialize()
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool)
+          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool,
+          () => this.portrait?.promptSection())
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
@@ -268,7 +290,7 @@ export class HdsiRuntime implements AgentRuntime {
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, userPortrait: _userPortrait, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
@@ -287,8 +309,9 @@ export class HdsiRuntime implements AgentRuntime {
       this.search?.start()
       this.work?.start()
       this.codex?.start()
+      this.portrait?.start()
       return this
-    } catch (error) { this.stopping = true; worker.kill(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
+    } catch (error) { this.stopping = true; worker.kill(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
   }
 
   getStatus() {
@@ -302,6 +325,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
 
   sendMessage(input: { text: string; requestId?: string }, emit?: (chunk: StreamChunk) => void): Promise<void> {
+    this.portrait?.noteUserActivity()
     if (this.pool) return this.sendEvent({ id: input.requestId?.trim() || randomUUID(), type: 'user_message', source: 'user', payload: { text: input.text } }, emit)
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
     if (!input.text.trim() || input.text.length > 64000) return Promise.reject(new Error('Invalid message.'))
@@ -343,6 +367,7 @@ export class HdsiRuntime implements AgentRuntime {
   private admitEvents(events: EventInput[], emit?: (chunk: StreamChunk) => void, waitForScene = true): Promise<void> {
     if (!this.pool) return Promise.reject(new Error('Event batches require native HDSI.'))
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
+    if (events.some(event => event.type === 'user_message')) this.portrait?.noteUserActivity()
     return new Promise<void>((resolve, reject) => {
       const admit = async () => {
         if (this.childError) throw this.childError
@@ -578,6 +603,7 @@ export class HdsiRuntime implements AgentRuntime {
       this.stance = new MindStanceStore(this.db)
       await this.stance.initialize()
     }
+    const userPortrait = this.portrait ? await this.portrait.getStatus() : undefined
     return {
       ...snapshot,
       status: this.getStatus(),
@@ -586,8 +612,17 @@ export class HdsiRuntime implements AgentRuntime {
       tasks,
       mindStance: this.stance.get(),
       mindStancePresets: MIND_STANCE_PRESETS.map(({ id, label, brief }) => ({ id, label, brief })),
+      userPortrait,
       replies: await this.db.all('SELECT content,created FROM outbox ORDER BY rowid DESC LIMIT 40')
     }
+  }
+  async updateUserPortrait(patch: Partial<UserPortraitProfile>) {
+    if (!this.portrait) throw new Error('User portrait is not enabled.')
+    return this.portrait.updatePortrait(patch)
+  }
+  async reflectUserPortrait(force = false) {
+    if (!this.portrait) throw new Error('User portrait is not enabled.')
+    return this.portrait.reflectNow({ force })
   }
   private async workerQuery(frame: Record<string, unknown>): Promise<any> {
     if (this.childError || !this.child?.connected) throw this.childError ?? new Error('Worker unavailable.')
@@ -634,6 +669,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      await this.portrait?.close()
       await this.work?.close()
       await this.codex?.close()
       await this.search?.close()
