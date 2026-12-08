@@ -240,7 +240,12 @@ export class HdsiRuntime implements AgentRuntime {
     // Upstream diagnostics may contain model material. Do not relay them to HTTP consumers.
     const diagnostic = (data: Buffer) => {
       const secrets = new Set<string>()
-      for (const secret of [this.options.model?.modelKey, workerModel?.modelKey, ...resolvedProviders.map(p => p.apiKey)]) {
+      for (const secret of [
+        this.options.model?.modelKey,
+        workerModel?.modelKey,
+        ...resolvedProviders.map(p => p.apiKey),
+        ...resolvedProviders.flatMap(p => Object.values(p.headers ?? {}))
+      ]) {
         if (secret) secrets.add(secret)
       }
       if (this.execution.evaluation && this.execution.onDiagnostic) {

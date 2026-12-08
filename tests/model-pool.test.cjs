@@ -49,7 +49,8 @@ async function run() {
         modelKey: 'sk-qwen-test-key'
       },
       {
-        GEMINI_API_KEY: 'AIzaSyFakeGeminiKeyForUnitTest123456'
+        GEMINI_API_KEY: 'AIzaSyFakeGeminiKeyForUnitTest123456',
+        FAMILA_GEMINI_CF_AIG_TOKEN: 'cf-aig-secret-token-123'
       }
     )
     assert.equal(providers.length, 2)
@@ -57,6 +58,7 @@ async function run() {
     assert.equal(providers[0].priority, 1)
     assert.equal(providers[0].baseURL, DEFAULT_GEMINI_BASE_URL)
     assert.equal(providers[0].model, DEFAULT_GEMINI_MODEL)
+    assert.equal(providers[0].headers['cf-aig-authorization'], 'Bearer cf-aig-secret-token-123')
     assert.equal(providers[1].kind, 'dashscope')
     assert.equal(providers[1].priority, 2)
     assert.equal(providers[1].model, 'qwen-plus')

@@ -16,6 +16,7 @@ export type ModelPoolProvider = {
   reasoningEffort?: GeminiReasoningEffort
   enableThinking?: boolean
   timeoutMs?: number
+  headers?: Record<string, string>
 }
 
 export type ModelPoolProviderStatus = {
@@ -158,7 +159,8 @@ function parseJsonPool(raw: string): ModelPoolProvider[] {
         ? parseReasoningEffort(entry.reasoningEffort ?? 'low')
         : undefined,
       enableThinking: typeof entry.enableThinking === 'boolean' ? entry.enableThinking : (kind === 'dashscope' ? false : undefined),
-      timeoutMs: Number.isFinite(Number(entry.timeoutMs)) && Number(entry.timeoutMs) >= 1000 ? Number(entry.timeoutMs) : undefined
+      timeoutMs: Number.isFinite(Number(entry.timeoutMs)) && Number(entry.timeoutMs) >= 1000 ? Number(entry.timeoutMs) : undefined,
+      headers: entry.headers && typeof entry.headers === 'object' ? Object.fromEntries(Object.entries(entry.headers).map(([k, v]) => [String(k), String(v)])) : undefined
     }
   })
 }
@@ -219,6 +221,7 @@ export function resolveModelPoolProviders(
       ?? (primaryModel?.vendor === 'google' && primaryModel.model ? primaryModel.model : DEFAULT_GEMINI_MODEL)
     const effortRaw = env.FAMILA_GEMINI_REASONING_EFFORT
     const reasoningEffort = effortRaw === undefined ? 'low' : parseReasoningEffort(effortRaw)
+    const cfAigToken = val('FAMILA_GEMINI_CF_AIG_TOKEN') ?? val('CF_AIG_TOKEN') ?? val('CLOUDFLARE_AI_GATEWAY_TOKEN')
     pushUnique({
       id: 'gemini-primary',
       label: 'Google Gemini',
@@ -227,6 +230,7 @@ export function resolveModelPoolProviders(
       apiKey: geminiKey,
       model: geminiModel,
       reasoningEffort,
+      headers: cfAigToken ? { 'cf-aig-authorization': `Bearer ${cfAigToken}` } : undefined,
       explicitOrder: 10
     })
   }
@@ -497,7 +501,8 @@ export class ModelProviderPool {
           signal: attemptSignal,
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${provider.apiKey}`
+            Authorization: `Bearer ${provider.apiKey}`,
+            ...(provider.headers ?? {})
           },
           body: JSON.stringify(adaptedBody)
         })
