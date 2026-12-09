@@ -8,6 +8,24 @@ import { ModelProviderPool, resolveModelPoolProviders } from './modelPool'
 
 const LEGACY_DISABLED_BROWSING_LINE = /\n?New browsing is unavailable in this turn\. Existing webContext remains usable evidence; leave browserIntents empty\./g
 
+function sanitizeGatewayError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'unknown')
+  return raw
+    .replace(/bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/sk-[\w-]{10,}/g, 'sk-[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, 'AIza[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240)
+}
+
+function assistantHistoryMessage(choiceMessage: any, content: string, toolCalls?: any[]) {
+  const message: Record<string, any> = { role: 'assistant', content }
+  if (toolCalls && toolCalls.length > 0) message.tool_calls = toolCalls
+  if (choiceMessage?.extra_content !== undefined) message.extra_content = choiceMessage.extra_content
+  return message
+}
+
 export class SceneGateway {
   private server?: Server
   readonly store: SceneActionStore
@@ -53,7 +71,11 @@ export class SceneGateway {
         }
         try { const result = await task; res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result)) }
         finally { if (this.tasks.get(key) === task) this.tasks.delete(key) }
-      } catch { if (!res.headersSent) res.writeHead(502); res.end(JSON.stringify({ error: { message: 'Scene action gateway failed; no intermediate draft committed.' } })) }
+      } catch (error) {
+        console.error(JSON.stringify({ sceneGatewayError: sanitizeGatewayError(error), at: Date.now() }))
+        if (!res.headersSent) res.writeHead(502)
+        res.end(JSON.stringify({ error: { message: 'Scene action gateway failed; no intermediate draft committed.' } }))
+      }
     })
     await new Promise<void>(resolve => this.server!.listen(0, '127.0.0.1', resolve))
     const address = this.server.address() as { port: number }
@@ -154,6 +176,7 @@ export class SceneGateway {
       }
 
       let actions = 0
+      let retriedWithoutMaxTokens = false
       const completed = new Set<string>()
       const observations: Array<{ tool: string; result: unknown }> = []
       const recordObservation = (canonicalName: string, observation: string, fields?: Record<string, string>) => {
@@ -229,18 +252,23 @@ export class SceneGateway {
         const choice = payload.choices?.[0]
         const choiceMessage = choice?.message
         if (!choice || choice.finish_reason === 'length') {
+          if (choice?.finish_reason === 'length' && !retriedWithoutMaxTokens && providerBody.max_tokens !== undefined) {
+            retriedWithoutMaxTokens = true
+            delete providerBody.max_tokens
+            continue
+          }
           if (acceptedStop && !otherWrite && !stops.length) {
             timing('stop_receipt_checkpoint', round)
             return stopCheckpoint()
           }
-          throw new Error('Incomplete narrative')
+          throw new Error(`Incomplete narrative (finish_reason=${String(choice?.finish_reason ?? 'missing')})`)
         }
         const toolCalls = Array.isArray(choiceMessage?.tool_calls) ? choiceMessage.tool_calls : []
         const text = choiceMessage?.content
 
         // Native OpenAI-compatible tool_calls path (supports concurrent read-only calls + zero-budget open_toolset).
         if (toolCalls.length > 0) {
-          messages.push({ role: 'assistant', content: typeof text === 'string' ? text : '', tool_calls: toolCalls })
+          messages.push(assistantHistoryMessage(choiceMessage, typeof text === 'string' ? text : '', toolCalls))
           type PlannedCall = {
             id: string
             canonicalName: string
@@ -320,10 +348,14 @@ export class SceneGateway {
             }
           }
           if (!final) {
-            messages.push({ role: 'assistant', content: text }, { role: 'system', content: '最终回复格式不完整。若需要查询信息请发起原生工具调用；若已经完成，请只返回一个完整的原始 HDSI JSON 剧本对象，不附加重复旁白。' })
+            messages.push(assistantHistoryMessage(choiceMessage, text), { role: 'system', content: '最终回复格式不完整。若需要查询信息请发起原生工具调用；若已经完成，请只返回一个完整的原始 HDSI JSON 剧本对象，不附加重复旁白。' })
             continue
           }
-          if (typeof final.script !== 'string' || /【工具(?:调用|结束)/.test(text)) throw new Error('Final narrative required')
+          if (typeof final.script !== 'string') {
+            messages.push(assistantHistoryMessage(choiceMessage, text), { role: 'system', content: '最终 JSON 缺少字符串类型的 script 字段。请只返回一个完整的原始 HDSI JSON 剧本对象（包含 script、interaction、alter）。' })
+            continue
+          }
+          if (/【工具(?:调用|结束)/.test(text)) throw new Error('Final narrative required')
 
           if (stops.length && (final.interaction?.reply?.mode !== 'immediate'
             || typeof final.interaction.reply.content !== 'string' || !final.interaction.reply.content.trim())) {

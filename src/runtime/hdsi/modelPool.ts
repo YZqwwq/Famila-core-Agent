@@ -307,6 +307,39 @@ export function resolveModelPoolProviders(
   }))
 }
 
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(part => {
+        if (typeof part === 'string') return part
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text
+        }
+        return ''
+      })
+      .filter(Boolean)
+      .join('\n')
+  }
+  return content == null ? '' : String(content)
+}
+
+function stripGoogleExtraContent(messages: any[]): any[] {
+  return messages.map((msg: any) => {
+    if (!msg || typeof msg !== 'object') return msg
+    const copy = { ...msg }
+    delete copy.extra_content
+    if (Array.isArray(copy.tool_calls)) {
+      copy.tool_calls = copy.tool_calls.map((tc: any) => {
+        if (!tc || typeof tc !== 'object') return tc
+        const { extra_content: _ignored, ...rest } = tc
+        return rest
+      })
+    }
+    return copy
+  })
+}
+
 /**
  * Adapt an OpenAI-format Chat Completions request body for a specific upstream provider.
  * Ensures provider-specific extensions (e.g., DashScope's `enable_thinking`, OpenAI's `parallel_tool_calls`)
@@ -324,20 +357,48 @@ export function adaptRequestBody(provider: ModelPoolProvider, rawBody: Record<st
       body.reasoning_effort = provider.reasoningEffort
     }
     // Gemini 4 models include thinking tokens within max_tokens; ensure enough headroom so HDSI JSON scripts don't truncate.
-    if (typeof body.max_tokens === 'number' && body.max_tokens > 0 && body.max_tokens < 4096) {
-      body.max_tokens = 4096
+    if (typeof body.max_tokens === 'number' && body.max_tokens > 0 && body.max_tokens < 8192) {
+      body.max_tokens = 8192
     }
     if (Array.isArray(body.messages)) {
-      body.messages = body.messages.map((msg: any) => {
-        if (!msg || typeof msg !== 'object') return msg
-        const copy = { ...msg }
-        if (copy.role === 'assistant' && Array.isArray(copy.tool_calls) && copy.tool_calls.length > 0) {
-          if (copy.content === '') copy.content = null
+      // Google Gemini's OpenAI-compatible endpoint overwrites systemInstruction when multiple
+      // system/developer messages are sent, silently discarding earlier system prompts.
+      // Merge all pre-assistant system prompts into one leading system message, and convert
+      // any post-assistant system correction notices into chronological user reminders.
+      const leadingSystems: string[] = []
+      const normalized: any[] = []
+      let seenAssistant = false
+      for (const msg of body.messages) {
+        if (!msg || typeof msg !== 'object') continue
+        const role = msg.role
+        if (role === 'system' || role === 'developer') {
+          const text = messageText(msg.content).trim()
+          if (!text) continue
+          if (!seenAssistant) {
+            leadingSystems.push(text)
+          } else {
+            normalized.push({ role: 'user', content: `[系统提示]\n${text}` })
+          }
+          continue
         }
-        return copy
-      })
+        const copy = { ...msg }
+        if (role === 'assistant') {
+          seenAssistant = true
+          if (Array.isArray(copy.tool_calls) && copy.tool_calls.length > 0 && copy.content === '') {
+            copy.content = null
+          }
+        }
+        normalized.push(copy)
+      }
+      body.messages = leadingSystems.length
+        ? [{ role: 'system', content: leadingSystems.join('\n\n') }, ...normalized]
+        : normalized
     }
     return body
+  }
+
+  if (Array.isArray(body.messages)) {
+    body.messages = stripGoogleExtraContent(body.messages)
   }
 
   if (provider.kind === 'dashscope') {

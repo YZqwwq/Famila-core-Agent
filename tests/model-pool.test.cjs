@@ -99,8 +99,39 @@ async function run() {
     assert.equal('enable_thinking' in geminiReq, false)
     assert.equal('parallel_tool_calls' in geminiReq, false)
     assert.equal(geminiReq.reasoning_effort, 'low')
-    assert.equal(geminiReq.max_tokens, 4096)
+    assert.equal(geminiReq.max_tokens, 8192)
     assert.equal(geminiReq.messages[0].content, null)
+
+    // Google Gemini silently drops earlier system messages if multiple role=system messages are sent.
+    // Verify pre-assistant system prompts consolidate into index 0 and post-assistant system retries become user reminders.
+    const geminiMultiSystem = adaptRequestBody({
+      id: 'gemini-primary',
+      label: 'Google Gemini',
+      kind: 'google',
+      baseURL: DEFAULT_GEMINI_BASE_URL,
+      apiKey: 'k',
+      model: 'gemini-4-hydrogen',
+      priority: 1,
+      reasoningEffort: 'low'
+    }, {
+      model: 'gemini-4-hydrogen',
+      messages: [
+        { role: 'system', content: 'HDSI living stage script schema' },
+        { role: 'user', content: '{"incomingEvent":{"event":{"content":"下午好"}}}' },
+        { role: 'system', content: 'Tools prompt' },
+        { role: 'system', content: 'Portrait note' },
+        { role: 'assistant', content: '{"reply":"oops"}', extra_content: { google: { thought_signature: 'sig123' } } },
+        { role: 'system', content: '最终 JSON 缺少字符串类型的 script 字段。' }
+      ]
+    })
+    assert.equal(geminiMultiSystem.messages.filter(m => m.role === 'system').length, 1)
+    assert.equal(geminiMultiSystem.messages[0].role, 'system')
+    assert.equal(geminiMultiSystem.messages[0].content, 'HDSI living stage script schema\n\nTools prompt\n\nPortrait note')
+    assert.equal(geminiMultiSystem.messages[1].role, 'user')
+    assert.equal(geminiMultiSystem.messages[2].role, 'assistant')
+    assert.deepEqual(geminiMultiSystem.messages[2].extra_content, { google: { thought_signature: 'sig123' } })
+    assert.equal(geminiMultiSystem.messages[3].role, 'user')
+    assert.ok(geminiMultiSystem.messages[3].content.includes('最终 JSON 缺少字符串类型的 script 字段'))
 
     const qwenReq = adaptRequestBody({
       id: 'qwen-fallback',
@@ -111,10 +142,23 @@ async function run() {
       model: 'qwen-plus',
       priority: 2,
       enableThinking: false
-    }, { model: 'gemini-4-hydrogen', reasoning_effort: 'low', messages: [] })
+    }, {
+      model: 'gemini-4-hydrogen',
+      reasoning_effort: 'low',
+      messages: [
+        {
+          role: 'assistant',
+          content: null,
+          extra_content: { google: { thought_signature: 'sig' } },
+          tool_calls: [{ id: 'c1', type: 'function', extra_content: { google: { thought_signature: 'sig2' } }, function: { name: 't', arguments: '{}' } }]
+        }
+      ]
+    })
     assert.equal(qwenReq.model, 'qwen-plus')
     assert.equal(qwenReq.enable_thinking, false)
     assert.equal('reasoning_effort' in qwenReq, false)
+    assert.equal('extra_content' in qwenReq.messages[0], false)
+    assert.equal('extra_content' in qwenReq.messages[0].tool_calls[0], false)
   }
 
   // 4. Failover, cooldown, automatic recovery, and secret redaction.
@@ -268,7 +312,72 @@ async function run() {
     )
   }
 
-  console.log('model-pool.test.cjs: ALL 6 SUITES PASSED')
+  // 7. SceneGateway recovers from length truncation and missing script field while sending single merged system prompt to Gemini.
+  {
+    const requests = []
+    let attempt = 0
+    const geminiSrv = await listenJsonServer((_req, body) => {
+      requests.push(body)
+      attempt++
+      if (attempt === 1) {
+        return { status: 200, body: { choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '{"script":"被截断' } }] } }
+      }
+      if (attempt === 2) {
+        return { status: 200, body: { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"reply":"下午好"}' } }] } }
+      }
+      return {
+        status: 200,
+        body: {
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({ script: '她笑着回了句下午好。', interaction: { seen: true, reply: { mode: 'immediate', content: '下午好呀' } }, alter: 0 })
+            }
+          }]
+        }
+      }
+    })
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'famila-gemini-recover-'))
+    const pool = new ModelProviderPool([
+      { id: 'gemini-primary', label: 'Google Gemini', kind: 'google', baseURL: geminiSrv.baseURL, apiKey: 'g-key', model: 'gemini-4-hydrogen', priority: 1, reasoningEffort: 'low' }
+    ])
+    const gateway = new SceneGateway({}, path.join(tmpDir, 'actions.sqlite'), { tools: [] }, undefined, undefined, undefined, pool)
+    try {
+      const conn = await gateway.start()
+      const res = await fetch(`${conn.baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${conn.modelKey}` },
+        body: JSON.stringify({
+          model: 'gemini-4-hydrogen',
+          max_tokens: 2048,
+          messages: [
+            { role: 'system', content: 'You are authoring a living stage script.' },
+            { role: 'user', content: JSON.stringify({ authoringWindow: { phase: 'user-message' }, incomingEvent: { event: { content: '下午好' } } }) }
+          ]
+        })
+      })
+      assert.equal(res.status, 200)
+      const data = await res.json()
+      const finalScene = JSON.parse(data.choices[0].message.content)
+      assert.equal(finalScene.interaction.reply.content, '下午好呀')
+      assert.equal(requests.length, 3)
+      // Attempt 1 had single merged system prompt + max_tokens raised to 8192
+      assert.equal(requests[0].messages.filter(m => m.role === 'system').length, 1)
+      assert.equal(requests[0].max_tokens, 8192)
+      // Attempt 2 dropped max_tokens after length truncation
+      assert.equal('max_tokens' in requests[1], false)
+      // Attempt 3 still had single system prompt, with retry nudge as trailing user message
+      assert.equal(requests[2].messages.filter(m => m.role === 'system').length, 1)
+      assert.equal(requests[2].messages.at(-1).role, 'user')
+    } finally {
+      await gateway.close()
+      await geminiSrv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  }
+
+  console.log('model-pool.test.cjs: ALL 7 SUITES PASSED')
 }
 
 run().catch(err => {
