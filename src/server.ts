@@ -7,9 +7,15 @@ import type { AgentRuntime, RuntimeIdentity } from './runtime/agentRuntime'
 import type { EventInput } from './runtime/events/types'
 import { normalizeIdentity } from './runtime/hdsi/tenantManager'
 
+const identityHeaders = ['x-famila-user', 'x-famila-role', 'x-famila-auth-mode', 'x-famila-proxy']
+function hasIdentityHeaders(headers: Record<string, unknown>) {
+  return identityHeaders.some(key => key in headers)
+}
+
 function identityFromRequest(request: { headers: Record<string, unknown> }): RuntimeIdentity {
   const userId = typeof request.headers['x-famila-user'] === 'string' ? request.headers['x-famila-user'] : undefined
   const role = typeof request.headers['x-famila-role'] === 'string' ? request.headers['x-famila-role'] : undefined
+  if (!hasIdentityHeaders(request.headers) && process.env.FAMILA_REQUIRE_EXPLICIT_IDENTITY !== '1') return normalizeIdentity()
   return normalizeIdentity({ userId, role })
 }
 
@@ -36,6 +42,9 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
 
   const runtimeFor = async (request: { headers: Record<string, unknown> }): Promise<{ target: AgentRuntime; identity: RuntimeIdentity }> => {
     const identity = identityFromRequest(request)
+    if (identity.role === 'tester' && !runtime.resolveRuntime) {
+      throw Object.assign(new Error('Multi-user isolation is disabled on core runtime.'), { statusCode: 503 })
+    }
     const target = runtime.resolveRuntime ? await runtime.resolveRuntime(identity) : runtime
     return { target, identity }
   }
@@ -49,6 +58,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     return target.getTask!(req.params.id)
   })
   app.get('/health', async req => {
+    if (req.headers['x-famila-health-scope'] === 'public' &&
+        !hasIdentityHeaders(req.headers)) return { accepting: runtime.getStatus().accepting }
     const { target, identity } = await runtimeFor(req)
     return { status: 'ok', identity, ...target.getStatus() }
   })
@@ -149,8 +160,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
           } },
       } },
     } } }, async (request, reply) => {
+      const { target, identity } = await runtimeFor(request)
       try {
-        const { target, identity } = await runtimeFor(request)
         if (runtime.checkUserQuota && request.body.events.some(e => e.type === 'user_message')) {
           const quota = runtime.checkUserQuota(identity, true)
           if (!quota.allowed) return reply.code(429).send({ error: `测试账号今日消息额度已达上限（${quota.limit} 条/天）。` })

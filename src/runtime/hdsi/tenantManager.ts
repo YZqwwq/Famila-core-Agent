@@ -5,7 +5,7 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import type { EventInput } from '../events/types'
 import { HdsiRuntime, startHdsiRuntime, type HdsiExecutionOptions } from './hdsiRuntime'
 import { testerStoryDefaults } from './persona'
-import { validateSchemaName } from './postgres'
+const tenantSchemas = require('./tenant-schema.cjs')
 
 export const OWNER_USER_ID = 'yz'
 const USER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -13,19 +13,18 @@ const USER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export function normalizeIdentity(input?: { userId?: string; role?: string }): RuntimeIdentity {
   const rawId = input?.userId?.trim().toLowerCase()
   const rawRole = input?.role?.trim().toLowerCase()
-  if (!rawId || rawId === OWNER_USER_ID || rawRole === 'owner') {
-    return { userId: OWNER_USER_ID, role: 'owner' }
+  if (!input) return { userId: OWNER_USER_ID, role: 'owner' }
+  if (!rawId || !USER_ID_PATTERN.test(rawId) || (rawRole !== 'owner' && rawRole !== 'tester')) {
+    throw Object.assign(new Error('Invalid or incomplete user identity.'), { statusCode: 400 })
   }
-  if (!USER_ID_PATTERN.test(rawId)) {
-    throw new Error('Invalid user identity.')
+  if ((rawId === OWNER_USER_ID) !== (rawRole === 'owner')) {
+    throw Object.assign(new Error('Inconsistent user identity.'), { statusCode: 403 })
   }
-  return { userId: rawId, role: 'tester' }
+  return { userId: rawId, role: rawRole }
 }
 
 export function schemaForUser(userId: string): string {
-  if (userId === OWNER_USER_ID) return 'famila'
-  if (!USER_ID_PATTERN.test(userId)) throw new Error('Invalid user identity.')
-  return validateSchemaName('famila_u_' + userId.replace(/-/g, '_'))
+  return tenantSchemas.schemaForUser(userId)
 }
 
 type TenantEntry = {

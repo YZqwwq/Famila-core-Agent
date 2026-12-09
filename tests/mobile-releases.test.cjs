@@ -102,6 +102,7 @@ test('signed mobile session survives server restart, supports logout, and serves
     const chat = await app2.inject({ url: '/', headers: { cookie } })
     assert.equal(chat.statusCode, 200)
     assert.match(chat.body, /href="\/dashboard"/)
+    assert.match(chat.body, /data-user-id="yz"/)
     assert.match(chat.body, /class="composer"/)
     assert.match(chat.body, /class="composer-capsule"/)
     assert.match(chat.body, /id="thinking-indicator"/)
@@ -117,5 +118,52 @@ test('signed mobile session survives server restart, supports logout, and serves
     await app2?.close()
     agent.close()
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('switching users only restores the signed-in user’s pending message', async () => {
+  const vm = require('node:vm')
+  const { readFile } = require('node:fs/promises')
+  const values = new Map([['pending-message', 'old private text']])
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    localStorage: {
+      getItem: key => values.get(key), setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    },
+  })
+  vm.runInContext(await readFile(require.resolve('../apps/mobile-web/chat.js'), 'utf8'), context)
+  const a = context.pendingMessageStore('tester-01')
+  a.write({ text: 'private draft' })
+  const b = context.pendingMessageStore('tester_01')
+  assert.equal(b.read(), null)
+  assert.equal(values.has('pending-message'), false)
+  b.write({ text: 'second draft' })
+  a.clear()
+  assert.equal(b.read().text, 'second draft')
+  assert.equal(a.read(), null)
+})
+
+test('tester status exposes an unavailable isolation service', async () => {
+  const agent = createServer((req, res) => {
+    assert.equal(req.headers['x-famila-user'], 'tester-01')
+    assert.equal(req.headers['x-famila-role'], 'tester')
+    assert.equal(req.headers['x-famila-proxy'], 'mobile-multiuser')
+    res.writeHead(503).end()
+  })
+  await new Promise(resolve => agent.listen(0, '127.0.0.1', resolve))
+  const origin = 'https://chat.example'
+  const app = mobileServer({ origin, agentUrl: 'http://127.0.0.1:' + agent.address().port,
+    agentToken: 'fixture', identities: [{ userId: 'tester-01', role: 'tester', code: 'fixture-code' }] })
+  try {
+    const login = await app.inject({ method: 'POST', url: '/session', headers: { origin }, payload: { password: 'fixture-code' } })
+    const cookie = login.headers['set-cookie'].split(';')[0]
+    const status = (await app.inject({ url: '/api/status', headers: { cookie } })).json()
+    assert.equal(status.agentOnline, false)
+    assert.match(status.message, /隔离会话/)
+    assert.equal(status.runtime, null)
+  } finally {
+    await app.close()
+    await new Promise(resolve => agent.close(resolve))
   }
 })

@@ -5,6 +5,7 @@ const path = require('node:path')
 const { createHash, randomBytes } = require('node:crypto')
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
+const { assertUniqueSchemas } = require('../src/runtime/hdsi/tenant-schema.cjs')
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 function generateCode(prefix) {
@@ -37,6 +38,7 @@ function main() {
       users.push({ userId, role: 'tester', label, codeHash: sha256(code), createdAt: new Date().toISOString() })
       printed.push({ userId, role: 'tester', label, code })
     }
+    assertUniqueSchemas(users)
     const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
@@ -63,6 +65,7 @@ function main() {
     const code = generateCode(`FML-T${num}`)
     data.users = data.users.filter(u => u.userId !== userId)
     data.users.push({ userId, role: 'tester', label, codeHash: sha256(code), createdAt: new Date().toISOString() })
+    assertUniqueSchemas(data.users)
     data.updatedAt = new Date().toISOString()
     fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
     console.log(JSON.stringify({ file, added: { userId, role: 'tester', label, code } }, null, 2))

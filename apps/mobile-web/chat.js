@@ -367,8 +367,19 @@ if (byId('login')) byId('login').onsubmit = async event => {
   } catch { statusText('网络未连接，请重试。') }
 }
 
+function pendingMessageStore(userId) {
+  localStorage.removeItem('pending-message')
+  const key = 'pending-message:' + userId
+  return {
+    read: () => JSON.parse(localStorage.getItem(key) || 'null'),
+    write: message => localStorage.setItem(key, JSON.stringify(message)),
+    clear: () => localStorage.removeItem(key),
+  }
+}
+
 if (byId('logout-btn')) {
   byId('logout-btn').onclick = async () => {
+    pendingMessageStore(byId('dashboard').dataset.userId).clear()
     try { await post('/logout') } catch {}
     location.reload()
   }
@@ -407,7 +418,7 @@ if (byId('dashboard')) {
     }
     if (bannerSub) {
       const modelLabel = formatModelBadge(data.runtime?.activeModel)
-      if (!data.agentOnline) bannerSub.textContent = '暂不可用'
+      if (!data.agentOnline) bannerSub.textContent = data.message || '暂不可用'
       else if (data.runtime?.phase === 'processing') bannerSub.textContent = '正在处理消息…'
       else if (activeTasks.length) bannerSub.textContent = `${activeTasks.length} 个后台任务进行中`
       else bannerSub.textContent = modelLabel ? `在线 · ${modelLabel}` : '在线 · 随时可聊'
@@ -429,7 +440,7 @@ if (byId('dashboard')) {
       const idDl = document.createElement('dl')
       idDl.append(
         makeRow('身份标记', data.identity.label || data.identity.userId),
-        makeRow('角色类型', data.identity.role === 'owner' ? '主人（独立主库）' : '测试用户（完全隔离空间）')
+        makeRow('角色类型', data.identity.role === 'owner' ? '主人（独立主库）' : (data.message || '测试用户（完全隔离空间）'))
       )
       idSection.append(idTitle, idDl)
       container.append(idSection)
@@ -1034,8 +1045,9 @@ if (byId('compose')) {
   }
   pollActivity()
 
-  let pending = JSON.parse(localStorage.getItem('pending-message') || 'null')
-  if (pending && seen.has('me/' + pending.id)) { pending = null; localStorage.removeItem('pending-message') }
+  const draft = pendingMessageStore(list.dataset.userId)
+  let pending = draft.read()
+  if (pending && seen.has('me/' + pending.id)) { pending = null; draft.clear() }
   if (pending) { input.value = pending.text; autoResize() }
 
   byId('compose').onsubmit = async event => {
@@ -1043,7 +1055,7 @@ if (byId('compose')) {
     const text = input.value.trim()
     if (!text || button.disabled) return
     if (!pending || pending.text !== text) pending = { id: crypto.randomUUID(), text }
-    localStorage.setItem('pending-message', JSON.stringify(pending))
+    draft.write(pending)
     button.disabled = input.disabled = true
     try {
       const response = await post('/say', pending)
@@ -1057,7 +1069,7 @@ if (byId('compose')) {
       }
       if (!response.ok) throw Error()
       append('me', pending.id, text, Date.now(), true)
-      localStorage.removeItem('pending-message')
+      draft.clear()
       pending = null
       input.value = ''
       autoResize()

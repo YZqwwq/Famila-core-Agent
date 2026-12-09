@@ -10,6 +10,8 @@ const digest = value => createHash('sha256').update(value).digest()
 const digestHex = value => createHash('sha256').update(value).digest('hex')
 const USER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
+const { assertUniqueSchemas } = require('./tenant-schema.cjs')
+
 function normalizeIdentityList(entries) {
   const list = []
   const byId = new Map()
@@ -29,6 +31,7 @@ function normalizeIdentityList(entries) {
     list.push(item)
     byId.set(userId, item)
   }
+  assertUniqueSchemas(list)
   return { list, byId }
 }
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
@@ -188,7 +191,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const headers = {
       authorization: 'Bearer ' + agentToken,
       'content-type': 'application/json',
-      ...(identity ? { 'x-famila-user': identity.userId, 'x-famila-role': identity.role } : {}),
+      ...(identity ? { 'x-famila-proxy': 'mobile-multiuser', 'x-famila-user': identity.userId, 'x-famila-role': identity.role } : {}),
       ...(options.headers || {}),
     }
     return fetch(new URL(path, agentUrl), { ...options, redirect: 'error', headers })
@@ -289,8 +292,14 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
 
   async function collectStatus(authenticated, identity) {
     const checks = [
-      upstream('/health', { signal: AbortSignal.timeout(2500) }, authenticated ? identity : undefined).then(async response => {
-        if (!response.ok) { await response.body?.cancel(); return null }
+      upstream('/health', { headers: authenticated ? {} : { 'x-famila-health-scope': 'public' }, signal: AbortSignal.timeout(2500) }, authenticated ? identity : undefined).then(async response => {
+        if (!response.ok) {
+          await response.body?.cancel()
+          if (identity?.role === 'tester' && [403, 503].includes(response.status)) {
+            return { unavailable: '核心服务暂时无法为当前测试账号提供隔离会话' }
+          }
+          return null
+        }
         return response.json()
       }),
       readFile(join(releaseDir, 'android.json'), 'utf8').then(JSON.parse),
@@ -309,6 +318,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       checkedAt: Date.now(),
       mobileOnline: true,
       agentOnline: health?.accepting === true,
+      ...(health?.unavailable ? { message: health.unavailable } : {}),
       androidBuild: build,
       authenticated,
       identity: authenticated && identity ? identity : null,
@@ -319,7 +329,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const activeProvider = Array.isArray(modelPool?.providers)
         ? modelPool.providers.find(p => p.id === modelPool.activeProviderId) || modelPool.providers[0]
         : null
-      result.runtime = health ? {
+      result.runtime = health && !health.unavailable ? {
         pendingRequests: Number(health.pendingRequests) || 0,
         sceneActionsEnabled: Boolean(health.sceneActionsEnabled),
         phase: pool?.phase || (health.accepting ? ((Number(health.pendingRequests) > 0 || Number(health.pendingTurns) > 0) ? 'processing' : 'idle') : 'offline'),
@@ -358,7 +368,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const emptyState = !unavailable && !snapshot.messages.length
       ? `<li class="empty-stage" id="empty-state"><div class="empty-orb" aria-hidden="true">F</div><h2 id="empty-greeting">你好，今天想聊点什么？</h2><p class="empty-sub">随时可以随口聊聊，或把需要联网查证的事丢给后台。</p><div class="empty-chips"><button type="button" class="starter-chip" data-prompt="今天有什么值得关注的动向？">聊聊今日动向</button><button type="button" class="starter-chip" data-prompt="帮我查一下最近一个值得深挖的话题，整理要点给我。">派后台查资料</button><button type="button" class="starter-chip" data-prompt="我最近想理一理手头的计划，陪我一起梳理一下？">一起梳理计划</button></div></li>`
       : ''
-    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="quick-menu" class="quick-menu" hidden><button type="button" class="quick-menu-item" id="quick-tasks">查看后台任务</button><a class="quick-menu-item" href="/dashboard">打开服务仪表盘</a></div><form id="compose" class="composer"><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
+    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="quick-menu" class="quick-menu" hidden><button type="button" class="quick-menu-item" id="quick-tasks">查看后台任务</button><a class="quick-menu-item" href="/dashboard">打开服务仪表盘</a></div><form id="compose" class="composer"><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
     return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
   }
 
@@ -371,14 +381,14 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const time = formatClockFull(status.checkedAt)
     const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
     const identitySection = authenticated && req.identity
-      ? `<section class="card" aria-labelledby="identity"><h3 id="identity">当前设备身份</h3><dl><div><dt>身份标记</dt><dd id="identity-label">${escape(req.identity.label)}</dd></div><div><dt>角色类型</dt><dd id="identity-role">${req.identity.role === 'owner' ? '主人（独立主库）' : '测试用户（完全隔离空间）'}</dd></div></dl></section>`
+      ? `<section class="card" aria-labelledby="identity"><h3 id="identity">当前设备身份</h3><dl><div><dt>身份标记</dt><dd id="identity-label">${escape(req.identity.label)}</dd></div><div><dt>角色类型</dt><dd id="identity-role">${req.identity.role === 'owner' ? '主人（独立主库）' : (status.message || '测试用户')}</dd></div></dl></section>`
       : ''
     const details = authenticated
       ? identitySection + renderDashboardDetails(status)
       : '<section class="card unlock-card"><p>前往对话输入身份码或测试码后，这里将实时显示你的独立身份、处理阶段与后台任务。</p><a class="btn-link" href="/">进入对话</a></section>'
     const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">切换身份 / 退出</button>' : ''
     const body = `<header class="top-bar dash-bar"><a href="/" class="back-btn" aria-label="返回对话">${ICON_BACK}<span>对话</span></a><h1>仪表盘</h1><a href="/dashboard" id="refresh-status" class="icon-btn" aria-label="刷新">${ICON_REFRESH}<span>刷新</span></a></header>
-      <main class="dashboard" id="dashboard" data-auth="${authenticated ? '1' : '0'}">
+      <main class="dashboard" id="dashboard" data-user-id="${escape(req.identity?.userId || '')}" data-auth="${authenticated ? '1' : '0'}">
       <div class="profile-banner"><div class="avatar avatar-md" aria-hidden="true">F<span class="presence-dot ${status.agentOnline ? 'online' : 'offline'}" id="banner-dot"></span></div><div class="profile-info"><strong>Famila</strong><span id="banner-sub">${status.agentOnline ? '在线 · 随时可聊' : '暂不可用'}</span></div><a class="pill-cta" href="/">去聊天</a></div>
       <section class="card" aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
       <div><dt>移动服务</dt><dd class="online" id="mobile-state"><span class="state-dot"></span>在线</dd></div>

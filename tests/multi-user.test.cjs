@@ -13,12 +13,45 @@ async function run() {
   // 1. Identity normalization & schema mapping
   {
     assert.deepEqual(normalizeIdentity(), { userId: 'yz', role: 'owner' })
-    assert.deepEqual(normalizeIdentity({ userId: 'yz', role: 'tester' }), { userId: 'yz', role: 'owner' })
+    assert.throws(() => normalizeIdentity({ userId: 'yz', role: 'tester' }))
     assert.deepEqual(normalizeIdentity({ userId: 'tester-01', role: 'tester' }), { userId: 'tester-01', role: 'tester' })
     assert.equal(schemaForUser('yz'), 'famila')
-    assert.equal(schemaForUser('tester-01'), 'famila_u_tester_01')
+    const ids = ['tester-01', 'tester_01', 'a' + '-'.repeat(31)]
+    const schemas = ids.map(schemaForUser)
+    assert.equal(new Set(schemas).size, ids.length)
+    for (const schema of schemas) assert.match(schema, /^[a-z][a-z0-9_]{0,49}$/)
+    const { assertUniqueSchemas } = require('../src/runtime/hdsi/tenant-schema.cjs')
+    assert.throws(() => assertUniqueSchemas(ids.map(userId => ({ userId })), () => 'same'), /Conflicting/)
     assert.throws(() => normalizeIdentity({ userId: '../etc/passwd', role: 'tester' }))
   }
+
+  const single = createFamilaServer({
+    getStatus: () => ({ accepting: true }), drain: async () => {}, close: async () => {},
+    listTasks() {}, getTask() {}, deliveries() {}, getChatSnapshot() {}, publishEvents() {}, getEvents() {},
+  })
+  try {
+    const tester = { 'x-famila-user': 'tester-01', 'x-famila-role': 'tester' }
+    for (const url of ['/health', '/tasks', '/tasks/1', '/chat/snapshot', '/history', '/events', '/deliveries']) {
+      assert.equal((await single.inject({ url, headers: tester })).statusCode, 503, url)
+    }
+    for (const [url, payload] of [['/interrupt', undefined], ['/messages', { text: 'test' }],
+      ['/events', { events: [{ id: 'test', type: 'user_message', source: 'test', payload: {} }] }]]) {
+      assert.equal((await single.inject({ method: 'POST', url, payload, headers: tester })).statusCode, 503, url)
+    }
+    for (const [headers, code] of [
+      [{ ...tester, 'x-famila-role': 'owner' }, 403], [{ ...tester, 'x-famila-user': 'yz' }, 403],
+      [{ 'x-famila-proxy': 'mobile-multiuser' }, 400], [{ 'x-famila-auth-mode': 'mobile' }, 400],
+    ]) assert.equal((await single.inject({ url: '/health', headers })).statusCode, code)
+    const previous = process.env.FAMILA_REQUIRE_EXPLICIT_IDENTITY
+    try {
+      process.env.FAMILA_REQUIRE_EXPLICIT_IDENTITY = '1'
+      assert.equal((await single.inject('/history')).statusCode, 400)
+      assert.deepEqual((await single.inject({ url: '/health', headers: { 'x-famila-health-scope': 'public' } })).json(), { accepting: true })
+    } finally {
+      if (previous === undefined) delete process.env.FAMILA_REQUIRE_EXPLICIT_IDENTITY
+      else process.env.FAMILA_REQUIRE_EXPLICIT_IDENTITY = previous
+    }
+  } finally { await single.close() }
 
   // 2. End-to-end MultiUserRuntimeManager + createFamilaServer + mobileServer isolation
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'famila-multiuser-test-'))
