@@ -17,6 +17,7 @@ let ready = false, stopping = false
 let drainRequested = false
 let evaluationEnabled = false, pageObservationEnabled = false, evaluationBusy = 0
 let eventAdapter: HdsiEventBatchAdapter | undefined
+let workerSenderName = '用户'
 const publish = (message: unknown) => { if (process.connected) rawSend(message) }
 
 // Observe upstream bridge acknowledgements; retain its protocol and delivery path.
@@ -62,7 +63,8 @@ async function start(input: any) {
   app = new Context()
   app.baseDir = input.dataDirectory
   app.plugin(HTTP)
-  if (execution.databaseStage) app.plugin(FamilaPostgresDriver as any, postgresConfig(execution.databaseStage))
+  workerSenderName = typeof execution.senderName === 'string' && execution.senderName.trim() ? execution.senderName.trim() : '用户'
+  if (execution.databaseStage) app.plugin(FamilaPostgresDriver as any, postgresConfig(execution.databaseStage, execution.databaseSchema ?? 'famila'))
   else app.plugin(SQLiteDriver as any, { path: resolve(input.dataDirectory, 'conversation.sqlite') })
   const config = upstream.Config({
     model: { providers: [{ id: 'famila', label: 'Famila model', mode: 'openai-compatible', enabled: true,
@@ -77,7 +79,7 @@ async function start(input: any) {
       ...(execution.eventBatching ? { userMessageDebounceSeconds: 0 } : {}),
       narrativeRetryMaxAttempts: 0, sweepIntervalMinutes: 60 },
     memory: { backgroundIntervalMinutes: 60 },
-    storyDefaults: familaStoryDefaults,
+    storyDefaults: execution.storyDefaults ?? familaStoryDefaults,
     logging: { level: 'warn' }
   })
   config.model.familaBatchProgress = (batchId: string, stage: string) => publish({ type: 'famila-batch-progress', batchId, stage })
@@ -95,7 +97,7 @@ async function start(input: any) {
     } }
     service = new upstream.InterludeService(ctx, config)
     dispose = upstream.installDesktopBridge(service)
-    if (execution.eventBatching) eventAdapter = new HdsiEventBatchAdapter(service, app, upstream, publish)
+    if (execution.eventBatching) eventAdapter = new HdsiEventBatchAdapter(service, app, upstream, publish, workerSenderName)
     initialized()
   })
   await app.start()
@@ -152,7 +154,7 @@ async function inbound(input: any) {
   incoming.add(input.id)
   heartbeat()
   const event = { transport: 'sandbox', accountKey: 'sandbox:famila', platform: 'sandbox', selfId: 'famila',
-    senderId: 'user', senderName: '用户', kind: 'private', content: input.text,
+    senderId: 'user', senderName: workerSenderName, kind: 'private', content: input.text,
     rawMessageId: input.id, traceId: input.id, occurredAt: new Date().toISOString() }
   if (input.recovering) {
     const rows = await app.database.get('interlude_script_entry' as any, {

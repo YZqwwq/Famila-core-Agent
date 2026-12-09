@@ -421,6 +421,20 @@ if (byId('dashboard')) {
     if (!container || !data.authenticated) return
     container.textContent = ''
 
+    if (data.identity) {
+      const idSection = document.createElement('section')
+      idSection.className = 'card'
+      const idTitle = document.createElement('h3')
+      idTitle.textContent = '当前设备身份'
+      const idDl = document.createElement('dl')
+      idDl.append(
+        makeRow('身份标记', data.identity.label || data.identity.userId),
+        makeRow('角色类型', data.identity.role === 'owner' ? '主人（独立主库）' : '测试用户（完全隔离空间）')
+      )
+      idSection.append(idTitle, idDl)
+      container.append(idSection)
+    }
+
     const rt = data.runtime
     const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (data.agentOnline ? '在线' : '离线')
     const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '待命中'
@@ -1034,6 +1048,13 @@ if (byId('compose')) {
     try {
       const response = await post('/say', pending)
       if (response.status === 401) return location.reload()
+      if (response.status === 429) {
+        let msg = '今日测试额度已满，明天再来吧'
+        try { const j = await response.json(); if (j?.error) msg = j.error } catch {}
+        showToast(msg)
+        statusText(msg)
+        return
+      }
       if (!response.ok) throw Error()
       append('me', pending.id, text, Date.now(), true)
       localStorage.removeItem('pending-message')

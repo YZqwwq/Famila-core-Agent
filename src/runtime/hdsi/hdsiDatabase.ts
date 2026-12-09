@@ -1,4 +1,4 @@
-import { postgresConfig, type DatabaseStage } from './postgres'
+import { postgresConfig, validateSchemaName, type DatabaseStage } from './postgres'
 
 type Result = { rows: any[]; changes: number }
 export type Query = (sql: string, ...values: any[]) => Promise<Result>
@@ -17,8 +17,9 @@ export class HdsiDatabase {
     }, async () => db.close())
   }
 
-  static async postgres(stage: DatabaseStage, onError: (e: Error) => void, options?: { heartbeatMs?: number }) {
-    const { connection, connect_timeout, keep_alive: _ka, idle_timeout: _it, max_lifetime: _ml, ...config } = postgresConfig(stage)
+  static async postgres(stage: DatabaseStage, onError: (e: Error) => void, options?: { heartbeatMs?: number; schema?: string }) {
+    const schema = validateSchemaName(options?.schema ?? 'famila')
+    const { connection, connect_timeout, keep_alive: _ka, idle_timeout: _it, max_lifetime: _ml, ...config } = postgresConfig(stage, schema)
     const client = new (require('pg').Client)({
       ...config,
       options: '-c search_path=' + connection.search_path,
@@ -38,6 +39,10 @@ export class HdsiDatabase {
     client.on('error', reportFailure)
     client.on('end', () => reportFailure(new Error('PostgreSQL connection ended unexpectedly.')))
     await client.connect()
+    if (schema !== 'famila') {
+      await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`)
+      await client.query(`SET search_path TO "${schema}"`)
+    }
     const db = new HdsiDatabase(async (sql, ...values) => {
       let n = 0
       const result = await client.query(sql.replace(/\?/g, () => '$' + ++n), values)

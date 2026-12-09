@@ -10,7 +10,7 @@ export class HdsiEventBatchAdapter {
   private checking = false
 
   constructor(private readonly service: any, private readonly app: any, private readonly upstream: any,
-    private readonly publish: (message: unknown) => void) {}
+    private readonly publish: (message: unknown) => void, private readonly senderName = '用户') {}
 
   currentContext() {
     const batch = this.context.getStore()
@@ -31,7 +31,7 @@ export class HdsiEventBatchAdapter {
       const users = batch.events.filter(e => e.type === 'user_message')
       const content = users.map(e => (e.payload as { text: string }).text).join('\n')
       const event = { transport: 'sandbox', accountKey: 'sandbox:famila', platform: 'sandbox', selfId: 'famila',
-        senderId: 'user', senderName: '用户', kind: 'private', content, rawMessageId: batch.anchorId,
+        senderId: 'user', senderName: this.senderName, kind: 'private', content, rawMessageId: batch.anchorId,
         traceId: batch.anchorId, occurredAt: now.toISOString() }
       const session = this.upstream.desktopSession(event, (payload: any) => new Promise<string[]>((resolve, reject) => {
         // Use the existing desktop delivery protocol, with stable batch correlation.

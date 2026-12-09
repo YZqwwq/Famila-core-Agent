@@ -3,8 +3,15 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { PassThrough, Readable } from 'node:stream'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import type { AgentRuntime } from './runtime/agentRuntime'
+import type { AgentRuntime, RuntimeIdentity } from './runtime/agentRuntime'
 import type { EventInput } from './runtime/events/types'
+import { normalizeIdentity } from './runtime/hdsi/tenantManager'
+
+function identityFromRequest(request: { headers: Record<string, unknown> }): RuntimeIdentity {
+  const userId = typeof request.headers['x-famila-user'] === 'string' ? request.headers['x-famila-user'] : undefined
+  const role = typeof request.headers['x-famila-role'] === 'string' ? request.headers['x-famila-role'] : undefined
+  return normalizeIdentity({ userId, role })
+}
 
 export function createFamilaServer(runtime: AgentRuntime, options: { token?: string; logger?: boolean } = {}) {
   const app = Fastify({
@@ -27,14 +34,39 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if (!runtime.getStatus().accepting) return reply.code(503).send({ error: 'Agent is shutting down' })
   })
 
-  if (runtime.listTasks) app.get('/tasks', async (_, reply) => reply.header('Cache-Control', 'no-store').send({ tasks: await runtime.listTasks!() }))
-  if (runtime.getTask) app.get<{ Params: { id: string } }>('/tasks/:id', req => runtime.getTask!(req.params.id))
-  app.get('/health', async () => ({ status: 'ok', ...runtime.getStatus() }))
+  const runtimeFor = async (request: { headers: Record<string, unknown> }): Promise<{ target: AgentRuntime; identity: RuntimeIdentity }> => {
+    const identity = identityFromRequest(request)
+    const target = runtime.resolveRuntime ? await runtime.resolveRuntime(identity) : runtime
+    return { target, identity }
+  }
+
+  if (runtime.listTasks) app.get('/tasks', async (req, reply) => {
+    const { target } = await runtimeFor(req)
+    return reply.header('Cache-Control', 'no-store').send({ tasks: target.listTasks ? await target.listTasks() : [] })
+  })
+  if (runtime.getTask) app.get<{ Params: { id: string } }>('/tasks/:id', async req => {
+    const { target } = await runtimeFor(req)
+    return target.getTask!(req.params.id)
+  })
+  app.get('/health', async req => {
+    const { target, identity } = await runtimeFor(req)
+    return { status: 'ok', identity, ...target.getStatus() }
+  })
   if (runtime.workbench) {
+    const requireOwner = (req: { headers: Record<string, unknown> }, reply: any) => {
+      if (identityFromRequest(req).role !== 'owner') {
+        reply.code(403).send({ error: 'Workbench requires owner identity.' })
+        return false
+      }
+      return true
+    }
     app.get('/workbench', async (_, reply) => reply.type('text/html; charset=utf-8')
       .header('Referrer-Policy', 'no-referrer')
       .send(await readFile(resolve(__dirname, '../resources/workbench.html'), 'utf8')))
-    app.get('/workbench/data', async (_, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.workbench!()))
+    app.get('/workbench/data', async (req, reply) => {
+      if (!requireOwner(req, reply)) return
+      return reply.header('Cache-Control', 'no-store').send(await runtime.workbench!())
+    })
     app.patch<{ Body: Record<string, string> }>('/workbench/story', { schema: { body: {
       type: 'object', minProperties: 1, additionalProperties: false,
       properties: {
@@ -42,7 +74,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
           .map(key => [key, { type: 'string', maxLength: key === 'name' ? 100 : 4000, ...(key === 'name' ? { pattern: '\\S' } : {}) }])),
         mindStance: { type: 'string', enum: ['grounded', 'balanced', 'casual'] }
       }
-    } } }, async (req, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.workbench!(req.body)))
+    } } }, async (req, reply) => {
+      if (!requireOwner(req, reply)) return
+      return reply.header('Cache-Control', 'no-store').send(await runtime.workbench!(req.body))
+    })
     if (runtime.updateUserPortrait) {
       app.patch<{ Body: Record<string, unknown> }>('/workbench/portrait', { schema: { body: {
         type: 'object', minProperties: 1, additionalProperties: false,
@@ -53,19 +88,26 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
           interestsAndFocus: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 100 } },
           boundariesAndTaboos: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 100 } }
         }
-      } } }, async (req, reply) => reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.updateUserPortrait!(req.body) }))
+      } } }, async (req, reply) => {
+        if (!requireOwner(req, reply)) return
+        return reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.updateUserPortrait!(req.body) })
+      })
     }
     if (runtime.reflectUserPortrait) {
-      app.post('/workbench/portrait/reflect', async (_req, reply) => reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.reflectUserPortrait!(true) }))
+      app.post('/workbench/portrait/reflect', async (req, reply) => {
+        if (!requireOwner(req, reply)) return
+        return reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.reflectUserPortrait!(true) })
+      })
     }
   }
   const feeds = new Set<AbortController>()
   if (runtime.deliveries) {
-    app.get<{ Querystring: { after?: string } }>('/deliveries', (request, reply) => {
+    app.get<{ Querystring: { after?: string } }>('/deliveries', async (request, reply) => {
       const raw = request.headers['last-event-id'] ?? request.query.after ?? '0'
       if (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
         return reply.code(400).send({ error: 'Invalid delivery cursor' })
       }
+      const { target } = await runtimeFor(request)
       const controller = new AbortController()
       feeds.add(controller)
       const stop = () => { controller.abort(); feeds.delete(controller) }
@@ -73,7 +115,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       async function* events() {
         try {
           yield ': connected\n\n'
-          for await (const bubble of runtime.deliveries!(Number(raw), controller.signal)) {
+          for await (const bubble of target.deliveries!(Number(raw), controller.signal)) {
             yield `id: ${bubble.cursor}\nevent: bubble\ndata: ${JSON.stringify(bubble)}\n\n`
           }
         } finally { stop() }
@@ -83,10 +125,19 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         .send(Readable.from(events()))
     })
   }
-  if (runtime.getChatSnapshot) app.get('/chat/snapshot', async (_, reply) => reply.header('Cache-Control', 'no-store').send(await runtime.getChatSnapshot!()))
-  app.get('/history', async () => runtime.getHistory())
+  if (runtime.getChatSnapshot) app.get('/chat/snapshot', async (req, reply) => {
+    const { target } = await runtimeFor(req)
+    return reply.header('Cache-Control', 'no-store').send(await target.getChatSnapshot!())
+  })
+  app.get('/history', async req => {
+    const { target } = await runtimeFor(req)
+    return target.getHistory()
+  })
   if (runtime.publishEvents && runtime.getEvents) {
-    app.get('/events', async () => runtime.getEvents!())
+    app.get('/events', async req => {
+      const { target } = await runtimeFor(req)
+      return target.getEvents!()
+    })
     app.post<{ Body: { events: EventInput[] } }>('/events', { schema: { body: {
       type: 'object', additionalProperties: false, required: ['events'], properties: { events: {
         type: 'array', minItems: 1, maxItems: 64, items: { type: 'object', additionalProperties: false,
@@ -99,7 +150,12 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       } },
     } } }, async (request, reply) => {
       try {
-        await runtime.publishEvents!(request.body.events)
+        const { target, identity } = await runtimeFor(request)
+        if (runtime.checkUserQuota && request.body.events.some(e => e.type === 'user_message')) {
+          const quota = runtime.checkUserQuota(identity, true)
+          if (!quota.allowed) return reply.code(429).send({ error: `测试账号今日消息额度已达上限（${quota.limit} 条/天）。` })
+        }
+        await target.publishEvents!(request.body.events)
         return reply.code(202).send({ eventIds: request.body.events.map(event => event.id.trim()), status: 'accepted' })
       } catch (error) {
         request.log.error({ err: error }, 'Event admission failed')
@@ -107,7 +163,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       }
     })
   }
-  app.post('/interrupt', async () => runtime.interrupt())
+  app.post('/interrupt', async req => {
+    const { target } = await runtimeFor(req)
+    return target.interrupt()
+  })
   app.post<{ Body: { text: string; requestId?: string } }>('/messages', {
     schema: {
       body: {
@@ -118,7 +177,12 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         }
       }
     }
-  }, (request, reply) => {
+  }, async (request, reply) => {
+    const { target, identity } = await runtimeFor(request)
+    if (runtime.checkUserQuota) {
+      const quota = runtime.checkUserQuota(identity, true)
+      if (!quota.allowed) return reply.code(429).send({ error: `测试账号今日消息额度已达上限（${quota.limit} 条/天）。` })
+    }
     const requestId = request.body.requestId?.trim() || randomUUID()
     const stream = new PassThrough()
     const write = (event: string, payload: unknown) => {
@@ -142,7 +206,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     }, 15000)
     heartbeat.unref()
     stream.once('close', () => clearInterval(heartbeat))
-    void runtime.sendMessage({ text: request.body.text, requestId }, chunk => write('chunk', chunk))
+    void target.sendMessage({ text: request.body.text, requestId }, chunk => write('chunk', chunk))
       .then(() => write('complete', { requestId }), error => {
         request.log.error({ err: error, requestId }, 'Agent turn failed')
         write('error', { requestId, message: 'Agent turn failed. Inspect local logs for details.' })

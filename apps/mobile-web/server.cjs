@@ -1,12 +1,36 @@
 const Fastify = require('fastify')
 const { randomBytes, timingSafeEqual, createHash, createHmac } = require('node:crypto')
-const { readFileSync } = require('node:fs')
+const { existsSync, readFileSync, statSync } = require('node:fs')
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Readable } = require('node:stream')
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const digest = value => createHash('sha256').update(value).digest()
+const digestHex = value => createHash('sha256').update(value).digest('hex')
+const USER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+function normalizeIdentityList(entries) {
+  const list = []
+  const byId = new Map()
+  for (const raw of entries || []) {
+    if (!raw || typeof raw !== 'object') continue
+    const userId = String(raw.userId || '').trim().toLowerCase()
+    const role = raw.role === 'owner' ? 'owner' : 'tester'
+    const label = String(raw.label || (role === 'owner' ? 'YZ（主人）' : `测试用户 (${userId})`)).trim().slice(0, 48)
+    let codeHash = ''
+    if (typeof raw.codeHash === 'string' && /^[a-f0-9]{64}$/i.test(raw.codeHash.trim())) {
+      codeHash = raw.codeHash.trim().toLowerCase()
+    } else if (typeof raw.code === 'string' && raw.code.trim().length >= 8) {
+      codeHash = digestHex(raw.code.trim())
+    }
+    if (!USER_ID_RE.test(userId) || !codeHash || byId.has(userId)) continue
+    const item = { userId, role, label, codeHash, ver: codeHash.slice(0, 8) }
+    list.push(item)
+    byId.set(userId, item)
+  }
+  return { list, byId }
+}
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
 const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
@@ -117,40 +141,87 @@ function renderDashboardDetails(status) {
   </dl></section>${receiptSection}<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>`
 }
 
-function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
-  if (!agentToken || !passphrase || passphrase.length < 16 || !origin || !agentUrl) throw Error('Configure mobile origin, agent URL, agent token and a mobile passphrase of at least 16 characters')
+function mobileServer({ agentUrl, agentToken, passphrase, identities, identitiesFile, sessionSecret, origin, previousOrigin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
+  const hasFile = Boolean(identitiesFile && existsSync(identitiesFile))
+  const hasStaticIdentities = Array.isArray(identities) && identities.length > 0
+  if (!agentToken || !origin || !agentUrl) throw Error('Configure mobile origin, agent URL and agent token')
+  if (!hasFile && !hasStaticIdentities && (!passphrase || passphrase.length < 16)) {
+    throw Error('Configure identitiesFile, identities, or a mobile passphrase of at least 16 characters')
+  }
   const app = Fastify({ https: tls, bodyLimit: 96 * 1024 })
   const allowedOrigins = new Set([origin])
   if (previousOrigin) allowedOrigins.add(previousOrigin)
-  const sessionKey = createHash('sha256').update('famila-mobile-session:v1:' + passphrase).digest()
+
+  let loadedMtime = -1
+  let registry = { list: [], byId: new Map() }
+  let activeSecret = sessionSecret || passphrase || ''
+  function loadRegistry() {
+    if (identitiesFile && existsSync(identitiesFile)) {
+      const mtime = statSync(identitiesFile).mtimeMs
+      if (mtime !== loadedMtime) {
+        const parsed = JSON.parse(readFileSync(identitiesFile, 'utf8'))
+        registry = normalizeIdentityList(Array.isArray(parsed) ? parsed : parsed.users)
+        if (!sessionSecret && typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 16) {
+          activeSecret = parsed.sessionSecret
+        }
+        loadedMtime = mtime
+      }
+      return registry
+    }
+    if (hasStaticIdentities) {
+      if (!registry.list.length) registry = normalizeIdentityList(identities)
+      return registry
+    }
+    if (!registry.list.length) {
+      registry = normalizeIdentityList([{ userId: 'yz', role: 'owner', label: 'YZ（主人）', code: passphrase }])
+    }
+    return registry
+  }
+  loadRegistry()
+  if (!registry.list.length) throw Error('No valid mobile access identities configured')
+  const sessionKey = createHash('sha256').update('famila-mobile-session:v2:' + (activeSecret || registry.list.map(i => i.codeHash).join(':'))).digest()
   const revoked = new Map()
   const ttl = 7 * 86400000
   let failures = 0, resetAt = 0
   const styles = asset('chat.css'), client = asset('chat.js')
-  const upstream = (path, options = {}) => fetch(new URL(path, agentUrl), {
-    ...options, redirect: 'error', headers: { authorization: 'Bearer ' + agentToken, 'content-type': 'application/json' }
-  })
+  const upstream = (path, options = {}, identity) => {
+    const headers = {
+      authorization: 'Bearer ' + agentToken,
+      'content-type': 'application/json',
+      ...(identity ? { 'x-famila-user': identity.userId, 'x-famila-role': identity.role } : {}),
+      ...(options.headers || {}),
+    }
+    return fetch(new URL(path, agentUrl), { ...options, redirect: 'error', headers })
+  }
 
-  function signSession(expires, nonce) {
-    return createHmac('sha256', sessionKey).update(expires + '.' + nonce).digest('hex')
+  function signSession(payload) {
+    return createHmac('sha256', sessionKey).update(payload).digest('hex')
   }
 
   function parseSession(cookieHeader) {
-    const match = /(?:^|; *)famila_session=(\d+)\.([a-f0-9]{32})\.([a-f0-9]{64})(?:;|$)/.exec(cookieHeader || '')
-    if (!match) return { expiry: 0, nonce: null }
+    const empty = { expiry: 0, nonce: null, identity: null }
+    const match = /(?:^|; *)famila_session=v2\.(\d+)\.([a-f0-9]{32})\.([a-z0-9][a-z0-9_-]{0,31})\.(owner|tester)\.([a-f0-9]{8})\.([a-f0-9]{64})(?:;|$)/.exec(cookieHeader || '')
+    if (!match) return empty
     const expiry = Number(match[1])
     const nonce = match[2]
-    const actual = match[3]
+    const userId = match[3]
+    const role = match[4]
+    const ver = match[5]
+    const actual = match[6]
     const now = Date.now()
-    if (!Number.isSafeInteger(expiry) || expiry <= now || expiry > now + ttl + 60000) return { expiry: 0, nonce: null }
+    if (!Number.isSafeInteger(expiry) || expiry <= now || expiry > now + ttl + 60000) return empty
     const revokedUntil = revoked.get(nonce)
     if (revokedUntil) {
-      if (revokedUntil > now) return { expiry: 0, nonce: null }
+      if (revokedUntil > now) return empty
       revoked.delete(nonce)
     }
-    const expected = signSession(expiry, nonce)
-    if (!timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) return { expiry: 0, nonce: null }
-    return { expiry, nonce }
+    const payload = `v2.${expiry}.${nonce}.${userId}.${role}.${ver}`
+    const expected = signSession(payload)
+    if (!timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) return empty
+    const reg = loadRegistry()
+    const found = reg.byId.get(userId)
+    if (!found || found.role !== role || found.ver !== ver) return empty
+    return { expiry, nonce, identity: { userId: found.userId, role: found.role, label: found.label } }
   }
 
   app.addHook('onRequest', async (req, res) => {
@@ -160,12 +231,13 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     const session = parseSession(req.headers.cookie)
     req.sessionExpiry = session.expiry
     req.sessionNonce = session.nonce
+    req.identity = session.identity
     const route = req.routeOptions.url
-    if ((route === '/' || route === '/chat') && req.sessionExpiry <= Date.now()) {
-      const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">F</a><h1>Famila</h1><p class="login-hint">输入移动访问口令，进入与法弥拉的私人对话</p><form id="login"><label class="field"><span>访问口令</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入口令"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态与管理</a></div></main>`
+    if ((route === '/' || route === '/chat') && !req.identity) {
+      const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">F</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
       return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-login'))
     }
-    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(route) && req.sessionExpiry <= Date.now()) return res.code(401).send()
+    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
@@ -175,7 +247,19 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
   app.post('/session', async (req, res) => {
     if (Date.now() >= resetAt) { failures = 0; resetAt = Date.now() + 60000 }
     if (failures >= 10) return res.code(429).send()
-    if (typeof req.body?.password !== 'string' || !timingSafeEqual(digest(req.body.password), digest(passphrase))) {
+    const rawCode = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
+    let matched = null
+    if (rawCode) {
+      const candidate = digest(rawCode)
+      const reg = loadRegistry()
+      for (const entry of reg.list) {
+        if (timingSafeEqual(candidate, Buffer.from(entry.codeHash, 'hex'))) {
+          matched = entry
+          break
+        }
+      }
+    }
+    if (!matched) {
       failures++
       return res.code(401).send()
     }
@@ -183,7 +267,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     for (const [nonce, expiry] of revoked) if (expiry <= now) revoked.delete(nonce)
     const expiry = now + ttl
     const nonce = randomBytes(16).toString('hex')
-    const token = `${expiry}.${nonce}.${signSession(expiry, nonce)}`
+    const payload = `v2.${expiry}.${nonce}.${matched.userId}.${matched.role}.${matched.ver}`
+    const token = `${payload}.${signSession(payload)}`
     return res.header('Set-Cookie', 'famila_session=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800').code(204).send()
   })
 
@@ -192,8 +277,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     return res.header('Set-Cookie', 'famila_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0').code(204).send()
   })
 
-  async function loadSnapshot() {
-    const response = await upstream(legacy ? '/history' : '/chat/snapshot', { signal: AbortSignal.timeout(10000) })
+  async function loadSnapshot(identity) {
+    const response = await upstream(legacy ? '/history' : '/chat/snapshot', { signal: AbortSignal.timeout(15000) }, identity)
     if (!response.ok) throw Error('Agent history unavailable')
     const data = await response.json()
     if (!legacy) return data
@@ -202,16 +287,16 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     return { cursor: 0, messages: messages.sort((a, b) => a.created - b.created).slice(-80) }
   }
 
-  async function collectStatus(authenticated) {
+  async function collectStatus(authenticated, identity) {
     const checks = [
-      upstream('/health', { signal: AbortSignal.timeout(1500) }).then(async response => {
+      upstream('/health', { signal: AbortSignal.timeout(2500) }, authenticated ? identity : undefined).then(async response => {
         if (!response.ok) { await response.body?.cancel(); return null }
         return response.json()
       }),
       readFile(join(releaseDir, 'android.json'), 'utf8').then(JSON.parse),
     ]
     if (authenticated && !legacy) {
-      checks.push(upstream('/tasks', { signal: AbortSignal.timeout(1500) }).then(async response => {
+      checks.push(upstream('/tasks', { signal: AbortSignal.timeout(2500) }, identity).then(async response => {
         if (!response.ok) { await response.body?.cancel(); return null }
         const data = await response.json()
         return Array.isArray(data?.tasks) ? data.tasks : null
@@ -226,6 +311,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
       agentOnline: health?.accepting === true,
       androidBuild: build,
       authenticated,
+      identity: authenticated && identity ? identity : null,
     }
     if (authenticated) {
       const pool = health?.eventPool
@@ -248,17 +334,17 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     return result
   }
 
-  if (legacy) app.get('/recent', loadSnapshot)
-  app.get('/chat/sync', async (_, res) => {
-    try { return await loadSnapshot() }
+  if (legacy) app.get('/recent', req => loadSnapshot(req.identity))
+  app.get('/chat/sync', async (req, res) => {
+    try { return await loadSnapshot(req.identity) }
     catch { return res.code(503).send({ error: 'Agent history unavailable' }) }
   })
-  app.get('/api/status', async () => collectStatus(true))
+  app.get('/api/status', async req => collectStatus(true, req.identity))
 
-  async function renderChatPage(_, res) {
+  async function renderChatPage(req, res) {
     let snapshot = null
     let unavailable = false
-    try { snapshot = await loadSnapshot() }
+    try { snapshot = await loadSnapshot(req.identity) }
     catch { unavailable = true; snapshot = { cursor: 0, messages: [] } }
     const messages = snapshot.messages.map(m => {
       const created = Number(m.created) || 0
@@ -280,14 +366,17 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
   app.get('/chat', renderChatPage)
 
   app.get('/dashboard', async (req, res) => {
-    const authenticated = req.sessionExpiry > Date.now()
-    const status = await collectStatus(authenticated)
+    const authenticated = Boolean(req.identity)
+    const status = await collectStatus(authenticated, req.identity)
     const time = formatClockFull(status.checkedAt)
     const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
+    const identitySection = authenticated && req.identity
+      ? `<section class="card" aria-labelledby="identity"><h3 id="identity">当前设备身份</h3><dl><div><dt>身份标记</dt><dd id="identity-label">${escape(req.identity.label)}</dd></div><div><dt>角色类型</dt><dd id="identity-role">${req.identity.role === 'owner' ? '主人（独立主库）' : '测试用户（完全隔离空间）'}</dd></div></dl></section>`
+      : ''
     const details = authenticated
-      ? renderDashboardDetails(status)
-      : '<section class="card unlock-card"><p>前往对话完成身份验证后，这里将实时显示处理阶段、回复耗时与后台任务。</p><a class="btn-link" href="/">进入对话</a></section>'
-    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">退出登录</button>' : ''
+      ? identitySection + renderDashboardDetails(status)
+      : '<section class="card unlock-card"><p>前往对话输入身份码或测试码后，这里将实时显示你的独立身份、处理阶段与后台任务。</p><a class="btn-link" href="/">进入对话</a></section>'
+    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">切换身份 / 退出</button>' : ''
     const body = `<header class="top-bar dash-bar"><a href="/" class="back-btn" aria-label="返回对话">${ICON_BACK}<span>对话</span></a><h1>仪表盘</h1><a href="/dashboard" id="refresh-status" class="icon-btn" aria-label="刷新">${ICON_REFRESH}<span>刷新</span></a></header>
       <main class="dashboard" id="dashboard" data-auth="${authenticated ? '1' : '0'}">
       <div class="profile-banner"><div class="avatar avatar-md" aria-hidden="true">F<span class="presence-dot ${status.agentOnline ? 'online' : 'offline'}" id="banner-dot"></span></div><div class="profile-info"><strong>Famila</strong><span id="banner-sub">${status.agentOnline ? '在线 · 随时可聊' : '暂不可用'}</span></div><a class="pill-cta" href="/">去聊天</a></div>
@@ -304,17 +393,22 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     const { id, text } = req.body || {}
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) || typeof text !== 'string' || !text.trim() || text.length > 16000) return res.code(400).send()
     if (legacy) {
-      const response = await upstream('/messages', { method: 'POST', body: JSON.stringify({ requestId: id, text }), signal: AbortSignal.timeout(15000) })
-      // The legacy agent continues its durable turn after the SSE reader disconnects.
+      const response = await upstream('/messages', { method: 'POST', body: JSON.stringify({ requestId: id, text }), signal: AbortSignal.timeout(15000) }, req.identity)
       await response.body?.cancel()
+      if (response.status === 429) return res.code(429).send({ error: '今日测试消息额度已达上限，明天再来吧。' })
       if (!response.ok) return res.code(503).send()
       for (let attempt = 0; attempt < 12; attempt++) {
-        if ((await loadSnapshot()).messages.some(m => m.role === 'user' && m.id === id)) return res.code(202).send()
+        if ((await loadSnapshot(req.identity)).messages.some(m => m.role === 'user' && m.id === id)) return res.code(202).send()
         await new Promise(resolve => setTimeout(resolve, 250))
       }
       return res.code(503).send()
     }
-    const response = await upstream('/events', { method: 'POST', signal: AbortSignal.timeout(15000), body: JSON.stringify({ events: [{ id, type: 'user_message', source: 'mobile', payload: { text } }] }) })
+    const response = await upstream('/events', { method: 'POST', signal: AbortSignal.timeout(15000), body: JSON.stringify({ events: [{ id, type: 'user_message', source: req.identity.role === 'tester' ? `mobile:${req.identity.userId}` : 'mobile', payload: { text } }] }) }, req.identity)
+    if (response.status === 429) {
+      let msg = '今日测试消息额度已达上限，明天再来吧。'
+      try { const j = await response.json(); if (j?.error) msg = j.error } catch {}
+      return res.code(429).send({ error: msg })
+    }
     await response.body?.cancel()
     return res.code(response.ok ? 202 : 503).send()
   })
@@ -325,7 +419,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), req.sessionExpiry - Date.now())
     res.raw.once('close', () => { clearTimeout(timer); controller.abort() })
-    const response = await upstream('/deliveries?after=' + cursor, { signal: controller.signal })
+    const response = await upstream('/deliveries?after=' + cursor, { signal: controller.signal }, req.identity)
     if (!response.ok) { await response.body?.cancel(); return res.code(503).send() }
     return res.type('text/event-stream').header('X-Accel-Buffering', 'no').send(Readable.fromWeb(response.body))
   })
@@ -336,7 +430,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
 module.exports = { mobileServer }
 if (require.main === module) {
   const e = process.env
-  const app = mobileServer({ tls: e.FAMILA_TLS_CERT ? { cert: readFileSync(e.FAMILA_TLS_CERT), key: readFileSync(e.FAMILA_TLS_KEY) } : undefined, legacy: e.FAMILA_MOBILE_LEGACY === '1', agentUrl: e.FAMILA_AGENT_URL, agentToken: e.FAMILA_API_TOKEN, origin: e.FAMILA_MOBILE_ORIGIN, previousOrigin: e.FAMILA_MOBILE_PREVIOUS_ORIGIN, passphrase: e.FAMILA_MOBILE_PASSWORD })
+  const defaultIdFile = '/etc/famila-mobile/identities.json'
+  const identitiesFile = e.FAMILA_MOBILE_IDENTITIES_FILE || (existsSync(defaultIdFile) ? defaultIdFile : undefined)
+  const app = mobileServer({ tls: e.FAMILA_TLS_CERT ? { cert: readFileSync(e.FAMILA_TLS_CERT), key: readFileSync(e.FAMILA_TLS_KEY) } : undefined, legacy: e.FAMILA_MOBILE_LEGACY === '1', agentUrl: e.FAMILA_AGENT_URL, agentToken: e.FAMILA_API_TOKEN, origin: e.FAMILA_MOBILE_ORIGIN, previousOrigin: e.FAMILA_MOBILE_PREVIOUS_ORIGIN, passphrase: e.FAMILA_MOBILE_PASSWORD, identitiesFile })
   if (e.FAMILA_DOMAIN_TLS_CERT && e.FAMILA_DOMAIN_TLS_KEY) {
     const hostname = new URL(e.FAMILA_MOBILE_ORIGIN).hostname
     const loadCertificate = () => app.server.addContext(hostname, {

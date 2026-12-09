@@ -4,13 +4,22 @@ import { PostgresDriver } from '@minatojs/driver-postgres'
 
 export type DatabaseStage = 'test' | 'prod'
 
+export function validateSchemaName(schema = 'famila'): string {
+  const clean = schema.trim()
+  if (!/^[a-z][a-z0-9_]{0,50}$/.test(clean)) {
+    throw new Error(`Invalid PostgreSQL schema name: ${schema}`)
+  }
+  return clean
+}
+
 export function databaseStage(value = process.env.FAMILA_DB_ENV ?? (process.env.NODE_ENV === 'production' ? 'prod' : 'test')): DatabaseStage {
   if (value !== 'test' && value !== 'prod') throw new Error('FAMILA_DB_ENV must be test or prod.')
   if (process.env.NODE_ENV === 'production' && value !== 'prod') throw new Error('Production requires famila_prod.')
   return value
 }
 
-export function postgresConfig(stage: DatabaseStage) {
+export function postgresConfig(stage: DatabaseStage, schema = 'famila') {
+  const validSchema = validateSchemaName(schema)
   const prefix = 'FAMILA_' + databaseStage(stage).toUpperCase() + '_PG_'
   function required(key: string) {
     const value = process.env[key]
@@ -26,7 +35,7 @@ export function postgresConfig(stage: DatabaseStage) {
   return { host, port, user, database, password: required(prefix + 'PASSWORD'),
     ssl: { ca: readFileSync(required('FAMILA_PG_CA_FILE'), 'utf8'), rejectUnauthorized: true,
       checkServerIdentity: (_name: string, certificate: Parameters<typeof checkServerIdentity>[1]) => checkServerIdentity(host, certificate) },
-    connection: { search_path: 'famila' }, connect_timeout: 8, keep_alive: 30, idle_timeout: 300, max_lifetime: 1800 }
+    connection: { search_path: validSchema }, connect_timeout: 8, keep_alive: 30, idle_timeout: 300, max_lifetime: 1800 }
 }
 
 // Minato 2.7 inspects public even when PostgreSQL creates the tables in search_path.

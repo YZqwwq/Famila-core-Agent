@@ -6,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { FamilaCoreOptions } from '../../index'
 import type { AgentRuntime, DeliveredBubble } from '../agentRuntime'
 import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
-import { databaseStage } from './postgres'
+import { databaseStage, validateSchemaName } from './postgres'
+import type { familaStoryDefaults } from './persona'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
 import { ModelProviderPool, ModelPoolProxy, resolveModelPoolProviders, type ModelPoolProvider } from './modelPool'
@@ -60,10 +61,24 @@ export type HdsiExecutionOptions = {
   eventBatchWindowMs?: number
   /** Optional explicit ordered model API provider pool (defaults to Google Gemini first, then Qwen/OpenAI-compatible fallback). */
   modelPool?: ModelPoolProvider[]
+  /** Optional shared live ModelProviderPool instance across isolated multi-user tenants. */
+  sharedModelPool?: ModelProviderPool
   /** Idle user-portrait reflection config (enabled by default in native mode; set false to disable). */
   userPortrait?: UserPortraitOptions | false
+  /** PostgreSQL schema for isolated multi-user identities (defaults to 'famila' for owner). */
+  databaseSchema?: string
+  /** Optional story defaults override (e.g. testerStoryDefaults for invited test users). */
+  storyDefaults?: typeof familaStoryDefaults
+  /** Optional sender display name inside HDSI (e.g. '测试用户' for test users). */
+  senderName?: string
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+function advisoryLockKey(schema: string): number {
+  if (schema === 'famila') return 1
+  const digest = createHash('sha256').update('famila-schema-lock:' + schema).digest()
+  const raw = digest.readUInt32BE(0) & 0x7fffffff
+  return raw < 2 ? raw + 2 : raw
+}
 
 /** HDSI owns conversation state. This adapter owns durable admission and the local HTTP outbox. */
 export class HdsiRuntime implements AgentRuntime {
@@ -130,13 +145,15 @@ export class HdsiRuntime implements AgentRuntime {
     const directory = resolve(this.options.dataDirectory, 'hdsi')
     mkdirSync(directory, { recursive: true })
     const stage = this.execution.databaseStage
+    const schema = validateSchemaName(this.execution.databaseSchema ?? 'famila')
     this.db = stage ? await HdsiDatabase.postgres(stage, error => {
       this.fail(error)
       this.child?.kill()
-    }) : HdsiDatabase.sqlite(resolve(directory, 'transport.sqlite'))
+    }, { schema }) : HdsiDatabase.sqlite(resolve(directory, 'transport.sqlite'))
     try {
       if (stage) {
-        const [lock] = await this.db.all('SELECT pg_try_advisory_lock(197801, 1) AS acquired')
+        const lockKey = advisoryLockKey(schema)
+        const [lock] = await this.db.all('SELECT pg_try_advisory_lock(197801, ?) AS acquired', lockKey)
         if (!lock.acquired) throw new Error('This HDSI identity already has a running owner.')
       }
       await this.db.transaction(async query => {
@@ -172,7 +189,9 @@ export class HdsiRuntime implements AgentRuntime {
     await this.openTransport()
     let workerModel = this.options.model
     const resolvedProviders = this.execution.modelPool ?? resolveModelPoolProviders(this.options.model)
-    if (resolvedProviders.length) {
+    if (this.execution.sharedModelPool) {
+      this.modelPool = this.execution.sharedModelPool
+    } else if (resolvedProviders.length) {
       this.modelPool = new ModelProviderPool(resolvedProviders)
     }
     const portraitEnabled = this.execution.userPortrait !== false
@@ -290,7 +309,7 @@ export class HdsiRuntime implements AgentRuntime {
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, userPortrait: _userPortrait, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, sharedModelPool: _sharedPool, userPortrait: _userPortrait, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
@@ -312,6 +331,10 @@ export class HdsiRuntime implements AgentRuntime {
       this.portrait?.start()
       return this
     } catch (error) { this.stopping = true; worker.kill(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
+  }
+
+  getModelPool(): ModelProviderPool | undefined {
+    return this.modelPool
   }
 
   getStatus() {

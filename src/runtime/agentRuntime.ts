@@ -11,7 +11,14 @@ export interface DeliveredBubble {
   eventIds?: string[]
 }
 
+export type RuntimeIdentity = {
+  userId: string
+  role: 'owner' | 'tester'
+}
+
 export interface AgentRuntime {
+  resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>
+  checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
   getTask?(id: string): Promise<unknown>
   listTasks?(): Promise<unknown>
   workbench?(patch?: Record<string, string>): Promise<unknown>
