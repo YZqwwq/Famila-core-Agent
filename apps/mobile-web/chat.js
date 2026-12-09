@@ -45,6 +45,23 @@ const TASK_STATUS_LABELS = {
   failed: '已失败',
   cancelled: '已取消',
 }
+const INCIDENT_CATEGORY_LABELS = {
+  model_failover: '容灾切换',
+  mind_failure: '主心智失败',
+  subagent_failure: '子代理失败',
+  subagent_receipt_retry: '回执重试',
+  background_task: '后台维护',
+}
+
+// Suppress native Android WebView text selection & system context menu everywhere
+// except inside explicit editable inputs and the opt-in partial-selection sheet.
+const isSelectableTarget = target => Boolean(target && target.closest && target.closest('input, textarea, .selectable-text'))
+document.addEventListener('contextmenu', event => {
+  if (!isSelectableTarget(event.target)) event.preventDefault()
+})
+document.addEventListener('selectstart', event => {
+  if (!isSelectableTarget(event.target)) event.preventDefault()
+})
 
 function formatClock(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return ''
@@ -467,6 +484,81 @@ if (byId('dashboard')) {
     rtSection.append(rtTitle, rtDl)
     container.append(rtSection)
 
+    if (data.identity?.role === 'owner' && data.incidents) {
+      const inc = data.incidents
+      const incSection = document.createElement('section')
+      incSection.className = 'card'
+      const headRow = document.createElement('div')
+      headRow.className = 'card-head-row'
+      const incTitle = document.createElement('h3')
+      incTitle.textContent = `最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}`
+      headRow.append(incTitle)
+      if (inc.unreadCount > 0) {
+        const ackBtn = document.createElement('button')
+        ackBtn.type = 'button'
+        ackBtn.className = 'mini-btn'
+        ackBtn.textContent = '全部已阅'
+        ackBtn.onclick = async () => {
+          ackBtn.disabled = true
+          try {
+            const r = await post('/api/incidents/ack', {})
+            if (r.ok) refreshStatus(true)
+          } catch {}
+          finally { ackBtn.disabled = false }
+        }
+        headRow.append(ackBtn)
+      }
+      incSection.append(headRow)
+      const list = Array.isArray(inc.recent) ? inc.recent : []
+      if (!list.length) {
+        const empty = document.createElement('p')
+        empty.className = 'empty'
+        empty.textContent = '近期没有模型切换或异常记录，系统运行稳定。'
+        incSection.append(empty)
+      } else {
+        const ul = document.createElement('ul')
+        ul.className = 'incident-list'
+        for (const item of list.slice(0, 12)) {
+          const li = document.createElement('li')
+          li.className = `incident-item ${item.acknowledged ? 'acked' : 'unread'} severity-${item.severity || 'warn'}`
+          const head = document.createElement('div')
+          head.className = 'task-head'
+          const title = document.createElement('span')
+          title.className = 'task-title'
+          title.textContent = `[${INCIDENT_CATEGORY_LABELS[item.category] || item.category}] ${item.title}`
+          const badge = document.createElement('span')
+          badge.className = `badge ${item.recovered ? 'badge-completed' : 'badge-failed'}`
+          badge.textContent = item.recovered ? '已兜底' : '未恢复'
+          head.append(title, badge)
+          li.append(head)
+          const p = document.createElement('p')
+          p.className = 'task-summary'
+          p.textContent = item.detail || ''
+          li.append(p)
+          const meta = document.createElement('div')
+          meta.className = 'task-meta'
+          if (item.modelFrom && item.modelTo) {
+            const route = document.createElement('span')
+            route.textContent = `${item.modelFrom} → ${item.modelTo}`
+            meta.append(route)
+          } else if (item.modelFrom) {
+            const route = document.createElement('span')
+            route.textContent = item.modelFrom
+            meta.append(route)
+          }
+          if (item.created) {
+            const t = document.createElement('span')
+            t.textContent = formatClockFull(item.created)
+            meta.append(t)
+          }
+          li.append(meta)
+          ul.append(li)
+        }
+        incSection.append(ul)
+      }
+      container.append(incSection)
+    }
+
     const latSection = document.createElement('section')
     latSection.className = 'card'
     const latTitle = document.createElement('h3')
@@ -540,6 +632,22 @@ if (byId('dashboard')) {
           t.textContent = formatClock(task.updatedAt)
           meta.append(t)
         }
+        if (['completed', 'failed', 'cancelled'].includes(task.status)) {
+          const reBtn = document.createElement('button')
+          reBtn.type = 'button'
+          reBtn.className = 'mini-link-btn'
+          reBtn.textContent = '让 Famila 读取汇报'
+          reBtn.onclick = async () => {
+            reBtn.disabled = true
+            reBtn.textContent = '已触发…'
+            try {
+              const r = await post('/api/tasks/' + encodeURIComponent(task.id) + '/reannounce', {})
+              if (r.ok) reBtn.textContent = '已交给 Famila'
+              else reBtn.textContent = '触发失败'
+            } catch { reBtn.textContent = '触发失败' }
+          }
+          meta.append(reBtn)
+        }
         li.append(meta)
         ul.append(li)
       }
@@ -565,6 +673,32 @@ if (byId('dashboard')) {
       event.preventDefault()
       refreshStatus(true)
     }
+    const dashContainer = byId('dashboard-details')
+    if (dashContainer) {
+      dashContainer.addEventListener('click', async event => {
+        const ackBtn = event.target.closest && event.target.closest('#ack-incidents-btn')
+        if (ackBtn) {
+          ackBtn.disabled = true
+          try {
+            const r = await post('/api/incidents/ack', {})
+            if (r.ok) refreshStatus(true)
+          } catch {}
+          finally { ackBtn.disabled = false }
+          return
+        }
+        const reBtn = event.target.closest && event.target.closest('[data-reannounce-task]')
+        if (reBtn) {
+          const taskId = reBtn.dataset.reannounceTask
+          if (!taskId) return
+          reBtn.disabled = true
+          reBtn.textContent = '已触发…'
+          try {
+            const r = await post('/api/tasks/' + encodeURIComponent(taskId) + '/reannounce', {})
+            reBtn.textContent = r.ok ? '已交给 Famila' : '触发失败'
+          } catch { reBtn.textContent = '触发失败' }
+        }
+      })
+    }
     setInterval(() => refreshStatus(false), 5000)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(false) })
   }
@@ -572,10 +706,16 @@ if (byId('dashboard')) {
 
 if (byId('compose')) {
   const list = byId('messages'), input = byId('text'), button = byId('compose').querySelector('button[type="submit"]')
+  const isOwner = list.dataset.role === 'owner'
   const jumpBtn = byId('jump-bottom'), jumpDot = byId('jump-dot'), activityEl = byId('activity'), presenceDot = byId('presence-dot')
   const thinkingBar = byId('thinking-indicator'), thinkingText = byId('thinking-text')
   const quickBtn = byId('quick-btn'), quickMenu = byId('quick-menu'), quickTasksBtn = byId('quick-tasks')
+  const ownerAlert = byId('owner-alert'), ownerAlertText = byId('owner-alert-text'), ownerAlertClose = byId('owner-alert-close')
+  const msgMenuBackdrop = byId('msg-menu-backdrop'), msgMenu = byId('msg-menu')
+  const selectModal = byId('select-modal'), selectBody = byId('select-body'), selectClose = byId('select-close')
+  const quoteBar = byId('quote-bar'), quoteTextEl = byId('quote-text'), quoteClear = byId('quote-clear')
   const seen = new Set()
+  const itemsByKey = new Map()
   const rawContents = new WeakMap()
   let lastDayKey = ''
   let lastRole = ''
@@ -584,6 +724,164 @@ if (byId('compose')) {
   let feed = null
   let fastPollUntil = 0
   let awaitingReply = false
+  let wasProcessing = false
+  let dismissedAlertMessage = ''
+  let quotedText = ''
+
+  if (ownerAlertClose && ownerAlert) {
+    ownerAlertClose.onclick = () => {
+      dismissedAlertMessage = ownerAlertText?.textContent || ''
+      ownerAlert.hidden = true
+    }
+  }
+
+  const clearQuote = () => {
+    quotedText = ''
+    if (quoteBar) quoteBar.hidden = true
+    if (quoteTextEl) quoteTextEl.textContent = ''
+  }
+  const setQuote = text => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim()
+    if (!clean) return
+    quotedText = clean.slice(0, 120)
+    if (quoteTextEl) quoteTextEl.textContent = '引用：' + quotedText
+    if (quoteBar) quoteBar.hidden = false
+    input.focus()
+  }
+  if (quoteClear) quoteClear.onclick = clearQuote
+
+  const closeSelectModal = () => {
+    if (selectModal) selectModal.hidden = true
+  }
+  const openSelectModal = text => {
+    if (!selectModal || !selectBody) return
+    selectBody.textContent = text || ''
+    selectModal.hidden = false
+  }
+  if (selectClose) selectClose.onclick = closeSelectModal
+  if (selectModal) {
+    selectModal.addEventListener('click', e => {
+      if (e.target === selectModal) closeSelectModal()
+    })
+  }
+
+  let activeMenuItem = null
+  const closeMsgMenu = () => {
+    if (activeMenuItem) {
+      activeMenuItem.classList.remove('pressing')
+      activeMenuItem = null
+    }
+    if (msgMenu) {
+      msgMenu.hidden = true
+      msgMenu.textContent = ''
+    }
+    if (msgMenuBackdrop) msgMenuBackdrop.hidden = true
+  }
+  if (msgMenuBackdrop) msgMenuBackdrop.onclick = closeMsgMenu
+
+  let resendText = null
+  const openMsgMenu = (item, bubble, role) => {
+    if (!msgMenu || !msgMenuBackdrop) return
+    closeMsgMenu()
+    activeMenuItem = item
+    item.classList.add('pressing')
+    const raw = rawContents.get(item) || ''
+    const addBtn = (label, onClick, extraClass = '') => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'msg-menu-btn' + (extraClass ? ' ' + extraClass : '')
+      btn.textContent = label
+      btn.onclick = async e => {
+        e.stopPropagation()
+        closeMsgMenu()
+        await onClick()
+      }
+      msgMenu.append(btn)
+    }
+    addBtn('复制', () => copyText(raw, role === 'me' ? '已复制消息' : '已复制回复'))
+    addBtn('引用', () => setQuote(raw))
+    addBtn('自由选词', () => openSelectModal(raw))
+    if (role === 'me') {
+      const failed = item.dataset.status === 'failed'
+      addBtn(failed ? '重新发送' : '再发一次', () => {
+        if (resendText) void resendText(raw, item)
+      }, failed ? 'danger' : '')
+    }
+    msgMenuBackdrop.hidden = false
+    msgMenu.hidden = false
+    const rect = bubble.getBoundingClientRect()
+    const menuRect = msgMenu.getBoundingClientRect()
+    const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, rect.left + (rect.width - menuRect.width) / 2))
+    const above = rect.top - menuRect.height - 10
+    const top = above >= 64 ? above : Math.min(window.innerHeight - menuRect.height - 84, rect.bottom + 10)
+    msgMenu.style.left = left + 'px'
+    msgMenu.style.top = Math.max(64, top) + 'px'
+  }
+
+  const attachLongPress = (item, bubble, role) => {
+    let pressTimer = null
+    let startX = 0
+    let startY = 0
+    const cancel = () => {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null }
+      if (activeMenuItem !== item) item.classList.remove('pressing')
+    }
+    bubble.addEventListener('touchstart', event => {
+      if (event.touches.length !== 1 || event.target.closest('a, button')) return
+      startX = event.touches[0].clientX
+      startY = event.touches[0].clientY
+      item.classList.add('pressing')
+      pressTimer = setTimeout(() => {
+        pressTimer = null
+        try { navigator.vibrate?.(12) } catch {}
+        openMsgMenu(item, bubble, role)
+      }, 420)
+    }, { passive: true })
+    bubble.addEventListener('touchmove', event => {
+      if (!pressTimer || !event.touches.length) return
+      const dx = Math.abs(event.touches[0].clientX - startX)
+      const dy = Math.abs(event.touches[0].clientY - startY)
+      if (dx > 10 || dy > 10) cancel()
+    }, { passive: true })
+    bubble.addEventListener('touchend', cancel, { passive: true })
+    bubble.addEventListener('touchcancel', cancel, { passive: true })
+    bubble.addEventListener('contextmenu', event => {
+      if (event.target.closest('a, button')) return
+      event.preventDefault()
+      openMsgMenu(item, bubble, role)
+    })
+  }
+
+  const syncUserFailureUi = (item, status) => {
+    if (!item || !item.classList.contains('me')) return
+    if (status) item.dataset.status = status
+    const failed = item.dataset.status === 'failed'
+    item.classList.toggle('is-failed', failed)
+    let bar = item.querySelector('.msg-fail-bar')
+    if (failed) {
+      if (!bar) {
+        bar = document.createElement('div')
+        bar.className = 'msg-fail-bar'
+        const icon = document.createElement('span')
+        icon.className = 'msg-fail-icon'
+        icon.textContent = '!'
+        const label = document.createElement('span')
+        label.textContent = '处理失败'
+        const retryBtn = document.createElement('button')
+        retryBtn.type = 'button'
+        retryBtn.className = 'msg-retry-btn'
+        retryBtn.textContent = '点击重试'
+        retryBtn.onclick = e => {
+          e.stopPropagation()
+          if (resendText) void resendText(rawContents.get(item) || '', item)
+        }
+        bar.append(icon, label, retryBtn)
+        item.append(bar)
+      }
+    } else if (bar) {
+      bar.remove()
+    }
+  }
 
   // Time-aware warm greeting for empty state
   const greetingEl = byId('empty-greeting')
@@ -614,7 +912,7 @@ if (byId('compose')) {
     if (visible && thinkingText && text) thinkingText.textContent = text
   }
 
-  const buildFamilaActions = (item, created) => {
+  const buildFamilaActions = (item, created, meta) => {
     const bar = document.createElement('div')
     bar.className = 'msg-actions'
     const copyBtn = document.createElement('button')
@@ -638,14 +936,25 @@ if (byId('compose')) {
       tm.textContent = clock
       bar.append(tm)
     }
+    if (isOwner && meta && meta.failover) {
+      const tag = document.createElement('button')
+      tag.type = 'button'
+      tag.className = 'msg-failover-tag'
+      tag.textContent = '备用通道'
+      tag.onclick = e => {
+        e.stopPropagation()
+        const from = meta.fromModel ? `主通道 ${meta.fromModel} 异常，` : ''
+        const to = meta.model ? `已自动切至 ${meta.model}` : '已自动切换备用通道'
+        const reason = meta.reason ? `（${meta.reason}）` : ''
+        showToast(from + to + reason)
+      }
+      bar.append(tag)
+    }
     return bar
   }
 
   const attachUserCopyHandler = (item, bubble) => {
-    bubble.addEventListener('dblclick', event => {
-      if (event.target.closest('a')) return
-      copyText(rawContents.get(item) || '', '已复制消息')
-    })
+    attachLongPress(item, bubble, 'me')
   }
 
   const maybeInsertDayDivider = (created, beforeNode) => {
@@ -665,7 +974,9 @@ if (byId('compose')) {
     for (const item of items) {
       if (!item.dataset.id) continue
       const role = item.classList.contains('me') ? 'me' : 'famila'
-      seen.add(role + '/' + item.dataset.id)
+      const key = role + '/' + item.dataset.id
+      seen.add(key)
+      itemsByKey.set(key, item)
       const created = Number(item.dataset.created) || 0
       const brokeDay = maybeInsertDayDivider(created, item)
       if (!brokeDay && lastRole === role && (!created || !lastCreated || Math.abs(created - lastCreated) < 300000)) {
@@ -683,16 +994,27 @@ if (byId('compose')) {
       if (role === 'famila') {
         const oldMeta = item.querySelector('.msg-meta')
         if (oldMeta) oldMeta.remove()
-        item.append(buildFamilaActions(item, created))
+        let parsedMeta = null
+        if (item.dataset.meta) {
+          try { parsedMeta = JSON.parse(item.dataset.meta) } catch {}
+        }
+        if (bubble) attachLongPress(item, bubble, 'famila')
+        item.append(buildFamilaActions(item, created, parsedMeta))
       } else if (bubble) {
         attachUserCopyHandler(item, bubble)
+        syncUserFailureUi(item, item.dataset.status)
       }
     }
   }
 
-  const append = (role, id, content, created = Date.now(), forceScroll = false) => {
+  const append = (role, id, content, created = Date.now(), forceScroll = false, extra = {}) => {
     const key = role + '/' + id
-    if (seen.has(key)) return false
+    if (seen.has(key)) {
+      if (role === 'me' && extra.status) {
+        syncUserFailureUi(itemsByKey.get(key), extra.status)
+      }
+      return false
+    }
     seen.add(key)
     removeEmptyState()
     if (role === 'famila') {
@@ -710,6 +1032,8 @@ if (byId('compose')) {
     lastCreated = created
     node.dataset.id = id
     node.dataset.created = String(created || 0)
+    if (extra.status) node.dataset.status = extra.status
+    itemsByKey.set(key, node)
     rawContents.set(node, content)
 
     const bubble = document.createElement('div')
@@ -732,8 +1056,10 @@ if (byId('compose')) {
       bubble.append(meta)
       attachUserCopyHandler(node, bubble)
       node.append(bubble)
+      syncUserFailureUi(node, extra.status)
     } else {
-      node.append(bubble, buildFamilaActions(node, created))
+      attachLongPress(node, bubble, 'famila')
+      node.append(bubble, buildFamilaActions(node, created, extra.meta))
     }
 
     list.append(node)
@@ -818,7 +1144,9 @@ if (byId('compose')) {
         latestCursor = data.cursor
         list.dataset.cursor = String(latestCursor)
       }
-      for (const m of data.messages || []) append(m.role === 'user' ? 'me' : 'famila', String(m.id), m.content, Number(m.created) || 0)
+      for (const m of data.messages || []) {
+        append(m.role === 'user' ? 'me' : 'famila', String(m.id), m.content, Number(m.created) || 0, false, { status: m.status, meta: m.meta })
+      }
     } catch {}
   }
 
@@ -840,7 +1168,7 @@ if (byId('compose')) {
         latestCursor = cursor
         list.dataset.cursor = String(latestCursor)
       }
-      append('famila', String(bubble.cursor), bubble.content, Number(bubble.created) || Date.now())
+      append('famila', String(bubble.cursor), bubble.content, Number(bubble.created) || Date.now(), false, { meta: bubble.meta })
       statusText('')
     })
   }
@@ -955,6 +1283,29 @@ if (byId('compose')) {
         const tm = document.createElement('span')
         tm.textContent = task.updatedAt ? formatClock(task.updatedAt) : ''
         meta.append(rev, tm)
+        if (['completed', 'failed', 'cancelled'].includes(task.status)) {
+          const reBtn = document.createElement('button')
+          reBtn.type = 'button'
+          reBtn.className = 'mini-link-btn'
+          reBtn.textContent = '让 Famila 读取汇报'
+          reBtn.onclick = async e => {
+            e.stopPropagation()
+            reBtn.disabled = true
+            reBtn.textContent = '已触发…'
+            try {
+              const r = await post('/api/tasks/' + encodeURIComponent(task.id) + '/reannounce', {})
+              if (r.ok) {
+                reBtn.textContent = '已交给 Famila'
+                showToast('已重新交给 Famila 读取汇报')
+                fastPollUntil = Date.now() + 25000
+                pollActivity()
+              } else {
+                reBtn.textContent = '触发失败'
+              }
+            } catch { reBtn.textContent = '触发失败' }
+          }
+          meta.append(reBtn)
+        }
         li.append(meta)
         ul.append(li)
       }
@@ -1005,10 +1356,30 @@ if (byId('compose')) {
             processingNow = true
             stateKind = 'busy'
           } else {
-            const modelBadge = formatModelBadge(rt?.activeModel)
-            subtitle = modelBadge || '在线'
+            const inc = isOwner ? data.incidents : null
+            const onBackup = Boolean(isOwner && rt?.onBackup)
+            const unreadInc = Number(inc?.unreadCount) || 0
+            if (onBackup) {
+              subtitle = `备用通道 · ${formatModelBadge(rt?.activeModel) || '已切换'}`
+              stateKind = 'degraded'
+            } else if (unreadInc > 0) {
+              subtitle = `${formatModelBadge(rt?.activeModel) || '在线'} · ${unreadInc} 条异常`
+              stateKind = 'degraded'
+            } else {
+              const modelBadge = formatModelBadge(rt?.activeModel)
+              subtitle = modelBadge || '在线'
+            }
           }
           if (activeTasks.length && stateKind === 'online') stateKind = 'busy'
+          if (ownerAlert && ownerAlertText) {
+            const alertMsg = isOwner && data.incidents?.alertActive ? data.incidents.alertMessage : ''
+            if (alertMsg && alertMsg !== dismissedAlertMessage) {
+              ownerAlertText.textContent = alertMsg
+              ownerAlert.hidden = false
+            } else {
+              ownerAlert.hidden = true
+            }
+          }
         }
         if (presenceDot) presenceDot.className = 'presence-dot ' + stateKind
         if (activityEl) {
@@ -1016,12 +1387,20 @@ if (byId('compose')) {
           activityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
         }
         if (processingNow) {
+          wasProcessing = true
           setThinking(true, '法弥拉' + (stageLabel || '正在思考…'))
-        } else if (!awaitingReply) {
-          setThinking(false)
-        } else if (Date.now() > fastPollUntil) {
-          awaitingReply = false
-          setThinking(false)
+        } else {
+          if (wasProcessing || awaitingReply) {
+            wasProcessing = false
+            // Refresh snapshot immediately when processing settles so failed user bubbles surface promptly.
+            void syncMissed()
+          }
+          if (!awaitingReply) {
+            setThinking(false)
+          } else if (Date.now() > fastPollUntil) {
+            awaitingReply = false
+            setThinking(false)
+          }
         }
         if (taskPill && taskPillText) {
           if (!data.agentOnline) {
@@ -1050,34 +1429,58 @@ if (byId('compose')) {
   if (pending && seen.has('me/' + pending.id)) { pending = null; draft.clear() }
   if (pending) { input.value = pending.text; autoResize() }
 
+  const sendPayload = async (payload, failedSourceItem = null) => {
+    const response = await post('/say', payload)
+    if (response.status === 401) return location.reload()
+    if (response.status === 429) {
+      let msg = '今日测试额度已满，明天再来吧'
+      try { const j = await response.json(); if (j?.error) msg = j.error } catch {}
+      showToast(msg)
+      statusText(msg)
+      return false
+    }
+    if (!response.ok) throw Error()
+    if (failedSourceItem) syncUserFailureUi(failedSourceItem, 'retried')
+    append('me', payload.id, payload.text, Date.now(), true, { status: 'queued' })
+    statusText('')
+    awaitingReply = true
+    wasProcessing = true
+    setThinking(true, '法弥拉正在思考…')
+    fastPollUntil = Date.now() + 25000
+    pollActivity()
+    return true
+  }
+
+  resendText = async (rawText, sourceItem) => {
+    const clean = String(rawText || '').trim()
+    if (!clean || button.disabled) return
+    button.disabled = input.disabled = true
+    try {
+      await sendPayload({ id: crypto.randomUUID(), text: clean }, sourceItem)
+      showToast('已重新发送')
+    } catch {
+      showToast('重试发送失败，请稍后再试')
+    } finally {
+      button.disabled = input.disabled = false
+    }
+  }
+
   byId('compose').onsubmit = async event => {
     event.preventDefault()
-    const text = input.value.trim()
-    if (!text || button.disabled) return
+    const raw = input.value.trim()
+    if (!raw || button.disabled) return
+    const text = quotedText ? `「${quotedText}」\n${raw}` : raw
     if (!pending || pending.text !== text) pending = { id: crypto.randomUUID(), text }
     draft.write(pending)
     button.disabled = input.disabled = true
     try {
-      const response = await post('/say', pending)
-      if (response.status === 401) return location.reload()
-      if (response.status === 429) {
-        let msg = '今日测试额度已满，明天再来吧'
-        try { const j = await response.json(); if (j?.error) msg = j.error } catch {}
-        showToast(msg)
-        statusText(msg)
-        return
-      }
-      if (!response.ok) throw Error()
-      append('me', pending.id, text, Date.now(), true)
+      const ok = await sendPayload(pending)
+      if (!ok) return
       draft.clear()
+      clearQuote()
       pending = null
       input.value = ''
       autoResize()
-      statusText('')
-      awaitingReply = true
-      setThinking(true, '法弥拉正在思考…')
-      fastPollUntil = Date.now() + 25000
-      pollActivity()
     } catch { statusText('发送失败，可重试') }
     finally { button.disabled = input.disabled = false }
   }

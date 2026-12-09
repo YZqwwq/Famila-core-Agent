@@ -51,7 +51,19 @@ export type ModelPoolResponse = {
   kind: ModelProviderKind
   model: string
   failovers: number
+  failoverFromProviderId?: string
+  failoverFromModel?: string
+  failoverReason?: string
   latencyMs: number
+}
+
+export type ModelPoolFailoverEvent = {
+  fromProviderId: string
+  fromModel: string
+  toProviderId: string
+  toModel: string
+  reason: string
+  semantic?: boolean
 }
 
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -449,6 +461,8 @@ export class ModelProviderPool {
   private readonly now: () => number
   private activeProviderId: string | null
   private failoverCount = 0
+  private readonly failoverListeners = new Set<(event: ModelPoolFailoverEvent) => void>()
+  private readonly primarySuccessListeners = new Set<(provider: ModelPoolProvider) => void>()
 
   constructor(
     providers: ModelPoolProvider[],
@@ -481,6 +495,50 @@ export class ModelProviderPool {
 
   primaryProvider(): ModelPoolProvider {
     return this.providers[0]
+  }
+
+  onFailover(listener: (event: ModelPoolFailoverEvent) => void): () => void {
+    this.failoverListeners.add(listener)
+    return () => { this.failoverListeners.delete(listener) }
+  }
+
+  onPrimarySuccess(listener: (provider: ModelPoolProvider) => void): () => void {
+    this.primarySuccessListeners.add(listener)
+    return () => { this.primarySuccessListeners.delete(listener) }
+  }
+
+  private emitFailover(event: ModelPoolFailoverEvent): void {
+    for (const listener of [...this.failoverListeners]) {
+      try { listener(event) } catch {}
+    }
+  }
+
+  /**
+   * Mark a provider temporarily degraded after a semantic/format failure (HTTP 200 with unusable content)
+   * so the next attempt in the same turn or immediate follow-up smoothly routes to the backup provider.
+   */
+  markDegraded(providerId: string, reason: string, cooldownMs = 60_000): void {
+    const stat = this.metrics.get(providerId)
+    if (!stat) return
+    stat.totalFailures++
+    stat.consecutiveFailures++
+    stat.lastError = sanitizeErrorText(reason)
+    stat.cooldownUntil = this.now() + Math.max(10_000, cooldownMs)
+    this.failoverCount++
+  }
+
+  recordSemanticFailover(fromProviderId: string, toProviderId: string, reason: string): void {
+    const from = this.providers.find(p => p.id === fromProviderId)
+    const to = this.providers.find(p => p.id === toProviderId)
+    if (!from || !to) return
+    this.emitFailover({
+      fromProviderId: from.id,
+      fromModel: from.model,
+      toProviderId: to.id,
+      toModel: to.model,
+      reason: sanitizeErrorText(reason),
+      semantic: true,
+    })
   }
 
   activeModel(): string {
@@ -536,11 +594,17 @@ export class ModelProviderPool {
 
   async request(
     rawBody: Record<string, any>,
-    options: { signal?: AbortSignal; onHeaders?: (provider: ModelPoolProvider) => void } = {}
+    options: { signal?: AbortSignal; onHeaders?: (provider: ModelPoolProvider) => void; excludeProviderIds?: Iterable<string> } = {}
   ): Promise<ModelPoolResponse> {
-    const candidates = this.orderedCandidates()
+    const excluded = options.excludeProviderIds ? new Set(options.excludeProviderIds) : null
+    const allCandidates = this.orderedCandidates()
+    const candidates = excluded?.size ? allCandidates.filter(p => !excluded.has(p.id)) : allCandidates
+    if (!candidates.length) {
+      throw new Error('No eligible model providers remaining after exclusions')
+    }
     let lastFailure: Error | undefined
     let failovers = 0
+    let firstFailedProvider: { id: string; model: string; reason: string } | undefined
 
     for (let index = 0; index < candidates.length; index++) {
       const provider = candidates[index]
@@ -579,6 +643,7 @@ export class ModelProviderPool {
           stat.lastError = sanitizeErrorText(`HTTP ${response.status}${detail ? ` ${detail}` : ''}`)
           stat.cooldownUntil = this.now() + cooldownDurationMs(response.status, stat.consecutiveFailures, response.headers.get('retry-after'))
           lastFailure = error
+          if (!firstFailedProvider) firstFailedProvider = { id: provider.id, model: provider.model, reason: stat.lastError }
           if (index + 1 < candidates.length) {
             failovers++
             this.failoverCount++
@@ -595,6 +660,7 @@ export class ModelProviderPool {
           stat.lastError = 'Empty choices payload'
           stat.cooldownUntil = this.now() + cooldownDurationMs(502, stat.consecutiveFailures, null)
           lastFailure = error
+          if (!firstFailedProvider) firstFailedProvider = { id: provider.id, model: provider.model, reason: stat.lastError }
           if (index + 1 < candidates.length) {
             failovers++
             this.failoverCount++
@@ -611,6 +677,19 @@ export class ModelProviderPool {
         stat.lastUsedAt = finishedAt
         stat.lastLatencyMs = Math.max(0, finishedAt - startedAt)
         this.activeProviderId = provider.id
+        if (firstFailedProvider && provider.id !== firstFailedProvider.id) {
+          this.emitFailover({
+            fromProviderId: firstFailedProvider.id,
+            fromModel: firstFailedProvider.model,
+            toProviderId: provider.id,
+            toModel: provider.model,
+            reason: firstFailedProvider.reason,
+          })
+        } else if (provider.id === this.providers[0]?.id) {
+          for (const listener of [...this.primarySuccessListeners]) {
+            try { listener(provider) } catch {}
+          }
+        }
         return {
           payload,
           providerId: provider.id,
@@ -618,6 +697,13 @@ export class ModelProviderPool {
           kind: provider.kind,
           model: provider.model,
           failovers,
+          ...(firstFailedProvider && provider.id !== firstFailedProvider.id
+            ? {
+                failoverFromProviderId: firstFailedProvider.id,
+                failoverFromModel: firstFailedProvider.model,
+                failoverReason: firstFailedProvider.reason,
+              }
+            : {}),
           latencyMs: stat.lastLatencyMs
         }
       } catch (error) {
@@ -629,6 +715,7 @@ export class ModelProviderPool {
           stat.lastError = sanitizeErrorText(err.message)
           stat.cooldownUntil = this.now() + cooldownDurationMs(null, stat.consecutiveFailures, null)
           lastFailure = err
+          if (!firstFailedProvider) firstFailedProvider = { id: provider.id, model: provider.model, reason: stat.lastError }
           if (index + 1 < candidates.length) {
             failovers++
             this.failoverCount++

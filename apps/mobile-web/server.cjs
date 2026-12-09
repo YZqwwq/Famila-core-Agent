@@ -101,8 +101,17 @@ function summarizeTask(summary) {
   return text.slice(0, 160)
 }
 
+const INCIDENT_CATEGORY_LABELS = {
+  model_failover: '容灾切换',
+  mind_failure: '主心智失败',
+  subagent_failure: '子代理失败',
+  subagent_receipt_retry: '回执重试',
+  background_task: '后台维护',
+}
+
 function renderDashboardDetails(status) {
   const rt = status.runtime
+  const isOwner = status.identity?.role === 'owner'
   const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (status.agentOnline ? '在线' : '离线')
   const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '待命中'
   const stageElapsed = rt?.progress?.stageStartedAt ? formatDuration(Math.max(0, status.checkedAt - rt.progress.stageStartedAt)) : ''
@@ -119,6 +128,27 @@ function renderDashboardDetails(status) {
     </dl>` : '<p class="empty">当前进程尚无已结算的回复记录。</p>'
   }</section>`
 
+  let incidentsSection = ''
+  if (isOwner && status.incidents) {
+    const inc = status.incidents
+    const list = Array.isArray(inc.recent) ? inc.recent : []
+    const ackBtn = inc.unreadCount > 0 ? '<button type="button" class="mini-btn" id="ack-incidents-btn">全部已阅</button>' : ''
+    const incBody = !list.length
+      ? '<p class="empty">近期没有模型切换或异常记录，系统运行稳定。</p>'
+      : '<ul class="incident-list">' + list.slice(0, 12).map(item => {
+          const cat = INCIDENT_CATEGORY_LABELS[item.category] || item.category
+          const time = item.created ? formatClockFull(item.created) : ''
+          const stateBadge = item.recovered ? '<span class="badge badge-completed">已兜底</span>' : '<span class="badge badge-failed">未恢复</span>'
+          const routeInfo = item.modelFrom && item.modelTo ? `${item.modelFrom} → ${item.modelTo}` : (item.modelFrom || '')
+          return `<li class="incident-item ${item.acknowledged ? 'acked' : 'unread'} severity-${escape(item.severity)}">
+            <div class="task-head"><span class="task-title">[${escape(cat)}] ${escape(item.title)}</span>${stateBadge}</div>
+            <p class="task-summary">${escape(item.detail)}</p>
+            <div class="task-meta">${routeInfo ? `<span>${escape(routeInfo)}</span>` : ''}${time ? `<span>${escape(time)}</span>` : ''}</div>
+          </li>`
+        }).join('') + '</ul>'
+    incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${incBody}</section>`
+  }
+
   const tasks = status.tasks
   let tasksHtml = '<p class="empty">当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。</p>'
   if (Array.isArray(tasks)) {
@@ -128,10 +158,11 @@ function renderDashboardDetails(status) {
         const badge = TASK_STATUS_LABELS[task.status] || task.status
         const summary = summarizeTask(task.summary)
         const time = task.updatedAt ? formatClock(task.updatedAt) : ''
+        const canReannounce = ['completed', 'failed', 'cancelled'].includes(task.status)
         return `<li class="task-item task-${escape(task.status)}">
           <div class="task-head"><span class="task-title">${escape(task.instruction || task.id)}</span><span class="badge badge-${escape(task.status)}">${escape(badge)}</span></div>
           ${summary ? `<p class="task-summary">${escape(summary)}</p>` : ''}
-          <div class="task-meta"><span>版本 v${Number(task.revision) || 0}</span>${time ? `<span>${escape(time)}</span>` : ''}</div>
+          <div class="task-meta"><span>版本 v${Number(task.revision) || 0}</span>${time ? `<span>${escape(time)}</span>` : ''}${canReannounce ? `<button type="button" class="mini-link-btn" data-reannounce-task="${escape(task.id)}">让 Famila 读取汇报</button>` : ''}</div>
         </li>`
       }).join('') + '</ul>'
     }
@@ -141,7 +172,7 @@ function renderDashboardDetails(status) {
     <div><dt>当前工作态</dt><dd>${escape(phaseText)}</dd></div>
     <div><dt>排队消息</dt><dd>${Number(rt?.pendingRequests) || 0} 条</dd></div>
     <div><dt>当前阶段</dt><dd>${escape(stageText + (stageElapsed ? ' · ' + stageElapsed : ''))}</dd></div>
-  </dl></section>${receiptSection}<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>`
+  </dl></section>${incidentsSection}${receiptSection}<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>`
 }
 
 function mobileServer({ agentUrl, agentToken, passphrase, identities, identitiesFile, sessionSecret, origin, previousOrigin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
@@ -326,9 +357,12 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     if (authenticated) {
       const pool = health?.eventPool
       const modelPool = health?.modelPool
+      const isOwner = identity?.role === 'owner'
+      const primaryProvider = Array.isArray(modelPool?.providers) ? modelPool.providers[0] : null
       const activeProvider = Array.isArray(modelPool?.providers)
         ? modelPool.providers.find(p => p.id === modelPool.activeProviderId) || modelPool.providers[0]
         : null
+      const onBackup = Boolean(primaryProvider && activeProvider && activeProvider.id !== primaryProvider.id)
       result.runtime = health && !health.unavailable ? {
         pendingRequests: Number(health.pendingRequests) || 0,
         sceneActionsEnabled: Boolean(health.sceneActionsEnabled),
@@ -338,7 +372,16 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
         lastReceipt: pool?.lastReceipt || null,
         activeModel: modelPool?.activeModel || null,
         activeProviderLabel: activeProvider?.label || null,
+        ...(isOwner ? {
+          primaryModel: primaryProvider?.model || null,
+          primaryHealthy: primaryProvider ? Boolean(primaryProvider.healthy) : true,
+          onBackup,
+          failoverCount: Number(modelPool?.failoverCount) || 0,
+        } : {}),
       } : null
+      if (isOwner && health?.incidents) {
+        result.incidents = health.incidents
+      }
       result.tasks = tasksRes && tasksRes.status === 'fulfilled' ? tasksRes.value : null
     }
     return result
@@ -350,17 +393,33 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     catch { return res.code(503).send({ error: 'Agent history unavailable' }) }
   })
   app.get('/api/status', async req => collectStatus(true, req.identity))
+  app.post('/api/incidents/ack', async (req, res) => {
+    if (req.identity?.role !== 'owner') return res.code(403).send({ error: 'Forbidden' })
+    const response = await upstream('/incidents/ack', { method: 'POST', body: '{}', signal: AbortSignal.timeout(5000) }, req.identity)
+    const text = await response.text()
+    return res.code(response.ok ? 200 : response.status).type('application/json').send(text || '{}')
+  })
+  app.post('/api/tasks/:id/reannounce', async (req, res) => {
+    const taskId = String(req.params.id || '').trim()
+    if (!taskId || taskId.length > 128) return res.code(400).send({ error: 'Invalid task id' })
+    const response = await upstream('/tasks/' + encodeURIComponent(taskId) + '/reannounce', { method: 'POST', body: '{}', signal: AbortSignal.timeout(8000) }, req.identity)
+    const text = await response.text()
+    return res.code(response.ok ? 200 : response.status).type('application/json').send(text || '{}')
+  })
 
   async function renderChatPage(req, res) {
     let snapshot = null
     let unavailable = false
     try { snapshot = await loadSnapshot(req.identity) }
     catch { unavailable = true; snapshot = { cursor: 0, messages: [] } }
+    const isOwner = req.identity?.role === 'owner'
     const messages = snapshot.messages.map(m => {
       const created = Number(m.created) || 0
       const clock = formatClock(created)
       const isMe = m.role === 'user'
-      return '<li class="msg ' + (isMe ? 'me' : 'famila') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + (isMe ? ICON_CHECK : '') + '</span></div></li>'
+      const msgStatus = isMe && typeof m.status === 'string' ? m.status : ''
+      const metaAttr = !isMe && isOwner && m.meta ? ' data-meta="' + escape(JSON.stringify(m.meta)) + '"' : ''
+      return '<li class="msg ' + (isMe ? 'me' : 'famila') + (msgStatus === 'failed' ? ' is-failed' : '') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"' + (msgStatus ? ' data-status="' + escape(msgStatus) + '"' : '') + metaAttr + '><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + (isMe ? ICON_CHECK : '') + '</span></div></li>'
     }).join('')
     const offlineNotice = unavailable
       ? '<li class="system-notice" id="offline-notice"><strong>Agent 服务当前不可用</strong><span>后端主程序可能处于离线或重启状态，点击上方头像可查看服务详情。</span><a href="/">重新连接</a></li>'
@@ -368,7 +427,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const emptyState = !unavailable && !snapshot.messages.length
       ? `<li class="empty-stage" id="empty-state"><div class="empty-orb" aria-hidden="true">F</div><h2 id="empty-greeting">你好，今天想聊点什么？</h2><p class="empty-sub">随时可以随口聊聊，或把需要联网查证的事丢给后台。</p><div class="empty-chips"><button type="button" class="starter-chip" data-prompt="今天有什么值得关注的动向？">聊聊今日动向</button><button type="button" class="starter-chip" data-prompt="帮我查一下最近一个值得深挖的话题，整理要点给我。">派后台查资料</button><button type="button" class="starter-chip" data-prompt="我最近想理一理手头的计划，陪我一起梳理一下？">一起梳理计划</button></div></li>`
       : ''
-    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="quick-menu" class="quick-menu" hidden><button type="button" class="quick-menu-item" id="quick-tasks">查看后台任务</button><a class="quick-menu-item" href="/dashboard">打开服务仪表盘</a></div><form id="compose" class="composer"><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
+    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><div id="owner-alert" class="owner-alert" hidden role="status"><span id="owner-alert-text"></span><a class="owner-alert-link" href="/dashboard">查看</a><button type="button" id="owner-alert-close" class="owner-alert-close" aria-label="关闭提醒">×</button></div><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" data-role="${escape(req.identity.role)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="msg-menu-backdrop" class="msg-menu-backdrop" hidden></div><div id="msg-menu" class="msg-menu" hidden role="menu" aria-label="消息操作"></div><div id="select-modal" class="select-modal" hidden role="dialog" aria-modal="true" aria-label="自由选词"><div class="select-sheet"><div class="select-head"><strong>自由选词</strong><button type="button" id="select-close" class="select-close" aria-label="关闭">完成</button></div><div id="select-body" class="select-body selectable-text"></div></div></div><div id="quick-menu" class="quick-menu" hidden><button type="button" class="quick-menu-item" id="quick-tasks">查看后台任务</button><a class="quick-menu-item" href="/dashboard">打开服务仪表盘</a></div><form id="compose" class="composer"><div id="quote-bar" class="quote-bar" hidden><span id="quote-text" class="quote-text"></span><button type="button" id="quote-clear" class="quote-clear" aria-label="取消引用">×</button></div><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
     return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
   }
 

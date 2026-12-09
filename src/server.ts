@@ -57,11 +57,28 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     const { target } = await runtimeFor(req)
     return target.getTask!(req.params.id)
   })
+  if (runtime.reannounceTask) app.post<{ Params: { id: string } }>('/tasks/:id/reannounce', async req => {
+    const { target } = await runtimeFor(req)
+    if (!target.reannounceTask) throw Object.assign(new Error('Task reannounce unavailable.'), { statusCode: 503 })
+    return target.reannounceTask(req.params.id)
+  })
+  if (runtime.listIncidents) app.get('/incidents', async (req, reply) => {
+    if (identityFromRequest(req).role !== 'owner') return reply.code(403).send({ error: 'Incidents require owner identity.' })
+    return reply.header('Cache-Control', 'no-store').send(await runtime.listIncidents!(30))
+  })
+  if (runtime.acknowledgeIncidents) app.post('/incidents/ack', async (req, reply) => {
+    if (identityFromRequest(req).role !== 'owner') return reply.code(403).send({ error: 'Incidents require owner identity.' })
+    return reply.header('Cache-Control', 'no-store').send(await runtime.acknowledgeIncidents!())
+  })
   app.get('/health', async req => {
     if (req.headers['x-famila-health-scope'] === 'public' &&
         !hasIdentityHeaders(req.headers)) return { accepting: runtime.getStatus().accepting }
     const { target, identity } = await runtimeFor(req)
-    return { status: 'ok', identity, ...target.getStatus() }
+    const statusObj: Record<string, unknown> = { ...(target.getStatus() as Record<string, unknown>) }
+    if (identity.role !== 'owner') {
+      delete statusObj.incidents
+    }
+    return { status: 'ok', identity, ...statusObj }
   })
   if (runtime.workbench) {
     const requireOwner = (req: { headers: Record<string, unknown> }, reply: any) => {
@@ -118,7 +135,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       if (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
         return reply.code(400).send({ error: 'Invalid delivery cursor' })
       }
-      const { target } = await runtimeFor(request)
+      const { target, identity } = await runtimeFor(request)
       const controller = new AbortController()
       feeds.add(controller)
       const stop = () => { controller.abort(); feeds.delete(controller) }
@@ -127,7 +144,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         try {
           yield ': connected\n\n'
           for await (const bubble of target.deliveries!(Number(raw), controller.signal)) {
-            yield `id: ${bubble.cursor}\nevent: bubble\ndata: ${JSON.stringify(bubble)}\n\n`
+            const payload = identity.role === 'owner' ? bubble : (({ meta: _meta, ...rest }) => rest)(bubble)
+            yield `id: ${bubble.cursor}\nevent: bubble\ndata: ${JSON.stringify(payload)}\n\n`
           }
         } finally { stop() }
       }
@@ -137,8 +155,15 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     })
   }
   if (runtime.getChatSnapshot) app.get('/chat/snapshot', async (req, reply) => {
-    const { target } = await runtimeFor(req)
-    return reply.header('Cache-Control', 'no-store').send(await target.getChatSnapshot!())
+    const { target, identity } = await runtimeFor(req)
+    const snap = await target.getChatSnapshot!() as { cursor?: number; messages?: Array<Record<string, unknown>> }
+    if (identity.role !== 'owner' && Array.isArray(snap?.messages)) {
+      return reply.header('Cache-Control', 'no-store').send({
+        ...snap,
+        messages: snap.messages.map(({ meta: _meta, ...rest }) => rest),
+      })
+    }
+    return reply.header('Cache-Control', 'no-store').send(snap)
   })
   app.get('/history', async req => {
     const { target } = await runtimeFor(req)

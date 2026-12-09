@@ -9,6 +9,7 @@ export interface DeliveredBubble {
   created: number
   batchId?: string
   eventIds?: string[]
+  meta?: Record<string, unknown>
 }
 
 export type RuntimeIdentity = {
@@ -21,6 +22,9 @@ export interface AgentRuntime {
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
   getTask?(id: string): Promise<unknown>
   listTasks?(): Promise<unknown>
+  reannounceTask?(id: string): Promise<unknown>
+  listIncidents?(limit?: number): Promise<unknown>
+  acknowledgeIncidents?(): Promise<unknown>
   workbench?(patch?: Record<string, string>): Promise<unknown>
   updateUserPortrait?(patch: Record<string, unknown>): Promise<unknown>
   reflectUserPortrait?(force?: boolean): Promise<unknown>

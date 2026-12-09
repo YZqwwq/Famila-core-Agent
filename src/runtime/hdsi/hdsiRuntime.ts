@@ -31,6 +31,8 @@ export { MIND_STANCE_PRESETS, MindStanceStore, defaultMindStance, mindStanceProm
 import { MIND_STANCE_PRESETS, MindStanceStore, mindStancePrompt } from './mindStance'
 export { UserPortraitManager, emptyPortraitProfile, formatPortraitPrompt, normalizePortraitProfile, portraitHasContent, DEFAULT_PORTRAIT_MIN_TURNS, DEFAULT_PORTRAIT_MIN_INTERVAL_MS, type UserPortraitProfile, type UserPortraitStatus, type UserPortraitOptions } from './userPortrait'
 import { UserPortraitManager, type UserPortraitOptions, type UserPortraitProfile } from './userPortrait'
+export { IncidentLog, type RuntimeIncident, type IncidentSummary, type IncidentCategory, type IncidentSeverity } from './incidentLog'
+import { IncidentLog } from './incidentLog'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -109,8 +111,12 @@ export class HdsiRuntime implements AgentRuntime {
   private tasks?: TaskCoordinator
   private stance?: MindStanceStore
   private portrait?: UserPortraitManager
+  private incidents?: IncidentLog
+  private poolUnsubscribers: Array<() => void> = []
+  private readonly receiptRetries = new Map<string, number>()
   getTask?: (id: string) => Promise<unknown>
   listTasks?: () => Promise<unknown>
+  reannounceTask?: (id: string) => Promise<unknown>
   private pool?: EventPool
   private activeBatch?: EventBatch
   private progress?: { stage: string; stageStartedAt: number; lastProgressAt: number }
@@ -174,13 +180,31 @@ export class HdsiRuntime implements AgentRuntime {
       if (this.execution.mode !== 'fast' && !this.execution.upstreamBundle) {
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
         await this.pool.initialize(!!stage)
+        this.incidents = new IncidentLog(this.db)
+        await this.incidents.initialize()
         this.tasks = new TaskCoordinator(this.db, this.pool, id => {
           this.pending.add(id)
           this.scheduleBatch(0)
+        }, info => {
+          if (info.status === 'failed') {
+            void this.incidents?.record({
+              category: 'subagent_failure',
+              severity: 'error',
+              source: 'background-work',
+              title: '后台子代理任务执行失败',
+              detail: `${info.instruction.slice(0, 60)}${info.summary ? `：${info.summary.slice(0, 120)}` : ''}`,
+              recovered: false,
+              relatedId: info.id,
+            })
+          }
         })
         await this.tasks.initialize()
         this.getTask = this.tasks.get.bind(this.tasks)
         this.listTasks = () => this.tasks!.list(20)
+        this.reannounceTask = this.tasks.reannounce.bind(this.tasks)
+      } else {
+        this.incidents = new IncidentLog(this.db)
+        await this.incidents.initialize()
       }
     } catch (error) { await this.db.close(); throw error }
   }
@@ -193,6 +217,25 @@ export class HdsiRuntime implements AgentRuntime {
       this.modelPool = this.execution.sharedModelPool
     } else if (resolvedProviders.length) {
       this.modelPool = new ModelProviderPool(resolvedProviders)
+      this.poolUnsubscribers.push(
+        this.modelPool.onFailover(event => {
+          void this.incidents?.record({
+            category: 'model_failover',
+            severity: 'warn',
+            source: event.semantic ? 'scene-gateway' : 'model-pool',
+            title: event.semantic ? '主模型语义异常，已自动切换备用通道' : '主模型请求异常，已自动切换备用通道',
+            detail: event.reason,
+            providerFrom: event.fromProviderId,
+            providerTo: event.toProviderId,
+            modelFrom: event.fromModel,
+            modelTo: event.toModel,
+            recovered: true,
+          })
+        }),
+        this.modelPool.onPrimarySuccess(() => {
+          this.incidents?.notePrimarySuccess()
+        })
+      )
     }
     const portraitEnabled = this.execution.userPortrait !== false
       && process.env.FAMILA_USER_PORTRAIT !== '0'
@@ -203,6 +246,16 @@ export class HdsiRuntime implements AgentRuntime {
       this.portrait = new UserPortraitManager(this.db, this.modelPool, {
         ...portraitOpts,
         hasPoolColumns: !!this.pool,
+        onError: message => {
+          void this.incidents?.record({
+            category: 'background_task',
+            severity: 'warn',
+            source: 'user-portrait',
+            title: '空闲用户画像整理失败（已自动退避）',
+            detail: message,
+            recovered: true,
+          })
+        },
         isIdle: portraitOpts.isIdle ?? (() =>
           this.accepting && !this.childError && !this.stopping
           && this.pending.size === 0 && !this.activeBatch
@@ -341,10 +394,20 @@ export class HdsiRuntime implements AgentRuntime {
     return { engine: 'hdsi', executionMode: this.execution.mode ?? 'native', sceneActionsEnabled: !!this.execution.sceneActions, accepting: this.accepting && !this.childError,
       pendingRequests: this.pending.size,
       modelPool: this.modelPool?.getStatus(),
+      incidents: this.incidents?.getSummary(),
       eventPool: this.pool ? { phase: this.activeBatch ? 'processing' : this.pending.size ? 'collecting' : 'idle',
         lastReceipt: this.lastReceipt ? { ...this.lastReceipt } : null,
         activeBatchId: this.activeBatch?.id ?? null, progress: this.progress ? { ...this.progress } : null, windowMs: this.pool.windowMs } : undefined,
       ...this.state }
+  }
+
+  async listIncidents(limit = 30) {
+    const incidents = this.incidents ? await this.incidents.list(limit) : []
+    return { summary: this.incidents?.getSummary() ?? null, incidents }
+  }
+
+  async acknowledgeIncidents() {
+    return this.incidents ? this.incidents.acknowledgeAll() : { acknowledged: 0 }
   }
 
   sendMessage(input: { text: string; requestId?: string }, emit?: (chunk: StreamChunk) => void): Promise<void> {
@@ -454,6 +517,59 @@ export class HdsiRuntime implements AgentRuntime {
       const receipt = this.lastReceipt!
       receipt.handlingAt = Date.now()
       this.recordProgress(batch.id, 'settling')
+      const nonUserOnly = batch.events.length > 0 && batch.events.every(e => e.type !== 'user_message')
+      const retryKey = nonUserOnly ? batch.events.map(e => e.id).sort().join(',') : ''
+      let nextDelay = 0
+
+      if (frame.error && nonUserOnly) {
+        const attempts = this.receiptRetries.get(retryKey) ?? 0
+        if (attempts < 2) {
+          this.receiptRetries.set(retryKey, attempts + 1)
+          nextDelay = attempts === 0 ? 5000 : 25000
+          await this.pool!.requeueBatch(batch, frame.error)
+          receipt.settledAt = Date.now()
+          for (const event of batch.events) this.pending.add(event.id)
+          void this.incidents?.record({
+            category: 'subagent_receipt_retry',
+            severity: 'warn',
+            source: 'event-batch',
+            title: `后台任务回执消化失败，将在 ${Math.round(nextDelay / 1000)} 秒后第 ${attempts + 1} 次重试`,
+            detail: String(frame.error),
+            recovered: true,
+            relatedId: batch.id,
+          })
+          this.progress = undefined
+          this.activeBatch = undefined
+          this.scheduleBatch(nextDelay)
+          return
+        }
+        this.receiptRetries.delete(retryKey)
+        void this.incidents?.record({
+          category: 'subagent_failure',
+          severity: 'error',
+          source: 'event-batch',
+          title: '后台任务回执多次消化失败',
+          detail: `主心智未能读取后台成果（${String(frame.error).slice(0, 120)}），可在后台任务面板查看摘要或点击「让 Famila 读取」。`,
+          recovered: false,
+          relatedId: batch.id,
+        })
+      } else if (frame.error) {
+        const activeProvider = this.modelPool?.getStatus().providers.find(p => p.id === this.modelPool?.getStatus().activeProviderId)
+        void this.incidents?.record({
+          category: 'mind_failure',
+          severity: 'error',
+          source: 'scene-gateway',
+          title: '主心智处理消息失败（未能回复）',
+          detail: String(frame.error),
+          providerFrom: activeProvider?.id ?? null,
+          modelFrom: activeProvider?.model ?? null,
+          recovered: false,
+          relatedId: batch.id,
+        })
+      } else if (retryKey) {
+        this.receiptRetries.delete(retryKey)
+      }
+
       await this.pool!.settle(batch, frame.error)
       receipt.settledAt = Date.now()
       for (const event of batch.events) {
@@ -462,7 +578,7 @@ export class HdsiRuntime implements AgentRuntime {
       }
       this.progress = undefined
       this.activeBatch = undefined
-      this.scheduleBatch(0)
+      this.scheduleBatch(nextDelay)
       return
     }
     if (frame.type === 'famila-evaluation-result') {
@@ -501,8 +617,10 @@ export class HdsiRuntime implements AgentRuntime {
     const inserted = await this.db.transaction(async query => {
       const batchId = delivery.batchId ?? (delivery.processingId?.startsWith('event-batch-') ? delivery.processingId
         : this.activeBatch && this.activeBatch.anchorId === id ? this.activeBatch.id : null)
+      const deliveryMeta = this.gateway?.getDeliveryMeta(batchId)
+      const metaJson = deliveryMeta ? JSON.stringify(deliveryMeta) : null
       const result = this.pool
-        ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id) VALUES (?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId)
+        ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id,meta) VALUES (?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId, metaJson)
         : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
       if (id) await query("UPDATE inbox SET status=CASE WHEN status='completed' THEN status ELSE 'delivered' END WHERE id=?", id)
       return result.changes
@@ -524,14 +642,18 @@ export class HdsiRuntime implements AgentRuntime {
     let cursor: number = after ?? (await this.db.all('SELECT coalesce(max(rowid),0) AS id FROM outbox'))[0].id
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid delivery cursor.')
     const read = `SELECT o.rowid AS cursor, i.client_id AS "requestId", o.content, o.created
-      ${this.pool ? ', o.batch_id AS "batchId"' : ''} FROM outbox o LEFT JOIN inbox i ON i.id=o.inbox_id WHERE o.rowid>? ORDER BY o.rowid LIMIT 64`
+      ${this.pool ? ', o.batch_id AS "batchId", o.meta AS "rawMeta"' : ''} FROM outbox o LEFT JOIN inbox i ON i.id=o.inbox_id WHERE o.rowid>? ORDER BY o.rowid LIMIT 64`
     while (!signal.aborted && !this.stopping && !this.childError) {
       const version = this.deliveryVersion
-      const rows = await this.db.all(read, cursor) as DeliveredBubble[]
+      const rows = await this.db.all(read, cursor) as Array<DeliveredBubble & { rawMeta?: string | null }>
       for (const row of rows) {
         if (this.pool && row.batchId) {
           row.eventIds = (await this.db.all('SELECT client_id FROM inbox WHERE batch_id=? ORDER BY created,rowid', row.batchId)).map(e => e.client_id)
         }
+        if (row.rawMeta) {
+          try { row.meta = JSON.parse(row.rawMeta) } catch {}
+        }
+        delete row.rawMeta
         if (signal.aborted || this.stopping || this.childError) return
         cursor = row.cursor
         yield row
@@ -632,6 +754,7 @@ export class HdsiRuntime implements AgentRuntime {
       status: this.getStatus(),
       model: this.modelPool?.activeModel() ?? this.options.model?.model,
       modelPool: this.modelPool?.getStatus(),
+      incidents: this.incidents?.getSummary(),
       tasks,
       mindStance: this.stance.get(),
       mindStancePresets: MIND_STANCE_PRESETS.map(({ id, label, brief }) => ({ id, label, brief })),
@@ -656,17 +779,33 @@ export class HdsiRuntime implements AgentRuntime {
   }
   async getChatSnapshot() {
     const rows = await this.db.all(`WITH messages AS (
-      SELECT client_id AS id, text AS content, created, rowid AS seq, 'user' AS role
+      SELECT client_id AS id, text AS content, created, rowid AS seq, 'user' AS role, status, NULL AS meta
       FROM inbox ${this.pool ? "WHERE kind='user_message'" : ''} ORDER BY rowid DESC LIMIT 80
     ), replies AS (
-      SELECT CAST(rowid AS TEXT) AS id, content, created, rowid AS seq, 'assistant' AS role
+      SELECT CAST(rowid AS TEXT) AS id, content, created, rowid AS seq, 'assistant' AS role, 'completed' AS status, ${this.pool ? 'meta' : 'NULL AS meta'}
       FROM outbox ORDER BY rowid DESC LIMIT 80
     ), recent AS (
       SELECT * FROM messages UNION ALL SELECT * FROM replies
       ORDER BY created DESC,role ASC,seq DESC LIMIT 80
-    ) SELECT id,content,created,role,(SELECT max(seq) FROM replies) AS cursor
+    ) SELECT id,content,created,role,status,meta,(SELECT max(seq) FROM replies) AS cursor
       FROM recent ORDER BY created,role DESC,seq`)
-    return { cursor: rows[0]?.cursor ?? 0, messages: rows.map(({ id, content, created, role }) => ({ id, content, created, role })) }
+    return {
+      cursor: rows[0]?.cursor ?? 0,
+      messages: rows.map(({ id, content, created, role, status, meta }) => {
+        let parsedMeta: Record<string, unknown> | undefined
+        if (typeof meta === 'string' && meta) {
+          try { parsedMeta = JSON.parse(meta) } catch {}
+        }
+        return {
+          id,
+          content,
+          created,
+          role,
+          ...(role === 'user' && typeof status === 'string' ? { status } : {}),
+          ...(parsedMeta ? { meta: parsedMeta } : {}),
+        }
+      })
+    }
   }
 
   async getHistory() {
@@ -711,6 +850,8 @@ export class HdsiRuntime implements AgentRuntime {
       }
       await this.gateway?.close()
       await this.modelProxy?.close()
+      for (const unsub of this.poolUnsubscribers) { try { unsub() } catch {} }
+      this.poolUnsubscribers = []
       await this.operations
       await this.release()
     })()

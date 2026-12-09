@@ -171,6 +171,9 @@ export class MultiUserRuntimeManager implements AgentRuntime {
   // Default AgentRuntime delegation goes to the primary (owner) runtime.
   get getTask() { return this.primary.getTask?.bind(this.primary) }
   get listTasks() { return this.primary.listTasks?.bind(this.primary) }
+  get reannounceTask() { return this.primary.reannounceTask?.bind(this.primary) }
+  get listIncidents() { return this.primary.listIncidents?.bind(this.primary) }
+  get acknowledgeIncidents() { return this.primary.acknowledgeIncidents?.bind(this.primary) }
   workbench(patch?: Record<string, string>) { return this.primary.workbench(patch) }
   updateUserPortrait(patch: Record<string, unknown>) { return this.primary.updateUserPortrait(patch) }
   reflectUserPortrait(force?: boolean) { return this.primary.reflectUserPortrait(force) }

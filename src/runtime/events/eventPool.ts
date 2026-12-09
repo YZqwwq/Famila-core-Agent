@@ -51,6 +51,7 @@ export class EventPool {
       ? await this.db.all("SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='outbox'")
       : await this.db.all('PRAGMA table_info(outbox)')
     if (!outColumns.some(c => c.name === 'batch_id')) await this.db.run('ALTER TABLE outbox ADD COLUMN batch_id TEXT')
+    if (!outColumns.some(c => c.name === 'meta')) await this.db.run('ALTER TABLE outbox ADD COLUMN meta TEXT')
     await this.db.run('CREATE TABLE IF NOT EXISTS event_batches (id TEXT PRIMARY KEY, event_ids TEXT NOT NULL, anchor_id TEXT NOT NULL, status TEXT NOT NULL, created DOUBLE PRECISION NOT NULL, completed DOUBLE PRECISION, error TEXT)')
     await this.db.run('CREATE INDEX IF NOT EXISTS inbox_event_queue ON inbox(status,created)')
     await this.db.run("UPDATE inbox SET status='queued' WHERE status='processing' AND batch_id IS NULL")
@@ -130,6 +131,19 @@ export class EventPool {
       const status = error === undefined ? 'completed' : 'failed'
       for (const event of batch.events) await query('UPDATE inbox SET status=? WHERE id=?', status, event.id)
       await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', status, Date.now(), error ?? null, batch.id)
+    })
+  }
+
+  /**
+   * Requeue events from a failed batch (used for high-value non-user subagent receipts
+   * so completed background work is not silently dropped when the main mind transiently fails).
+   */
+  async requeueBatch(batch: EventBatch, error: string) {
+    await this.db.transaction(async query => {
+      await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', 'failed', Date.now(), error, batch.id)
+      for (const event of batch.events) {
+        await query("UPDATE inbox SET status='queued',batch_id=NULL WHERE id=?", event.id)
+      }
     })
   }
 

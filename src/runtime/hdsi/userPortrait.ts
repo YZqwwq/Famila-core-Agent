@@ -48,6 +48,7 @@ export type UserPortraitOptions = {
   now?: () => number
   isIdle?: () => boolean
   hasPoolColumns?: boolean
+  onError?: (errorMessage: string) => void
 }
 
 export const DEFAULT_PORTRAIT_MIN_TURNS = 50
@@ -169,6 +170,7 @@ export class UserPortraitManager {
   private readonly now: () => number
   private readonly isIdleCheck: () => boolean
   private readonly hasPoolColumns: boolean
+  private readonly onError?: (errorMessage: string) => void
   private readonly cache = new Map<string, UserPortraitRecord>()
   private timer?: ReturnType<typeof setInterval>
   private inFlight?: Promise<UserPortraitStatus>
@@ -192,6 +194,7 @@ export class UserPortraitManager {
     this.now = options.now ?? (() => Date.now())
     this.isIdleCheck = options.isIdle ?? (() => true)
     this.hasPoolColumns = options.hasPoolColumns ?? true
+    this.onError = options.onError
     this.lastUserActivityAt = this.now()
   }
 
@@ -423,6 +426,7 @@ export class UserPortraitManager {
       } catch (error) {
         const message = (error instanceof Error ? error.message : String(error)).slice(0, 160)
         this.retryAfterAt = this.now() + this.failureBackoffMs
+        try { this.onError?.(message) } catch {}
         await this.saveRecord({
           ...existing,
           updatedAt: this.now(),

@@ -4,7 +4,15 @@ import { createServer, type Server } from 'node:http'
 import { randomUUID, createHash } from 'node:crypto'
 import { SceneActionStore, parseSceneAction, type SceneActionsOptions } from './sceneActions'
 import { readInlineInk } from './sceneWorld'
-import { ModelProviderPool, resolveModelPoolProviders } from './modelPool'
+import { ModelProviderPool, resolveModelPoolProviders, type ModelPoolResponse } from './modelPool'
+
+export type DeliveryMeta = {
+  failover: boolean
+  providerId: string
+  model: string
+  fromModel?: string
+  reason?: string
+}
 
 const LEGACY_DISABLED_BROWSING_LINE = /\n?New browsing is unavailable in this turn\. Existing webContext remains usable evidence; leave browserIntents empty\./g
 
@@ -36,6 +44,21 @@ export class SceneGateway {
   private maxActions: number
   /** Short 2-turn topic lease so opened toolsets stay warm across immediate follow-ups, then auto-close. */
   private recentToolsets = new Map<string, number>()
+  private batchDeliveryMeta = new Map<string, DeliveryMeta>()
+
+  getDeliveryMeta(batchId?: string | null): DeliveryMeta | undefined {
+    if (!batchId) return undefined
+    return this.batchDeliveryMeta.get(batchId)
+  }
+
+  private rememberDeliveryMeta(batchId: string | undefined, meta: DeliveryMeta) {
+    if (!batchId) return
+    this.batchDeliveryMeta.set(batchId, meta)
+    if (this.batchDeliveryMeta.size > 60) {
+      const oldest = this.batchDeliveryMeta.keys().next().value
+      if (oldest) this.batchDeliveryMeta.delete(oldest)
+    }
+  }
 
   constructor(private model: { baseURL?: string; modelKey?: string; model?: string; vendor?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
     private readonly onProgress?: (batchId: string, stage: string) => void,
@@ -177,6 +200,52 @@ export class SceneGateway {
 
       let actions = 0
       let retriedWithoutMaxTokens = false
+      let formatMisses = 0
+      const excludedProviders = new Set<string>()
+      let lastPooled: ModelPoolResponse | undefined
+      let semanticFailoverFrom: { providerId: string; model: string; reason: string } | undefined
+      let httpFailoverFrom: { model?: string; reason?: string } | undefined
+      const initialMessages = messages.map((m: any) => ({ ...m }))
+      const initialMaxTokens = providerBody.max_tokens
+      const batchIdForMeta = typeof context?.incomingEvent?.event?.batch?.id === 'string'
+        ? context.incomingEvent.event.batch.id
+        : undefined
+      const trySemanticFailover = (reason: string): boolean => {
+        if (actions > 0 || acceptedStop || otherWrite || !lastPooled) return false
+        if (this.pool.size <= excludedProviders.size + 1) return false
+        this.pool.markDegraded(lastPooled.providerId, reason)
+        excludedProviders.add(lastPooled.providerId)
+        if (!semanticFailoverFrom) {
+          semanticFailoverFrom = { providerId: lastPooled.providerId, model: lastPooled.model, reason }
+        }
+        messages.splice(0, messages.length, ...initialMessages.map((m: any) => ({ ...m })))
+        formatMisses = 0
+        retriedWithoutMaxTokens = false
+        if (initialMaxTokens !== undefined) providerBody.max_tokens = initialMaxTokens
+        else delete providerBody.max_tokens
+        return true
+      }
+      const recordTurnMeta = () => {
+        if (!lastPooled) return
+        if (semanticFailoverFrom && lastPooled.providerId !== semanticFailoverFrom.providerId) {
+          this.pool.recordSemanticFailover(semanticFailoverFrom.providerId, lastPooled.providerId, semanticFailoverFrom.reason)
+          this.rememberDeliveryMeta(batchIdForMeta, {
+            failover: true,
+            providerId: lastPooled.providerId,
+            model: lastPooled.model,
+            fromModel: semanticFailoverFrom.model,
+            reason: semanticFailoverFrom.reason,
+          })
+        } else if (httpFailoverFrom) {
+          this.rememberDeliveryMeta(batchIdForMeta, {
+            failover: true,
+            providerId: lastPooled.providerId,
+            model: lastPooled.model,
+            fromModel: httpFailoverFrom.model,
+            reason: httpFailoverFrom.reason,
+          })
+        }
+      }
       const completed = new Set<string>()
       const observations: Array<{ tool: string; result: unknown }> = []
       const recordObservation = (canonicalName: string, observation: string, fields?: Record<string, string>) => {
@@ -224,8 +293,13 @@ export class SceneGateway {
             ? [...messages, { role: 'system', content: '已收到停止请求的受理回执，无需再查同一任务或重复点击。结束回执将单独到达。此刻可以看完受理提示就安静收幕，也可以继续处理本幕其他事情。' }]
             : messages }, {
             signal,
+            excludeProviderIds: excludedProviders.size ? excludedProviders : undefined,
             onHeaders: () => timing('model_headers', round)
           })
+          lastPooled = pooled
+          if (pooled.failovers > 0 && !httpFailoverFrom) {
+            httpFailoverFrom = { model: pooled.failoverFromModel, reason: pooled.failoverReason }
+          }
           payload = pooled.payload
           if (process.env.FAMILA_TIMING === '1') {
             console.info(JSON.stringify({ timing: 'model_provider', at: Date.now(), scope, round,
@@ -248,13 +322,19 @@ export class SceneGateway {
             continue
           }
         }
-        if (!enabled) return payload
+        if (!enabled) {
+          recordTurnMeta()
+          return payload
+        }
         const choice = payload.choices?.[0]
         const choiceMessage = choice?.message
         if (!choice || choice.finish_reason === 'length') {
           if (choice?.finish_reason === 'length' && !retriedWithoutMaxTokens && providerBody.max_tokens !== undefined) {
             retriedWithoutMaxTokens = true
             delete providerBody.max_tokens
+            continue
+          }
+          if (trySemanticFailover(`Incomplete narrative (finish_reason=${String(choice?.finish_reason ?? 'missing')})`)) {
             continue
           }
           if (acceptedStop && !otherWrite && !stops.length) {
@@ -332,10 +412,13 @@ export class SceneGateway {
           continue
         }
 
-        if (typeof text !== 'string') throw new Error('Incomplete narrative')
+        if (typeof text !== 'string') {
+          if (trySemanticFailover('Model returned non-string narrative content')) continue
+          throw new Error('Incomplete narrative')
+        }
         let observation: string, action
         try { action = parseSceneAction(text) } catch (error) {
-          messages.push({ role: 'assistant', content: text }, { role: 'system', content: `行动格式未通过校验，未执行。${(error as Error).message}` })
+          messages.push(assistantHistoryMessage(choiceMessage, text), { role: 'system', content: `行动格式未通过校验，未执行。${(error as Error).message}` })
           continue
         }
         if (!action) {
@@ -348,10 +431,12 @@ export class SceneGateway {
             }
           }
           if (!final) {
+            if (++formatMisses >= 2 && trySemanticFailover('Model failed to emit valid HDSI JSON script')) continue
             messages.push(assistantHistoryMessage(choiceMessage, text), { role: 'system', content: '最终回复格式不完整。若需要查询信息请发起原生工具调用；若已经完成，请只返回一个完整的原始 HDSI JSON 剧本对象，不附加重复旁白。' })
             continue
           }
           if (typeof final.script !== 'string') {
+            if (++formatMisses >= 2 && trySemanticFailover('Model emitted JSON missing string script field')) continue
             messages.push(assistantHistoryMessage(choiceMessage, text), { role: 'system', content: '最终 JSON 缺少字符串类型的 script 字段。请只返回一个完整的原始 HDSI JSON 剧本对象（包含 script、interaction、alter）。' })
             continue
           }
@@ -462,6 +547,7 @@ export class SceneGateway {
             }
             for (const name of touchedToolsets) this.recentToolsets.set(name, 2)
           }
+          recordTurnMeta()
           timing('scene_complete', round)
           payload.choices[0].message.content = JSON.stringify(final)
           return payload

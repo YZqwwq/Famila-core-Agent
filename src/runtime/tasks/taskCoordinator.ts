@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
 import type { EventPool } from '../events/eventPool'
 
@@ -19,7 +19,12 @@ function problem(statusCode: number, message: string) {
 }
 
 export class TaskCoordinator {
-  constructor(private db: HdsiDatabase, private pool: EventPool, private wake: (id: string) => void) {}
+  constructor(
+    private db: HdsiDatabase,
+    private pool: EventPool,
+    private wake: (id: string) => void,
+    private onTaskTerminal?: (info: { id: string; status: string; instruction: string; summary: string }) => void
+  ) {}
 
   async initialize() {
     await this.db.run('CREATE TABLE IF NOT EXISTS background_tasks (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, instruction TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL)')
@@ -86,6 +91,37 @@ export class TaskCoordinator {
       return { row: { ...row, revision, status: input.status, summary: input.summary }, event }
     })
     if (result.event) this.wake(result.event.id)
+    if (['failed', 'cancelled'].includes(input.status)) {
+      try { this.onTaskTerminal?.({ id, status: input.status, instruction: String(result.row.instruction ?? ''), summary: input.summary }) } catch {}
+    }
     return result.row
+  }
+
+  /**
+   * Re-emit a terminal task's result as a fresh agent_result event so the main mind can read and report it
+   * if the original receipt batch failed.
+   */
+  async reannounce(id: string) {
+    const row = await this.get(id)
+    if (!['completed', 'failed', 'cancelled'].includes(String(row.status))) {
+      throw problem(409, 'Only finished tasks can be re-announced.')
+    }
+    const now = Date.now()
+    const eventId = `task-reannounce-${randomUUID().slice(0, 12)}`
+    const [event] = await this.pool.enqueue([{
+      id: eventId,
+      type: 'agent_result',
+      source: 'background_tasks',
+      correlationId: row.request_id,
+      payload: {
+        taskId: row.id,
+        revision: Number(row.revision),
+        status: row.status,
+        summary: row.summary,
+        reannounced: true,
+      }
+    }], now)
+    if (event) this.wake(event.id)
+    return { taskId: row.id, eventId, status: row.status }
   }
 }
