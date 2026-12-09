@@ -10,55 +10,49 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
-import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.*;
 
 public final class ChatActivity extends Activity {
     private WebView web;
     private AppUpdate updater;
+
+    private boolean isDarkMode() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     private void applySystemBarAppearance() {
-        Window window = getWindow();
-        if (window == null) return;
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int barColor = dark ? Color.parseColor("#111318") : Color.WHITE;
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(barColor);
-        window.setNavigationBarColor(barColor);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+        try {
+            Window window = getWindow();
+            if (window == null) return;
+            boolean dark = isDarkMode();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                }
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            View decor = window.getDecorView();
-            int flags = decor.getSystemUiVisibility();
-            if (dark) {
-                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            } else {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            }
-            decor.setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {
+            // Declarative XML theme already sets status/navigation bar contrast safely.
         }
     }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        applySystemBarAppearance();
         Uri origin = Uri.parse(getString(R.string.mobile_origin));
         FrameLayout root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        root.setBackgroundColor(dark ? Color.parseColor("#111318") : Color.WHITE);
+        int bg = isDarkMode() ? Color.parseColor("#111318") : Color.WHITE;
+        root.setBackgroundColor(bg);
         web = new WebView(this);
-        web.setBackgroundColor(dark ? Color.parseColor("#111318") : Color.WHITE);
+        web.setBackgroundColor(bg);
         root.addView(web);
         Button retry = new Button(this);
         retry.setText("连接失败，点此重试");
         root.addView(retry, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         setContentView(root);
+        root.post(this::applySystemBarAppearance);
         retry.setText("正在连接 Famila…");
         retry.setOnClickListener(v -> { retry.setText("正在连接 Famila…"); web.loadUrl(origin.toString()); });
         web.getSettings().setJavaScriptEnabled(true);
@@ -109,9 +103,14 @@ public final class ChatActivity extends Activity {
         web.loadUrl(origin.toString());
         updater.check(false);
     }
+
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
-        super.onActivityResult(request,result,data);
-        if (request == 701) updater.resumeInstallation();
+        super.onActivityResult(request, result, data);
+        if (request == 701 && updater != null) updater.resumeInstallation();
     }
-    @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+
+    @Override protected void onDestroy() {
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
 }
