@@ -3,6 +3,9 @@ const statusText = text => { const el = byId('status'); if (el) el.textContent =
 const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? '{}' : JSON.stringify(body) })
 
 const CHECK_SVG = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.2 8.7 5.3 11.8 11.4 4.8M7.5 11.8 13.8 4.8"/></svg>'
+const COPY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
+const COPIED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>'
+
 const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
 const STAGE_LABELS = {
   dispatching: '派发批次中',
@@ -20,17 +23,17 @@ const STAGE_LABELS = {
   settling: '落库结算中',
 }
 const ACTIVITY_LABELS = {
-  dispatching: '对方正在准备…',
-  preparing: '对方正在准备…',
-  scene_received: '对方正在思考…',
-  model_request: '对方正在思考…',
-  model_wait: '对方正在思考…',
-  model_headers: '对方正在输入…',
-  model_body_complete: '对方正在输入…',
+  dispatching: '正在准备…',
+  preparing: '正在准备…',
+  scene_received: '正在思考…',
+  model_request: '正在思考…',
+  model_wait: '正在思考…',
+  model_headers: '正在输入…',
+  model_body_complete: '正在输入…',
   action_start: '正在执行动作…',
   action_end: '正在整理结果…',
-  scene_complete: '对方正在输入…',
-  processing: '对方正在输入…',
+  scene_complete: '正在输入…',
+  processing: '正在输入…',
   checking_commit: '即将送达…',
   settling: '即将送达…',
 }
@@ -72,6 +75,16 @@ function formatDuration(ms) {
   return (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' 秒'
 }
 
+function formatModelBadge(model) {
+  if (!model) return ''
+  const raw = String(model).replace(/^google-ai-studio\//, '').trim()
+  if (/^gemini-4-hydrogen$/i.test(raw)) return 'Gemini 4 Hydrogen'
+  if (/^gemini-4-carbon$/i.test(raw)) return 'Gemini 4 Carbon'
+  if (/^gemini-4-neon$/i.test(raw)) return 'Gemini 4 Neon'
+  if (/^gemini-/i.test(raw)) return raw
+  return raw
+}
+
 function summarizeTask(summary) {
   if (!summary) return ''
   const text = String(summary).trim()
@@ -86,56 +99,6 @@ function summarizeTask(summary) {
   return text.slice(0, 160)
 }
 
-function appendInlineFormatted(container, text) {
-  const tokenRe = /`([^`\n]+)`|(https?:\/\/[^\s<>"']+)/g
-  let last = 0
-  for (let match; (match = tokenRe.exec(text)) !== null;) {
-    if (match.index > last) container.append(document.createTextNode(text.slice(last, match.index)))
-    if (match[1] !== undefined) {
-      const code = document.createElement('code')
-      code.textContent = match[1]
-      container.append(code)
-    } else {
-      let url = match[2]
-      let trailing = ''
-      while (/[.,!?;:)\]}。，、！？；：）》”’]$/.test(url)) {
-        trailing = url.slice(-1) + trailing
-        url = url.slice(0, -1)
-      }
-      if (url.length > 8) {
-        const link = document.createElement('a')
-        link.href = url
-        link.target = '_blank'
-        link.rel = 'noopener noreferrer'
-        link.textContent = url
-        container.append(link)
-      } else {
-        container.append(document.createTextNode(url))
-      }
-      if (trailing) container.append(document.createTextNode(trailing))
-    }
-    last = tokenRe.lastIndex
-  }
-  if (last < text.length) container.append(document.createTextNode(text.slice(last)))
-}
-
-function renderRichText(container, rawText) {
-  container.textContent = ''
-  const text = String(rawText || '')
-  const fenceRe = /```(?:[a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g
-  let last = 0
-  for (let match; (match = fenceRe.exec(text)) !== null;) {
-    if (match.index > last) appendInlineFormatted(container, text.slice(last, match.index))
-    const pre = document.createElement('pre')
-    const code = document.createElement('code')
-    code.textContent = match[1].replace(/\n$/, '')
-    pre.append(code)
-    container.append(pre)
-    last = fenceRe.lastIndex
-  }
-  if (last < text.length) appendInlineFormatted(container, text.slice(last))
-}
-
 let toastTimer = null
 function showToast(message) {
   const el = byId('toast')
@@ -143,11 +106,11 @@ function showToast(message) {
   el.textContent = message
   el.hidden = false
   if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { el.hidden = true }, 1500)
+  toastTimer = setTimeout(() => { el.hidden = true }, 1600)
 }
 
-async function copyText(text) {
-  if (!text) return
+async function copyText(text, toastMsg = '已复制') {
+  if (!text) return false
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text)
@@ -161,8 +124,238 @@ async function copyText(text) {
       document.execCommand('copy')
       area.remove()
     }
-    showToast('已复制消息')
-  } catch {}
+    showToast(toastMsg)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/* Safe DOM-built Markdown renderer (zero innerHTML on user/model content) */
+function appendInlineMarkdown(container, text) {
+  const re = /`([^`\n]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(https?:\/\/[^\s<>"']+)/g
+  let last = 0
+  for (let m; (m = re.exec(text)) !== null;) {
+    if (m.index > last) container.append(document.createTextNode(text.slice(last, m.index)))
+    if (m[1] !== undefined) {
+      const code = document.createElement('code')
+      code.textContent = m[1]
+      container.append(code)
+    } else if (m[2] !== undefined && m[3] !== undefined) {
+      const a = document.createElement('a')
+      a.href = m[3]
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      a.textContent = m[2]
+      container.append(a)
+    } else if (m[4] !== undefined) {
+      const strong = document.createElement('strong')
+      appendInlineMarkdown(strong, m[4])
+      container.append(strong)
+    } else if (m[5] !== undefined) {
+      const del = document.createElement('del')
+      appendInlineMarkdown(del, m[5])
+      container.append(del)
+    } else if (m[6] !== undefined) {
+      const em = document.createElement('em')
+      appendInlineMarkdown(em, m[6])
+      container.append(em)
+    } else if (m[7] !== undefined) {
+      let url = m[7]
+      let trailing = ''
+      while (/[.,!?;:)\]}。，、！？；：）》”’]$/.test(url)) {
+        trailing = url.slice(-1) + trailing
+        url = url.slice(0, -1)
+      }
+      if (url.length > 8) {
+        const a = document.createElement('a')
+        a.href = url
+        a.target = '_blank'
+        a.rel = 'noopener noreferrer'
+        a.textContent = url
+        container.append(a)
+      } else {
+        container.append(document.createTextNode(url))
+      }
+      if (trailing) container.append(document.createTextNode(trailing))
+    }
+    last = re.lastIndex
+  }
+  if (last < text.length) container.append(document.createTextNode(text.slice(last)))
+}
+
+function appendLinesWithBreaks(parent, lines) {
+  lines.forEach((line, idx) => {
+    if (idx > 0) parent.append(document.createElement('br'))
+    appendInlineMarkdown(parent, line)
+  })
+}
+
+function renderMarkdownBlocks(container, markdown) {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+
+    // Horizontal rule
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
+      container.append(document.createElement('hr'))
+      i++
+      continue
+    }
+
+    // Heading (# .. ####)
+    const heading = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line)
+    if (heading) {
+      const tag = 'h' + Math.min(4, heading[1].length)
+      const h = document.createElement(tag)
+      appendInlineMarkdown(h, heading[2])
+      container.append(h)
+      i++
+      continue
+    }
+
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const quote = document.createElement('blockquote')
+      const quoteLines = []
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''))
+        i++
+      }
+      renderMarkdownBlocks(quote, quoteLines.join('\n'))
+      container.append(quote)
+      continue
+    }
+
+    // Markdown table (| a | b | + | --- | --- |)
+    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
+      const parseCells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim())
+      const headers = parseCells(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(parseCells(lines[i]))
+        i++
+      }
+      const wrap = document.createElement('div')
+      wrap.className = 'md-table-wrap'
+      const table = document.createElement('table')
+      table.className = 'md-table'
+      const thead = document.createElement('thead')
+      const hr = document.createElement('tr')
+      for (const cell of headers) {
+        const th = document.createElement('th')
+        appendInlineMarkdown(th, cell)
+        hr.append(th)
+      }
+      thead.append(hr)
+      table.append(thead)
+      const tbody = document.createElement('tbody')
+      for (const r of rows) {
+        const tr = document.createElement('tr')
+        for (let c = 0; c < headers.length; c++) {
+          const td = document.createElement('td')
+          appendInlineMarkdown(td, r[c] || '')
+          tr.append(td)
+        }
+        tbody.append(tr)
+      }
+      table.append(tbody)
+      wrap.append(table)
+      container.append(wrap)
+      continue
+    }
+
+    // Unordered list
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const ul = document.createElement('ul')
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const li = document.createElement('li')
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*•]\s+/, ''))
+        ul.append(li)
+        i++
+      }
+      container.append(ul)
+      continue
+    }
+
+    // Ordered list
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const ol = document.createElement('ol')
+      const startMatch = /^\s*(\d+)[.)]\s+/.exec(line)
+      if (startMatch && Number(startMatch[1]) > 1) ol.start = Number(startMatch[1])
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const li = document.createElement('li')
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+[.)]\s+/, ''))
+        ol.append(li)
+        i++
+      }
+      container.append(ol)
+      continue
+    }
+
+    // Paragraph (stop before blank line or next block construct)
+    const paraLines = []
+    while (
+      i < lines.length
+      && lines[i].trim()
+      && !/^\s*(?:[-*_]\s*){3,}$/.test(lines[i])
+      && !/^#{1,4}\s+/.test(lines[i])
+      && !/^\s*>\s?/.test(lines[i])
+      && !/^\s*[-*•]\s+/.test(lines[i])
+      && !/^\s*\d+[.)]\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i])
+      i++
+    }
+    const p = document.createElement('p')
+    appendLinesWithBreaks(p, paraLines)
+    container.append(p)
+  }
+}
+
+function renderRichText(container, rawText, isUser = false) {
+  container.textContent = ''
+  const text = String(rawText || '')
+  if (isUser) {
+    appendInlineMarkdown(container, text)
+    return
+  }
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g
+  let last = 0
+  for (let match; (match = fenceRe.exec(text)) !== null;) {
+    if (match.index > last) renderMarkdownBlocks(container, text.slice(last, match.index))
+    const lang = (match[1] || 'code').trim()
+    const codeText = match[2].replace(/\n$/, '')
+    const wrap = document.createElement('div')
+    wrap.className = 'code-block'
+    const head = document.createElement('div')
+    head.className = 'code-head'
+    const label = document.createElement('span')
+    label.textContent = lang
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'code-copy-btn'
+    copyBtn.textContent = '复制代码'
+    copyBtn.onclick = async e => {
+      e.stopPropagation()
+      if (await copyText(codeText, '已复制代码')) {
+        copyBtn.textContent = '已复制'
+        setTimeout(() => { copyBtn.textContent = '复制代码' }, 1500)
+      }
+    }
+    head.append(label, copyBtn)
+    const pre = document.createElement('pre')
+    const code = document.createElement('code')
+    code.textContent = codeText
+    pre.append(code)
+    wrap.append(head, pre)
+    container.append(wrap)
+    last = fenceRe.lastIndex
+  }
+  if (last < text.length) renderMarkdownBlocks(container, text.slice(last))
 }
 
 if (byId('login')) byId('login').onsubmit = async event => {
@@ -209,16 +402,15 @@ if (byId('dashboard')) {
     const bannerDot = byId('banner-dot')
     const bannerSub = byId('banner-sub')
     const activeTasks = Array.isArray(data.tasks) ? data.tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
-    const taskDot = byId('tab-task-dot')
-    if (taskDot) taskDot.hidden = activeTasks.length === 0
     if (bannerDot) {
       bannerDot.className = 'presence-dot ' + (!data.agentOnline ? 'offline' : (data.runtime?.phase === 'processing' ? 'busy' : 'online'))
     }
     if (bannerSub) {
+      const modelLabel = formatModelBadge(data.runtime?.activeModel)
       if (!data.agentOnline) bannerSub.textContent = '暂不可用'
       else if (data.runtime?.phase === 'processing') bannerSub.textContent = '正在处理消息…'
-      else if (activeTasks.length) bannerSub.textContent = `在线 · ${activeTasks.length} 个后台任务进行中`
-      else bannerSub.textContent = '在线 · 随时可聊'
+      else if (activeTasks.length) bannerSub.textContent = `${activeTasks.length} 个后台任务进行中`
+      else bannerSub.textContent = modelLabel ? `在线 · ${modelLabel}` : '在线 · 随时可聊'
     }
     const buildEl = byId('android-build')
     if (buildEl) buildEl.textContent = data.androidBuild !== null ? String(data.androidBuild) : '暂无版本信息'
@@ -239,6 +431,9 @@ if (byId('dashboard')) {
     const rtTitle = document.createElement('h3')
     rtTitle.textContent = '运行状态'
     const rtDl = document.createElement('dl')
+    if (rt?.activeModel) {
+      rtDl.append(makeRow('当前生效通道', `${rt.activeProviderLabel ? rt.activeProviderLabel + ' · ' : ''}${rt.activeModel}`))
+    }
     rtDl.append(
       makeRow('当前工作态', phaseText),
       makeRow('排队消息', `${Number(rt?.pendingRequests) || 0} 条`),
@@ -351,8 +546,10 @@ if (byId('dashboard')) {
 }
 
 if (byId('compose')) {
-  const list = byId('messages'), input = byId('text'), button = byId('compose').querySelector('button')
-  const jumpBtn = byId('jump-bottom'), activityEl = byId('activity'), presenceDot = byId('presence-dot'), taskDot = byId('tab-task-dot')
+  const list = byId('messages'), input = byId('text'), button = byId('compose').querySelector('button[type="submit"]')
+  const jumpBtn = byId('jump-bottom'), jumpDot = byId('jump-dot'), activityEl = byId('activity'), presenceDot = byId('presence-dot')
+  const thinkingBar = byId('thinking-indicator'), thinkingText = byId('thinking-text')
+  const quickBtn = byId('quick-btn'), quickMenu = byId('quick-menu'), quickTasksBtn = byId('quick-tasks')
   const seen = new Set()
   const rawContents = new WeakMap()
   let lastDayKey = ''
@@ -361,19 +558,68 @@ if (byId('compose')) {
   let latestCursor = Number(list.dataset.cursor) || 0
   let feed = null
   let fastPollUntil = 0
+  let awaitingReply = false
 
-  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 92
+  // Time-aware warm greeting for empty state
+  const greetingEl = byId('empty-greeting')
+  if (greetingEl) {
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', hour: 'numeric', hour12: false }).format(new Date()))
+    if (hour >= 5 && hour < 11) greetingEl.textContent = '早上好，想聊点什么？'
+    else if (hour >= 11 && hour < 14) greetingEl.textContent = '中午好，忙完这阵了吗？'
+    else if (hour >= 14 && hour < 18) greetingEl.textContent = '下午好，今天过得怎么样？'
+    else if (hour >= 18 && hour < 23) greetingEl.textContent = '晚上好，想聊点什么？'
+    else greetingEl.textContent = '夜深了，还在忙吗？'
+  }
+
+  const removeEmptyState = () => {
+    const empty = byId('empty-state')
+    if (empty) empty.remove()
+  }
+
+  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 120
   const scrollToBottom = (smooth = false) => {
     list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
     if (jumpBtn) jumpBtn.hidden = true
+    if (jumpDot) jumpDot.hidden = true
   }
 
-  const attachCopyHandler = (item, bubble) => {
-    bubble.addEventListener('click', event => {
+  const setThinking = (visible, text) => {
+    if (!thinkingBar) return
+    thinkingBar.hidden = !visible
+    if (visible && thinkingText && text) thinkingText.textContent = text
+  }
+
+  const buildFamilaActions = (item, created) => {
+    const bar = document.createElement('div')
+    bar.className = 'msg-actions'
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'msg-action-btn'
+    copyBtn.setAttribute('aria-label', '复制回复')
+    copyBtn.innerHTML = COPY_SVG + '<span>复制</span>'
+    copyBtn.onclick = async e => {
+      e.stopPropagation()
+      const ok = await copyText(rawContents.get(item) || '', '已复制回复')
+      if (ok) {
+        copyBtn.innerHTML = COPIED_SVG + '<span>已复制</span>'
+        setTimeout(() => { copyBtn.innerHTML = COPY_SVG + '<span>复制</span>' }, 1500)
+      }
+    }
+    bar.append(copyBtn)
+    const clock = formatClock(created)
+    if (clock) {
+      const tm = document.createElement('time')
+      tm.className = 'msg-time-inline'
+      tm.textContent = clock
+      bar.append(tm)
+    }
+    return bar
+  }
+
+  const attachUserCopyHandler = (item, bubble) => {
+    bubble.addEventListener('dblclick', event => {
       if (event.target.closest('a')) return
-      const sel = window.getSelection ? window.getSelection().toString() : ''
-      if (sel) return
-      copyText(rawContents.get(item) || '')
+      copyText(rawContents.get(item) || '', '已复制消息')
     })
   }
 
@@ -406,10 +652,16 @@ if (byId('compose')) {
       if (textEl) {
         const raw = textEl.textContent || ''
         rawContents.set(item, raw)
-        renderRichText(textEl, raw)
+        renderRichText(textEl, raw, role === 'me')
       }
       const bubble = item.querySelector('.bubble')
-      if (bubble) attachCopyHandler(item, bubble)
+      if (role === 'famila') {
+        const oldMeta = item.querySelector('.msg-meta')
+        if (oldMeta) oldMeta.remove()
+        item.append(buildFamilaActions(item, created))
+      } else if (bubble) {
+        attachUserCopyHandler(item, bubble)
+      }
     }
   }
 
@@ -417,6 +669,11 @@ if (byId('compose')) {
     const key = role + '/' + id
     if (seen.has(key)) return false
     seen.add(key)
+    removeEmptyState()
+    if (role === 'famila') {
+      awaitingReply = false
+      setThinking(false)
+    }
     const shouldStick = forceScroll || nearBottom()
     const brokeDay = maybeInsertDayDivider(created)
     const node = document.createElement('li')
@@ -434,33 +691,57 @@ if (byId('compose')) {
     bubble.className = 'bubble'
     const textEl = document.createElement('div')
     textEl.className = 'msg-text'
-    renderRichText(textEl, content)
+    renderRichText(textEl, content, role === 'me')
     bubble.append(textEl)
 
-    const meta = document.createElement('span')
-    meta.className = 'msg-meta'
-    const clock = formatClock(created)
-    if (clock) {
-      const time = document.createElement('time')
-      time.textContent = clock
-      meta.append(time)
+    if (role === 'me') {
+      const meta = document.createElement('span')
+      meta.className = 'msg-meta'
+      const clock = formatClock(created)
+      if (clock) {
+        const time = document.createElement('time')
+        time.textContent = clock
+        meta.append(time)
+      }
+      meta.insertAdjacentHTML('beforeend', CHECK_SVG)
+      bubble.append(meta)
+      attachUserCopyHandler(node, bubble)
+      node.append(bubble)
+    } else {
+      node.append(bubble, buildFamilaActions(node, created))
     }
-    if (role === 'me') meta.insertAdjacentHTML('beforeend', CHECK_SVG)
-    bubble.append(meta)
-    attachCopyHandler(node, bubble)
 
-    node.append(bubble)
     list.append(node)
     if (shouldStick) scrollToBottom(false)
-    else if (jumpBtn && role === 'famila') jumpBtn.hidden = false
+    else if (jumpBtn) {
+      jumpBtn.hidden = false
+      if (jumpDot && role === 'famila') jumpDot.hidden = false
+    }
     return true
   }
 
   hydrateExisting()
   scrollToBottom(false)
 
+  // Starter chips fill composer cleanly without forcing send
+  for (const chip of document.querySelectorAll('.starter-chip')) {
+    chip.onclick = () => {
+      const prompt = chip.dataset.prompt || ''
+      if (!prompt) return
+      input.value = prompt
+      autoResize()
+      input.focus()
+    }
+  }
+
   list.addEventListener('scroll', () => {
-    if (jumpBtn && nearBottom()) jumpBtn.hidden = true
+    if (!jumpBtn) return
+    if (nearBottom()) {
+      jumpBtn.hidden = true
+      if (jumpDot) jumpDot.hidden = true
+    } else if (list.scrollHeight - list.clientHeight > 200) {
+      jumpBtn.hidden = false
+    }
   }, { passive: true })
   if (jumpBtn) jumpBtn.onclick = () => scrollToBottom(true)
 
@@ -469,7 +750,7 @@ if (byId('compose')) {
   }
   const autoResize = () => {
     input.style.height = 'auto'
-    input.style.height = Math.min(input.scrollHeight, 120) + 'px'
+    input.style.height = Math.min(input.scrollHeight, 140) + 'px'
     syncSendButton()
   }
   input.addEventListener('input', autoResize)
@@ -481,6 +762,24 @@ if (byId('compose')) {
     }
   })
   syncSendButton()
+
+  // Quick '+' menu
+  const closeQuickMenu = () => {
+    if (!quickMenu || !quickBtn) return
+    quickMenu.hidden = true
+    quickBtn.setAttribute('aria-expanded', 'false')
+  }
+  if (quickBtn && quickMenu) {
+    quickBtn.onclick = e => {
+      e.stopPropagation()
+      const nextHidden = !quickMenu.hidden
+      quickMenu.hidden = nextHidden
+      quickBtn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true')
+    }
+    document.addEventListener('click', e => {
+      if (!quickMenu.hidden && !quickMenu.contains(e.target) && e.target !== quickBtn) closeQuickMenu()
+    })
+  }
 
   const syncMissed = async () => {
     try {
@@ -551,12 +850,20 @@ if (byId('compose')) {
   const taskDrawer = byId('task-drawer')
   const taskDrawerTitle = byId('task-drawer-title')
   const taskDrawerBody = byId('task-drawer-body')
+  const toggleTaskDrawer = forceOpen => {
+    if (!taskPill || !taskDrawer) return
+    const nextHidden = forceOpen === true ? false : !taskDrawer.hidden
+    taskDrawer.hidden = nextHidden
+    taskPill.setAttribute('aria-expanded', nextHidden ? 'false' : 'true')
+    if (!nextHidden) pollActivity()
+  }
   if (taskPill && taskDrawer) {
-    taskPill.onclick = () => {
-      const nextHidden = !taskDrawer.hidden
-      taskDrawer.hidden = nextHidden
-      taskPill.setAttribute('aria-expanded', nextHidden ? 'false' : 'true')
-      if (!nextHidden) pollActivity()
+    taskPill.onclick = () => toggleTaskDrawer()
+  }
+  if (quickTasksBtn) {
+    quickTasksBtn.onclick = () => {
+      closeQuickMenu()
+      toggleTaskDrawer(true)
     }
   }
 
@@ -650,35 +957,46 @@ if (byId('compose')) {
       if (response.status === 401) return location.reload()
       if (response.ok) {
         const data = await response.json()
-        const parts = []
         const activeTasks = Array.isArray(data.tasks) ? data.tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
-        if (taskDot) taskDot.hidden = activeTasks.length === 0
         let stateKind = 'online'
+        let subtitle = ''
+        let processingNow = false
+        let stageLabel = ''
         if (!data.agentOnline) {
-          parts.push('暂不可用')
+          subtitle = '暂不可用'
           stateKind = 'offline'
         } else {
           const rt = data.runtime
           if (rt?.phase === 'processing' || rt?.progress?.stage) {
-            parts.push(ACTIVITY_LABELS[rt?.progress?.stage] || '对方正在输入…')
+            stageLabel = ACTIVITY_LABELS[rt?.progress?.stage] || '正在输入…'
+            subtitle = stageLabel
             busy = true
+            processingNow = true
             stateKind = 'busy'
           } else if (rt?.phase === 'collecting' || (rt?.pendingRequests || 0) > 0) {
-            parts.push('正在接收消息…')
+            stageLabel = '正在接收消息…'
+            subtitle = stageLabel
             busy = true
+            processingNow = true
             stateKind = 'busy'
+          } else {
+            const modelBadge = formatModelBadge(rt?.activeModel)
+            subtitle = modelBadge || '在线'
           }
-          if (activeTasks.length) {
-            const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
-            parts.push(waiting ? `${waiting} 个任务待确认` : `${activeTasks.length} 个后台任务挂起`)
-            busy = true
-            if (stateKind === 'online') stateKind = 'busy'
-          }
+          if (activeTasks.length && stateKind === 'online') stateKind = 'busy'
         }
         if (presenceDot) presenceDot.className = 'presence-dot ' + stateKind
         if (activityEl) {
-          activityEl.textContent = parts.length ? parts.join(' · ') : '在线 · 后台空闲'
+          activityEl.textContent = subtitle
           activityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
+        }
+        if (processingNow) {
+          setThinking(true, '法弥拉' + (stageLabel || '正在思考…'))
+        } else if (!awaitingReply) {
+          setThinking(false)
+        } else if (Date.now() > fastPollUntil) {
+          awaitingReply = false
+          setThinking(false)
         }
         if (taskPill && taskPillText) {
           if (!data.agentOnline) {
@@ -697,7 +1015,7 @@ if (byId('compose')) {
       }
     } catch {}
     finally {
-      activityTimer = setTimeout(pollActivity, busy ? 2000 : 6000)
+      activityTimer = setTimeout(pollActivity, busy ? 1800 : 6000)
     }
   }
   pollActivity()
@@ -723,7 +1041,9 @@ if (byId('compose')) {
       input.value = ''
       autoResize()
       statusText('')
-      fastPollUntil = Date.now() + 20000
+      awaitingReply = true
+      setThinking(true, '法弥拉正在思考…')
+      fastPollUntil = Date.now() + 25000
       pollActivity()
     } catch { statusText('发送失败，可重试') }
     finally { button.disabled = input.disabled = false }

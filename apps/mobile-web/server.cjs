@@ -8,9 +8,11 @@ const { Readable } = require('node:stream')
 const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const digest = value => createHash('sha256').update(value).digest()
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
-const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#17212b" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
+const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
-const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6c-.5-.24-1.06.2-.93.74l1.9 6.26c.08.28.32.48.61.51L14 12l-9.02.89c-.29.03-.53.23-.61.51l-1.9 6.26c-.13.54.43.98.93.74Z"/></svg>'
+const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>'
+const ICON_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>'
+const ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>'
 const ICON_CHECK = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.2 8.7 5.3 11.8 11.4 4.8M7.5 11.8 13.8 4.8"/></svg>'
 const ICON_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>'
 const ICON_BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M15 18l-6-6 6-6"/></svg>'
@@ -227,6 +229,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     }
     if (authenticated) {
       const pool = health?.eventPool
+      const modelPool = health?.modelPool
+      const activeProvider = Array.isArray(modelPool?.providers)
+        ? modelPool.providers.find(p => p.id === modelPool.activeProviderId) || modelPool.providers[0]
+        : null
       result.runtime = health ? {
         pendingRequests: Number(health.pendingRequests) || 0,
         sceneActionsEnabled: Boolean(health.sceneActionsEnabled),
@@ -234,6 +240,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
         activeBatchId: pool?.activeBatchId || null,
         progress: pool?.progress || null,
         lastReceipt: pool?.lastReceipt || null,
+        activeModel: modelPool?.activeModel || null,
+        activeProviderLabel: activeProvider?.label || null,
       } : null
       result.tasks = tasksRes && tasksRes.status === 'fulfilled' ? tasksRes.value : null
     }
@@ -261,7 +269,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, origin, previousOrigin
     const offlineNotice = unavailable
       ? '<li class="system-notice" id="offline-notice"><strong>Agent 服务当前不可用</strong><span>后端主程序可能处于离线或重启状态，点击上方头像可查看服务详情。</span><a href="/">重新连接</a></li>'
       : ''
-    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点头像查看状态' : '在线 · 后台空闲'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${messages}</ol><button type="button" id="jump-bottom" class="jump-bottom" hidden>有新消息 ↓</button><div id="toast" class="toast" role="status" hidden></div></div><form id="compose" class="composer"><div class="input-pill"><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea></div><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></form>`
+    const emptyState = !unavailable && !snapshot.messages.length
+      ? `<li class="empty-stage" id="empty-state"><div class="empty-orb" aria-hidden="true">F</div><h2 id="empty-greeting">你好，今天想聊点什么？</h2><p class="empty-sub">随时可以随口聊聊，或把需要联网查证的事丢给后台。</p><div class="empty-chips"><button type="button" class="starter-chip" data-prompt="今天有什么值得关注的动向？">聊聊今日动向</button><button type="button" class="starter-chip" data-prompt="帮我查一下最近一个值得深挖的话题，整理要点给我。">派后台查资料</button><button type="button" class="starter-chip" data-prompt="我最近想理一理手头的计划，陪我一起梳理一下？">一起梳理计划</button></div></li>`
+      : ''
+    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">F<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '后台空闲'}</span></button></div></header><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">当前后台空闲（0 个挂起任务）</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">当前没有挂起中的后台任务。</p></div></section><div class="chat-stage"><ol id="messages" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="quick-menu" class="quick-menu" hidden><button type="button" class="quick-menu-item" id="quick-tasks">查看后台任务</button><a class="quick-menu-item" href="/dashboard">打开服务仪表盘</a></div><form id="compose" class="composer"><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button><textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
     return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
   }
 

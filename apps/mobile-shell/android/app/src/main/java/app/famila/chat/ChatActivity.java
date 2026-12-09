@@ -1,22 +1,59 @@
 package app.famila.chat;
 
 import android.app.Activity;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.*;
 
 public final class ChatActivity extends Activity {
     private WebView web;
     private AppUpdate updater;
+    private void applySystemBarAppearance() {
+        Window window = getWindow();
+        if (window == null) return;
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int barColor = dark ? Color.parseColor("#111318") : Color.WHITE;
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(barColor);
+        window.setNavigationBarColor(barColor);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        applySystemBarAppearance();
         Uri origin = Uri.parse(getString(R.string.mobile_origin));
         FrameLayout root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        root.setBackgroundColor(dark ? Color.parseColor("#111318") : Color.WHITE);
         web = new WebView(this);
+        web.setBackgroundColor(dark ? Color.parseColor("#111318") : Color.WHITE);
         root.addView(web);
         Button retry = new Button(this);
         retry.setText("连接失败，点此重试");

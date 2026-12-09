@@ -45,6 +45,11 @@ test('signed mobile session survives server restart, supports logout, and serves
     if (req.url === '/health') {
       res.end(JSON.stringify({
         status: 'ok', accepting: true, pendingRequests: 2, sceneActionsEnabled: true,
+        modelPool: {
+          activeProviderId: 'gemini-primary',
+          activeModel: 'gemini-4-hydrogen',
+          providers: [{ id: 'gemini-primary', label: 'Google Gemini', model: 'gemini-4-hydrogen' }]
+        },
         eventPool: {
           phase: 'processing', activeBatchId: 'batch-1',
           progress: { stage: 'model_wait', stageStartedAt: Date.now() - 1200, lastProgressAt: Date.now() },
@@ -83,6 +88,8 @@ test('signed mobile session survives server restart, supports logout, and serves
     const status = statusRes.json()
     assert.equal(status.agentOnline, true)
     assert.equal(status.runtime.phase, 'processing')
+    assert.equal(status.runtime.activeModel, 'gemini-4-hydrogen')
+    assert.equal(status.runtime.activeProviderLabel, 'Google Gemini')
     assert.equal(status.tasks.length, 1)
     assert.equal(status.tasks[0].instruction, '搜索周末展览')
 
@@ -96,6 +103,9 @@ test('signed mobile session survives server restart, supports logout, and serves
     assert.equal(chat.statusCode, 200)
     assert.match(chat.body, /href="\/dashboard"/)
     assert.match(chat.body, /class="composer"/)
+    assert.match(chat.body, /class="composer-capsule"/)
+    assert.match(chat.body, /id="thinking-indicator"/)
+    assert.match(chat.body, /id="quick-menu"/)
     assert.match(chat.body, /id="task-pill"/)
     assert.match(chat.body, /id="task-drawer"/)
 
