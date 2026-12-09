@@ -70,6 +70,25 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if (identityFromRequest(req).role !== 'owner') return reply.code(403).send({ error: 'Incidents require owner identity.' })
     return reply.header('Cache-Control', 'no-store').send(await runtime.acknowledgeIncidents!())
   })
+  if (runtime.resolveFailedUserMessage) app.post<{ Params: { id: string }; Body: { resolution?: 'superseded' | 'dismissed' } }>(
+    '/messages/:id/resolve-failed',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            resolution: { type: 'string', enum: ['superseded', 'dismissed'] }
+          }
+        }
+      }
+    },
+    async req => {
+      const { target } = await runtimeFor(req)
+      if (!target.resolveFailedUserMessage) throw Object.assign(new Error('Failed message resolution unavailable.'), { statusCode: 503 })
+      return target.resolveFailedUserMessage(req.params.id, req.body?.resolution ?? 'dismissed')
+    }
+  )
   app.get('/health', async req => {
     if (req.headers['x-famila-health-scope'] === 'public' &&
         !hasIdentityHeaders(req.headers)) return { accepting: runtime.getStatus().accepting }

@@ -234,8 +234,13 @@ async function run() {
     {
       let ackCalls = 0
       let reannounceCalls = []
+      let resolvedFailed = []
+      let admittedEvents = []
       const fakeRuntime = {
         resolveRuntime: async () => fakeRuntime,
+        publishEvents: async events => { admittedEvents.push(...events) },
+        getEvents: async () => ({ events: [], batches: [] }),
+        resolveFailedUserMessage: async (id, resolution) => { resolvedFailed.push({ id, resolution }); return { updated: true } },
         getStatus: () => ({
           accepting: true,
           pendingRequests: 0,
@@ -330,7 +335,30 @@ async function run() {
         assert.ok(chatPage.body.includes('id="select-modal"'))
         assert.ok(chatPage.body.includes('id="quote-bar"'))
         assert.ok(chatPage.body.includes('data-status="failed"'))
+        assert.ok(chatPage.body.includes('msg-unhandled-tag'))
+        assert.equal(chatPage.body.includes('tick-icon'), false)
         assert.ok(chatPage.body.includes('data-meta='))
+
+        // Retry with retryOf supersedes old failed message only after /events succeeds
+        const retryRes = await mobile.inject({
+          method: 'POST',
+          url: '/say',
+          headers: { origin: 'http://127.0.0.1:4320', cookie: ownerCookie, 'content-type': 'application/json' },
+          payload: { id: '11111111-1111-4111-8111-111111111111', text: '下午好', retryOf: 'u1' }
+        })
+        assert.equal(retryRes.statusCode, 202)
+        assert.equal(admittedEvents.length, 1)
+        assert.deepEqual(resolvedFailed[0], { id: 'u1', resolution: 'superseded' })
+
+        // Dismiss endpoint marks failed message as dismissed
+        const dismissRes = await mobile.inject({
+          method: 'POST',
+          url: '/api/messages/u2/dismiss',
+          headers: { origin: 'http://127.0.0.1:4320', cookie: ownerCookie, 'content-type': 'application/json' },
+          payload: {}
+        })
+        assert.equal(dismissRes.statusCode, 200)
+        assert.deepEqual(resolvedFailed[1], { id: 'u2', resolution: 'dismissed' })
 
         const cssRes = await mobile.inject({ method: 'GET', url: '/chat.css' })
         assert.equal(cssRes.statusCode, 200)

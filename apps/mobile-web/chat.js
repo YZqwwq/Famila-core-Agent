@@ -790,6 +790,48 @@ if (byId('compose')) {
   if (msgMenuBackdrop) msgMenuBackdrop.onclick = closeMsgMenu
 
   let resendText = null
+  let dismissFailedItem = null
+  const getLatestUserItem = () => {
+    const allMe = list.querySelectorAll('li.msg.me')
+    return allMe.length ? allMe[allMe.length - 1] : null
+  }
+  const isActionableFailed = item => Boolean(item && item.classList.contains('me') && item.dataset.status === 'failed' && item === getLatestUserItem())
+
+  const positionMsgMenu = anchor => {
+    const rect = anchor.getBoundingClientRect()
+    const menuRect = msgMenu.getBoundingClientRect()
+    const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, rect.left + (rect.width - menuRect.width) / 2))
+    const above = rect.top - menuRect.height - 10
+    const top = above >= 64 ? above : Math.min(window.innerHeight - menuRect.height - 84, rect.bottom + 10)
+    msgMenu.style.left = left + 'px'
+    msgMenu.style.top = Math.max(64, top) + 'px'
+  }
+
+  const openFailedActionMenu = (item, anchor) => {
+    if (!msgMenu || !msgMenuBackdrop || !isActionableFailed(item)) return
+    closeMsgMenu()
+    activeMenuItem = item
+    item.classList.add('pressing')
+    const raw = rawContents.get(item) || ''
+    const addBtn = (label, onClick, extraClass = '') => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'msg-menu-btn' + (extraClass ? ' ' + extraClass : '')
+      btn.textContent = label
+      btn.onclick = async e => {
+        e.stopPropagation()
+        closeMsgMenu()
+        await onClick()
+      }
+      msgMenu.append(btn)
+    }
+    addBtn('重新发送', () => { if (resendText) void resendText(raw, item) })
+    addBtn('删除', () => { if (dismissFailedItem) void dismissFailedItem(item) }, 'danger')
+    msgMenuBackdrop.hidden = false
+    msgMenu.hidden = false
+    positionMsgMenu(anchor)
+  }
+
   const openMsgMenu = (item, bubble, role) => {
     if (!msgMenu || !msgMenuBackdrop) return
     closeMsgMenu()
@@ -811,21 +853,13 @@ if (byId('compose')) {
     addBtn('复制', () => copyText(raw, role === 'me' ? '已复制消息' : '已复制回复'))
     addBtn('引用', () => setQuote(raw))
     addBtn('自由选词', () => openSelectModal(raw))
-    if (role === 'me') {
-      const failed = item.dataset.status === 'failed'
-      addBtn(failed ? '重新发送' : '再发一次', () => {
-        if (resendText) void resendText(raw, item)
-      }, failed ? 'danger' : '')
+    if (role === 'me' && isActionableFailed(item)) {
+      addBtn('重新发送', () => { if (resendText) void resendText(raw, item) })
+      addBtn('删除', () => { if (dismissFailedItem) void dismissFailedItem(item) }, 'danger')
     }
     msgMenuBackdrop.hidden = false
     msgMenu.hidden = false
-    const rect = bubble.getBoundingClientRect()
-    const menuRect = msgMenu.getBoundingClientRect()
-    const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, rect.left + (rect.width - menuRect.width) / 2))
-    const above = rect.top - menuRect.height - 10
-    const top = above >= 64 ? above : Math.min(window.innerHeight - menuRect.height - 84, rect.bottom + 10)
-    msgMenu.style.left = left + 'px'
-    msgMenu.style.top = Math.max(64, top) + 'px'
+    positionMsgMenu(bubble)
   }
 
   const attachLongPress = (item, bubble, role) => {
@@ -866,30 +900,72 @@ if (byId('compose')) {
     if (!item || !item.classList.contains('me')) return
     if (status) item.dataset.status = status
     const failed = item.dataset.status === 'failed'
+    const actionable = failed && item === getLatestUserItem()
     item.classList.toggle('is-failed', failed)
-    let bar = item.querySelector('.msg-fail-bar')
-    if (failed) {
-      if (!bar) {
-        bar = document.createElement('div')
-        bar.className = 'msg-fail-bar'
-        const icon = document.createElement('span')
-        icon.className = 'msg-fail-icon'
-        icon.textContent = '!'
-        const label = document.createElement('span')
-        label.textContent = '处理失败'
-        const retryBtn = document.createElement('button')
-        retryBtn.type = 'button'
-        retryBtn.className = 'msg-retry-btn'
-        retryBtn.textContent = '点击重试'
-        retryBtn.onclick = e => {
-          e.stopPropagation()
-          if (resendText) void resendText(rawContents.get(item) || '', item)
+    item.classList.toggle('is-failed-actionable', actionable)
+
+    const bubble = item.querySelector('.bubble')
+    const meta = item.querySelector('.msg-meta')
+    if (meta) {
+      const tick = meta.querySelector('.tick-icon')
+      const unhandled = meta.querySelector('.msg-unhandled-tag')
+      if (failed) {
+        if (tick) tick.remove()
+        if (!unhandled) {
+          const span = document.createElement('span')
+          span.className = 'msg-unhandled-tag'
+          span.textContent = '未处理'
+          meta.append(span)
         }
-        bar.append(icon, label, retryBtn)
-        item.append(bar)
+      } else {
+        if (unhandled) unhandled.remove()
+        if (!tick) meta.insertAdjacentHTML('beforeend', CHECK_SVG)
       }
-    } else if (bar) {
-      bar.remove()
+    }
+
+    const oldRow = item.querySelector('.msg-me-row')
+    const oldDot = item.querySelector('.msg-fail-dot')
+    const oldHint = item.querySelector('.msg-fail-hint')
+
+    if (actionable && bubble) {
+      let row = oldRow
+      if (!row) {
+        row = document.createElement('div')
+        row.className = 'msg-me-row'
+        bubble.parentNode.insertBefore(row, bubble)
+        row.append(bubble)
+      }
+      if (!oldDot) {
+        const dot = document.createElement('button')
+        dot.type = 'button'
+        dot.className = 'msg-fail-dot'
+        dot.setAttribute('aria-label', '处理失败，点击重试或删除')
+        dot.textContent = '!'
+        dot.onclick = e => {
+          e.stopPropagation()
+          openFailedActionMenu(item, dot)
+        }
+        row.insertBefore(dot, bubble)
+      }
+      if (!oldHint) {
+        const hint = document.createElement('div')
+        hint.className = 'msg-fail-hint'
+        hint.textContent = '未发出 · 点 ! 重试或删除'
+        item.append(hint)
+      }
+    } else {
+      if (oldDot) oldDot.remove()
+      if (oldHint) oldHint.remove()
+      if (oldRow && bubble) {
+        oldRow.parentNode.insertBefore(bubble, oldRow)
+        oldRow.remove()
+      }
+    }
+  }
+
+  const refreshLatestUserFailureControls = () => {
+    for (const item of list.querySelectorAll('li.msg.me')) {
+      syncUserFailureUi(item)
     }
   }
 
@@ -1012,9 +1088,9 @@ if (byId('compose')) {
         item.append(buildFamilaActions(item, created, parsedMeta))
       } else if (bubble) {
         attachUserCopyHandler(item, bubble)
-        syncUserFailureUi(item, item.dataset.status)
       }
     }
+    refreshLatestUserFailureControls()
   }
 
   const append = (role, id, content, created = Date.now(), forceScroll = false, extra = {}) => {
@@ -1022,6 +1098,7 @@ if (byId('compose')) {
     if (seen.has(key)) {
       if (role === 'me' && extra.status) {
         syncUserFailureUi(itemsByKey.get(key), extra.status)
+        refreshLatestUserFailureControls()
       }
       return false
     }
@@ -1073,6 +1150,7 @@ if (byId('compose')) {
     }
 
     list.append(node)
+    if (role === 'me') refreshLatestUserFailureControls()
     if (shouldStick) scrollToBottom(false)
     else if (jumpBtn) {
       jumpBtn.hidden = false
@@ -1439,6 +1517,14 @@ if (byId('compose')) {
   if (pending && seen.has('me/' + pending.id)) { pending = null; draft.clear() }
   if (pending) { input.value = pending.text; autoResize() }
 
+  const removeUserItem = item => {
+    if (!item) return
+    const id = item.dataset.id
+    if (id) itemsByKey.delete('me/' + id)
+    item.remove()
+    refreshLatestUserFailureControls()
+  }
+
   const sendPayload = async (payload, failedSourceItem = null) => {
     const response = await post('/say', payload)
     if (response.status === 401) return location.reload()
@@ -1450,7 +1536,7 @@ if (byId('compose')) {
       return false
     }
     if (!response.ok) throw Error()
-    if (failedSourceItem) syncUserFailureUi(failedSourceItem, 'retried')
+    if (failedSourceItem) removeUserItem(failedSourceItem)
     append('me', payload.id, payload.text, Date.now(), true, { status: 'queued' })
     statusText('')
     awaitingReply = true
@@ -1463,16 +1549,34 @@ if (byId('compose')) {
 
   resendText = async (rawText, sourceItem) => {
     const clean = String(rawText || '').trim()
-    if (!clean || button.disabled) return
+    if (!clean || button.disabled || !isActionableFailed(sourceItem)) return
     button.disabled = input.disabled = true
     try {
-      const ok = await sendPayload({ id: crypto.randomUUID(), text: clean }, sourceItem)
+      const retryOf = sourceItem?.dataset?.id
+      const ok = await sendPayload({ id: crypto.randomUUID(), text: clean, ...(retryOf ? { retryOf } : {}) }, sourceItem)
       if (ok) showToast('已重新发送')
     } catch {
       showToast('重试发送失败，请稍后再试')
     } finally {
       button.disabled = false
       input.disabled = false
+    }
+  }
+
+  dismissFailedItem = async sourceItem => {
+    const id = sourceItem?.dataset?.id
+    if (!id || button.disabled || !isActionableFailed(sourceItem)) return
+    button.disabled = true
+    try {
+      const r = await post('/api/messages/' + encodeURIComponent(id) + '/dismiss', {})
+      if (r.status === 401) return location.reload()
+      if (!r.ok) throw Error()
+      removeUserItem(sourceItem)
+      showToast('已删除失败消息')
+    } catch {
+      showToast('删除失败，请稍后再试')
+    } finally {
+      button.disabled = false
     }
   }
 

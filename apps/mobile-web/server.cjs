@@ -414,6 +414,17 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const text = await response.text()
     return res.code(response.ok ? 200 : response.status).type('application/json').send(text || '{}')
   })
+  app.post('/api/messages/:id/dismiss', async (req, res) => {
+    const msgId = String(req.params.id || '').trim()
+    if (!msgId || msgId.length > 128) return res.code(400).send({ error: 'Invalid message id' })
+    const response = await upstream('/messages/' + encodeURIComponent(msgId) + '/resolve-failed', {
+      method: 'POST',
+      body: JSON.stringify({ resolution: 'dismissed' }),
+      signal: AbortSignal.timeout(8000)
+    }, req.identity)
+    const text = await response.text()
+    return res.code(response.ok ? 200 : response.status).type('application/json').send(text || '{}')
+  })
 
   async function renderChatPage(req, res) {
     let snapshot = null
@@ -427,7 +438,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const isMe = m.role === 'user'
       const msgStatus = isMe && typeof m.status === 'string' ? m.status : ''
       const metaAttr = !isMe && isOwner && m.meta ? ' data-meta="' + escape(JSON.stringify(m.meta)) + '"' : ''
-      return '<li class="msg ' + (isMe ? 'me' : 'famila') + (msgStatus === 'failed' ? ' is-failed' : '') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"' + (msgStatus ? ' data-status="' + escape(msgStatus) + '"' : '') + metaAttr + '><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + (isMe ? ICON_CHECK : '') + '</span></div></li>'
+      const meMark = !isMe ? '' : (msgStatus === 'failed' ? '<span class="msg-unhandled-tag">未处理</span>' : ICON_CHECK)
+      return '<li class="msg ' + (isMe ? 'me' : 'famila') + (msgStatus === 'failed' ? ' is-failed' : '') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"' + (msgStatus ? ' data-status="' + escape(msgStatus) + '"' : '') + metaAttr + '><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + meMark + '</span></div></li>'
     }).join('')
     const offlineNotice = unavailable
       ? '<li class="system-notice" id="offline-notice"><strong>Agent 服务当前不可用</strong><span>后端主程序可能处于离线或重启状态，点击上方头像可查看服务详情。</span><a href="/">重新连接</a></li>'
@@ -467,8 +479,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
 
   app.post('/say', async (req, res) => {
-    const { id, text } = req.body || {}
+    const { id, text, retryOf } = req.body || {}
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) || typeof text !== 'string' || !text.trim() || text.length > 16000) return res.code(400).send()
+    const cleanRetryOf = typeof retryOf === 'string' && retryOf.trim() && retryOf.trim().length <= 128 ? retryOf.trim() : null
     if (legacy) {
       const response = await upstream('/messages', { method: 'POST', body: JSON.stringify({ requestId: id, text }), signal: AbortSignal.timeout(15000) }, req.identity)
       await response.body?.cancel()
@@ -487,6 +500,16 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       return res.code(429).send({ error: msg })
     }
     await response.body?.cancel()
+    if (response.ok && cleanRetryOf) {
+      try {
+        const sup = await upstream('/messages/' + encodeURIComponent(cleanRetryOf) + '/resolve-failed', {
+          method: 'POST',
+          body: JSON.stringify({ resolution: 'superseded' }),
+          signal: AbortSignal.timeout(5000)
+        }, req.identity)
+        await sup.body?.cancel()
+      } catch {}
+    }
     return res.code(response.ok ? 202 : 503).send()
   })
 

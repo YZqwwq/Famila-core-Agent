@@ -25,6 +25,7 @@ export interface AgentRuntime {
   reannounceTask?(id: string): Promise<unknown>
   listIncidents?(limit?: number): Promise<unknown>
   acknowledgeIncidents?(): Promise<unknown>
+  resolveFailedUserMessage?(clientId: string, resolution: 'superseded' | 'dismissed'): Promise<{ updated: boolean }>
   workbench?(patch?: Record<string, string>): Promise<unknown>
   updateUserPortrait?(patch: Record<string, unknown>): Promise<unknown>
   reflectUserPortrait?(force?: boolean): Promise<unknown>

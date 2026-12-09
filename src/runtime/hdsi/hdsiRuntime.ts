@@ -416,6 +416,20 @@ export class HdsiRuntime implements AgentRuntime {
     return this.incidents ? this.incidents.acknowledgeAll() : { acknowledged: 0 }
   }
 
+  async resolveFailedUserMessage(clientId: string, resolution: 'superseded' | 'dismissed') {
+    const cleanId = String(clientId ?? '').trim()
+    if (!cleanId || cleanId.length > 128) throw Object.assign(new Error('Invalid message id.'), { statusCode: 400 })
+    if (resolution !== 'superseded' && resolution !== 'dismissed') {
+      throw Object.assign(new Error('Invalid resolution.'), { statusCode: 400 })
+    }
+    const res = await this.db.run(
+      `UPDATE inbox SET status=? WHERE client_id=? AND status='failed'${this.pool ? " AND kind='user_message'" : ''}`,
+      resolution,
+      cleanId
+    )
+    return { updated: Number(res?.changes ?? 0) > 0 }
+  }
+
   sendMessage(input: { text: string; requestId?: string }, emit?: (chunk: StreamChunk) => void): Promise<void> {
     this.portrait?.noteUserActivity()
     if (this.pool) return this.sendEvent({ id: input.requestId?.trim() || randomUUID(), type: 'user_message', source: 'user', payload: { text: input.text } }, emit)
@@ -794,7 +808,7 @@ export class HdsiRuntime implements AgentRuntime {
   async getChatSnapshot() {
     const rows = await this.db.all(`WITH messages AS (
       SELECT client_id AS id, text AS content, created, rowid AS seq, 'user' AS role, status, NULL AS meta
-      FROM inbox ${this.pool ? "WHERE kind='user_message'" : ''} ORDER BY rowid DESC LIMIT 80
+      FROM inbox WHERE ${this.pool ? "kind='user_message' AND " : ''}status NOT IN ('superseded','dismissed') ORDER BY rowid DESC LIMIT 80
     ), replies AS (
       SELECT CAST(rowid AS TEXT) AS id, content, created, rowid AS seq, 'assistant' AS role, 'completed' AS status, ${this.pool ? 'meta' : 'NULL AS meta'}
       FROM outbox ORDER BY rowid DESC LIMIT 80
