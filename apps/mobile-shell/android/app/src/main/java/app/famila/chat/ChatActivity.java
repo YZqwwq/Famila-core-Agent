@@ -3,9 +3,12 @@ package app.famila.chat;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.net.Uri;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -19,6 +22,10 @@ public final class ChatActivity extends Activity {
 
     private boolean isDarkMode() {
         return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
     private void applySystemBarAppearance() {
@@ -41,20 +48,80 @@ public final class ChatActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         Uri origin = Uri.parse(getString(R.string.mobile_origin));
+        boolean dark = isDarkMode();
+        int bgColor = dark ? Color.parseColor("#111318") : Color.WHITE;
+        int inkColor = dark ? Color.parseColor("#F3F5F8") : Color.parseColor("#111318");
+        int mutedColor = dark ? Color.parseColor("#8B94A3") : Color.parseColor("#727986");
+        int pillBg = dark ? Color.parseColor("#F3F5F8") : Color.parseColor("#111318");
+        int pillInk = dark ? Color.parseColor("#111318") : Color.WHITE;
+
         FrameLayout root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
-        int bg = isDarkMode() ? Color.parseColor("#111318") : Color.WHITE;
-        root.setBackgroundColor(bg);
+        root.setBackgroundColor(bgColor);
+
         web = new WebView(this);
-        web.setBackgroundColor(bg);
-        root.addView(web);
-        Button retry = new Button(this);
-        retry.setText("连接失败，点此重试");
-        root.addView(retry, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        web.setBackgroundColor(bgColor);
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+
+        // Minimal modern splash & error overlay: calm brand orb on cold launch, clean retry pill only on failure.
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(bgColor);
+        overlay.setPadding(dp(32), dp(32), dp(32), dp(32));
+
+        TextView brandOrb = new TextView(this);
+        brandOrb.setText("F");
+        brandOrb.setTextColor(Color.WHITE);
+        brandOrb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        brandOrb.setTypeface(Typeface.DEFAULT_BOLD);
+        brandOrb.setGravity(Gravity.CENTER);
+        GradientDrawable orbBg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[] { Color.parseColor("#5C7CFA"), Color.parseColor("#3B5BDB"), Color.parseColor("#6741D9") }
+        );
+        orbBg.setCornerRadius(dp(18));
+        brandOrb.setBackground(orbBg);
+        LinearLayout.LayoutParams orbParams = new LinearLayout.LayoutParams(dp(56), dp(56));
+        overlay.addView(brandOrb, orbParams);
+
+        TextView errorMsg = new TextView(this);
+        errorMsg.setTextColor(mutedColor);
+        errorMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        errorMsg.setGravity(Gravity.CENTER);
+        errorMsg.setVisibility(View.GONE);
+        LinearLayout.LayoutParams msgParams = new LinearLayout.LayoutParams(-2, -2);
+        msgParams.topMargin = dp(16);
+        overlay.addView(errorMsg, msgParams);
+
+        TextView retryPill = new TextView(this);
+        retryPill.setText("重新连接");
+        retryPill.setTextColor(pillInk);
+        retryPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        retryPill.setTypeface(Typeface.DEFAULT_BOLD);
+        retryPill.setGravity(Gravity.CENTER);
+        retryPill.setPadding(dp(22), dp(10), dp(22), dp(10));
+        GradientDrawable pillBgDrawable = new GradientDrawable();
+        pillBgDrawable.setColor(pillBg);
+        pillBgDrawable.setCornerRadius(dp(999));
+        retryPill.setBackground(pillBgDrawable);
+        retryPill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(-2, -2);
+        pillParams.topMargin = dp(14);
+        overlay.addView(retryPill, pillParams);
+
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         root.post(this::applySystemBarAppearance);
-        retry.setText("正在连接 Famila…");
-        retry.setOnClickListener(v -> { retry.setText("正在连接 Famila…"); web.loadUrl(origin.toString()); });
+
+        retryPill.setOnClickListener(v -> {
+            errorMsg.setVisibility(View.GONE);
+            retryPill.setVisibility(View.GONE);
+            overlay.setAlpha(1f);
+            overlay.setVisibility(View.VISIBLE);
+            web.loadUrl(origin.toString());
+        });
+
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -64,28 +131,54 @@ public final class ChatActivity extends Activity {
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " FamilaAndroid/ManualUpdate");
         web.setWebViewClient(new WebViewClient() {
             private boolean failed;
-            private final Runnable timeout = () -> showError("连接超时");
+            private boolean hasLoadedOnce;
+            private final Runnable timeout = () -> showError("连接超时，请检查网络");
+
+            private void hideOverlay() {
+                if (overlay.getVisibility() != View.VISIBLE) return;
+                overlay.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+                    overlay.setVisibility(View.GONE);
+                    overlay.setAlpha(1f);
+                }).start();
+            }
+
             private void showError(String message) {
                 failed = true;
                 web.removeCallbacks(timeout);
-                retry.setText(message + "，点此重试");
-                retry.setVisibility(View.VISIBLE);
+                overlay.animate().cancel();
+                overlay.setAlpha(1f);
+                overlay.setVisibility(View.VISIBLE);
+                errorMsg.setText(message);
+                errorMsg.setVisibility(View.VISIBLE);
+                retryPill.setVisibility(View.VISIBLE);
             }
+
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 failed = false;
-                retry.setText("正在连接 Famila…");
-                retry.setVisibility(View.VISIBLE);
+                errorMsg.setVisibility(View.GONE);
+                retryPill.setVisibility(View.GONE);
+                // Show calm minimal orb only on cold start (not during normal in-app page switches).
+                if (!hasLoadedOnce) {
+                    overlay.setAlpha(1f);
+                    overlay.setVisibility(View.VISIBLE);
+                }
                 web.removeCallbacks(timeout);
                 web.postDelayed(timeout, 20000);
             }
+
             @Override public void onPageCommitVisible(WebView view, String url) {
                 web.removeCallbacks(timeout);
-                if (!failed) retry.setVisibility(View.GONE);
+                if (!failed) {
+                    hasLoadedOnce = true;
+                    hideOverlay();
+                }
             }
+
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, android.net.http.SslError error) {
                 handler.cancel();
-                showError("安全连接失败，请检查设备时间及应用版本");
+                showError("安全连接失败，请检查设备时间或更新版本");
             }
+
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 boolean foreign = !"https".equals(url.getScheme()) || !origin.getHost().equalsIgnoreCase(url.getHost()) ||
@@ -96,8 +189,9 @@ public final class ChatActivity extends Activity {
                 }
                 return foreign;
             }
+
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showError("连接失败（" + error.getErrorCode() + "）");
+                if (request.isForMainFrame()) showError("无法连接服务（" + error.getErrorCode() + "）");
             }
         });
         web.loadUrl(origin.toString());
