@@ -503,12 +503,20 @@ if (byId('dashboard')) {
           try {
             const r = await post('/api/incidents/ack', {})
             if (r.ok) refreshStatus(true)
-          } catch {}
+            else ackBtn.textContent = '写入失败，重试'
+          } catch { ackBtn.textContent = '写入失败，重试' }
           finally { ackBtn.disabled = false }
         }
         headRow.append(ackBtn)
       }
       incSection.append(headRow)
+      if (inc.persistenceError) {
+        const warn = document.createElement('p')
+        warn.className = 'task-summary'
+        warn.style.color = 'var(--danger)'
+        warn.textContent = inc.persistenceError
+        incSection.append(warn)
+      }
       const list = Array.isArray(inc.recent) ? inc.recent : []
       if (!list.length) {
         const empty = document.createElement('p')
@@ -526,9 +534,10 @@ if (byId('dashboard')) {
           const title = document.createElement('span')
           title.className = 'task-title'
           title.textContent = `[${INCIDENT_CATEGORY_LABELS[item.category] || item.category}] ${item.title}`
+          const outcome = item.outcome || (item.recovered ? 'recovered' : 'failed')
           const badge = document.createElement('span')
-          badge.className = `badge ${item.recovered ? 'badge-completed' : 'badge-failed'}`
-          badge.textContent = item.recovered ? '已兜底' : '未恢复'
+          badge.className = `badge ${outcome === 'recovered' ? 'badge-completed' : (outcome === 'retrying' ? 'badge-waiting_confirmation' : 'badge-failed')}`
+          badge.textContent = outcome === 'recovered' ? '已恢复' : (outcome === 'retrying' ? '待重试' : '最终失败')
           head.append(title, badge)
           li.append(head)
           const p = document.createElement('p')
@@ -682,7 +691,8 @@ if (byId('dashboard')) {
           try {
             const r = await post('/api/incidents/ack', {})
             if (r.ok) refreshStatus(true)
-          } catch {}
+            else ackBtn.textContent = '写入失败，重试'
+          } catch { ackBtn.textContent = '写入失败，重试' }
           finally { ackBtn.disabled = false }
           return
         }
@@ -1456,12 +1466,13 @@ if (byId('compose')) {
     if (!clean || button.disabled) return
     button.disabled = input.disabled = true
     try {
-      await sendPayload({ id: crypto.randomUUID(), text: clean }, sourceItem)
-      showToast('已重新发送')
+      const ok = await sendPayload({ id: crypto.randomUUID(), text: clean }, sourceItem)
+      if (ok) showToast('已重新发送')
     } catch {
       showToast('重试发送失败，请稍后再试')
     } finally {
-      button.disabled = input.disabled = false
+      button.disabled = false
+      input.disabled = false
     }
   }
 

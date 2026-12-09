@@ -49,6 +49,7 @@ export type UserPortraitOptions = {
   isIdle?: () => boolean
   hasPoolColumns?: boolean
   onError?: (errorMessage: string) => void
+  onSuccess?: () => void
 }
 
 export const DEFAULT_PORTRAIT_MIN_TURNS = 50
@@ -171,6 +172,7 @@ export class UserPortraitManager {
   private readonly isIdleCheck: () => boolean
   private readonly hasPoolColumns: boolean
   private readonly onError?: (errorMessage: string) => void
+  private readonly onSuccess?: () => void
   private readonly cache = new Map<string, UserPortraitRecord>()
   private timer?: ReturnType<typeof setInterval>
   private inFlight?: Promise<UserPortraitStatus>
@@ -195,6 +197,7 @@ export class UserPortraitManager {
     this.isIdleCheck = options.isIdle ?? (() => true)
     this.hasPoolColumns = options.hasPoolColumns ?? true
     this.onError = options.onError
+    this.onSuccess = options.onSuccess
     this.lastUserActivityAt = this.now()
   }
 
@@ -422,6 +425,7 @@ export class UserPortraitManager {
           lastError: null
         })
         this.retryAfterAt = 0
+        try { this.onSuccess?.() } catch {}
         return this.getStatus(userKey)
       } catch (error) {
         const message = (error instanceof Error ? error.message : String(error)).slice(0, 160)

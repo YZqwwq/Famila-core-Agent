@@ -181,7 +181,7 @@ export class HdsiRuntime implements AgentRuntime {
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
         await this.pool.initialize(!!stage)
         this.incidents = new IncidentLog(this.db)
-        await this.incidents.initialize()
+        await this.incidents.initialize(!!stage)
         this.tasks = new TaskCoordinator(this.db, this.pool, id => {
           this.pending.add(id)
           this.scheduleBatch(0)
@@ -189,11 +189,12 @@ export class HdsiRuntime implements AgentRuntime {
           if (info.status === 'failed') {
             void this.incidents?.record({
               category: 'subagent_failure',
+              scope: 'subagent_task',
+              outcome: 'failed',
               severity: 'error',
               source: 'background-work',
               title: '后台子代理任务执行失败',
               detail: `${info.instruction.slice(0, 60)}${info.summary ? `：${info.summary.slice(0, 120)}` : ''}`,
-              recovered: false,
               relatedId: info.id,
             })
           }
@@ -204,7 +205,7 @@ export class HdsiRuntime implements AgentRuntime {
         this.reannounceTask = this.tasks.reannounce.bind(this.tasks)
       } else {
         this.incidents = new IncidentLog(this.db)
-        await this.incidents.initialize()
+        await this.incidents.initialize(!!stage)
       }
     } catch (error) { await this.db.close(); throw error }
   }
@@ -221,6 +222,8 @@ export class HdsiRuntime implements AgentRuntime {
         this.modelPool.onFailover(event => {
           void this.incidents?.record({
             category: 'model_failover',
+            scope: 'primary_model',
+            outcome: 'recovered',
             severity: 'warn',
             source: event.semantic ? 'scene-gateway' : 'model-pool',
             title: event.semantic ? '主模型语义异常，已自动切换备用通道' : '主模型请求异常，已自动切换备用通道',
@@ -229,11 +232,10 @@ export class HdsiRuntime implements AgentRuntime {
             providerTo: event.toProviderId,
             modelFrom: event.fromModel,
             modelTo: event.toModel,
-            recovered: true,
           })
         }),
         this.modelPool.onPrimarySuccess(() => {
-          this.incidents?.notePrimarySuccess()
+          this.incidents?.noteScopeSuccess('primary_model')
         })
       )
     }
@@ -249,12 +251,16 @@ export class HdsiRuntime implements AgentRuntime {
         onError: message => {
           void this.incidents?.record({
             category: 'background_task',
+            scope: 'user_portrait',
+            outcome: 'retrying',
             severity: 'warn',
             source: 'user-portrait',
-            title: '空闲用户画像整理失败（已自动退避）',
+            title: '空闲用户画像整理失败（已进入退避重试）',
             detail: message,
-            recovered: true,
           })
+        },
+        onSuccess: () => {
+          void this.incidents?.markRecoveredByScope('user_portrait', 'user-portrait')
         },
         isIdle: portraitOpts.isIdle ?? (() =>
           this.accepting && !this.childError && !this.stopping
@@ -531,12 +537,13 @@ export class HdsiRuntime implements AgentRuntime {
           for (const event of batch.events) this.pending.add(event.id)
           void this.incidents?.record({
             category: 'subagent_receipt_retry',
+            scope: 'subagent_receipt',
+            outcome: 'retrying',
             severity: 'warn',
             source: 'event-batch',
             title: `后台任务回执消化失败，将在 ${Math.round(nextDelay / 1000)} 秒后第 ${attempts + 1} 次重试`,
             detail: String(frame.error),
-            recovered: true,
-            relatedId: batch.id,
+            relatedId: retryKey,
           })
           this.progress = undefined
           this.activeBatch = undefined
@@ -546,28 +553,35 @@ export class HdsiRuntime implements AgentRuntime {
         this.receiptRetries.delete(retryKey)
         void this.incidents?.record({
           category: 'subagent_failure',
+          scope: 'subagent_receipt',
+          outcome: 'failed',
           severity: 'error',
           source: 'event-batch',
           title: '后台任务回执多次消化失败',
           detail: `主心智未能读取后台成果（${String(frame.error).slice(0, 120)}），可在后台任务面板查看摘要或点击「让 Famila 读取」。`,
-          recovered: false,
-          relatedId: batch.id,
+          relatedId: retryKey,
         })
       } else if (frame.error) {
         const activeProvider = this.modelPool?.getStatus().providers.find(p => p.id === this.modelPool?.getStatus().activeProviderId)
         void this.incidents?.record({
           category: 'mind_failure',
+          scope: 'primary_model',
+          outcome: 'failed',
           severity: 'error',
           source: 'scene-gateway',
           title: '主心智处理消息失败（未能回复）',
           detail: String(frame.error),
           providerFrom: activeProvider?.id ?? null,
           modelFrom: activeProvider?.model ?? null,
-          recovered: false,
           relatedId: batch.id,
         })
       } else if (retryKey) {
-        this.receiptRetries.delete(retryKey)
+        const hadRetry = this.receiptRetries.delete(retryKey)
+        if (hadRetry) {
+          void this.incidents?.markRecoveredByRelated(retryKey, 'subagent_receipt')
+        } else {
+          this.incidents?.noteScopeSuccess('subagent_receipt')
+        }
       }
 
       await this.pool!.settle(batch, frame.error)

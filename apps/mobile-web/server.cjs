@@ -133,12 +133,20 @@ function renderDashboardDetails(status) {
     const inc = status.incidents
     const list = Array.isArray(inc.recent) ? inc.recent : []
     const ackBtn = inc.unreadCount > 0 ? '<button type="button" class="mini-btn" id="ack-incidents-btn">全部已阅</button>' : ''
+    const persistWarn = inc.persistenceError
+      ? `<p class="task-summary" style="color:var(--danger)">${escape(inc.persistenceError)}</p>`
+      : ''
     const incBody = !list.length
       ? '<p class="empty">近期没有模型切换或异常记录，系统运行稳定。</p>'
       : '<ul class="incident-list">' + list.slice(0, 12).map(item => {
           const cat = INCIDENT_CATEGORY_LABELS[item.category] || item.category
           const time = item.created ? formatClockFull(item.created) : ''
-          const stateBadge = item.recovered ? '<span class="badge badge-completed">已兜底</span>' : '<span class="badge badge-failed">未恢复</span>'
+          const outcome = item.outcome || (item.recovered ? 'recovered' : 'failed')
+          const stateBadge = outcome === 'recovered'
+            ? '<span class="badge badge-completed">已恢复</span>'
+            : outcome === 'retrying'
+              ? '<span class="badge badge-waiting_confirmation">待重试</span>'
+              : '<span class="badge badge-failed">最终失败</span>'
           const routeInfo = item.modelFrom && item.modelTo ? `${item.modelFrom} → ${item.modelTo}` : (item.modelFrom || '')
           return `<li class="incident-item ${item.acknowledged ? 'acked' : 'unread'} severity-${escape(item.severity)}">
             <div class="task-head"><span class="task-title">[${escape(cat)}] ${escape(item.title)}</span>${stateBadge}</div>
@@ -146,7 +154,7 @@ function renderDashboardDetails(status) {
             <div class="task-meta">${routeInfo ? `<span>${escape(routeInfo)}</span>` : ''}${time ? `<span>${escape(time)}</span>` : ''}</div>
           </li>`
         }).join('') + '</ul>'
-    incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${incBody}</section>`
+    incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${persistWarn}${incBody}</section>`
   }
 
   const tasks = status.tasks

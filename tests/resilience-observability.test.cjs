@@ -72,7 +72,9 @@ async function run() {
         { id: 'gemini-primary', label: 'Google Gemini', kind: 'google', baseURL: geminiSrv.baseURL, apiKey: 'g', model: 'gemini-4-hydrogen', priority: 1, reasoningEffort: 'low' },
         { id: 'qwen-fallback', label: 'Qwen (DashScope)', kind: 'dashscope', baseURL: qwenSrv.baseURL, apiKey: 'q', model: 'qwen3.8-max', priority: 2, enableThinking: false }
       ])
+      let primarySuccessCount = 0
       pool.onFailover(ev => failoverEvents.push(ev))
+      pool.onPrimarySuccess(() => primarySuccessCount++)
       const gateway = new SceneGateway({}, path.join(tmpDir, 'semantic-gw.sqlite'), { tools: [] }, undefined, undefined, undefined, pool)
       try {
         const conn = await gateway.start()
@@ -94,6 +96,7 @@ async function run() {
         assert.equal(parsed.interaction.reply.content, '备用通道接管成功')
         assert.equal(geminiHits, 2) // 1 initial + 1 self-correction attempt, then semantic failover
         assert.equal(qwenHits, 1)
+        assert.equal(primarySuccessCount, 0) // HTTP 200 with invalid JSON MUST NOT reset primary streak!
         assert.equal(failoverEvents.length, 1)
         assert.equal(failoverEvents[0].semantic, true)
         assert.equal(failoverEvents[0].fromModel, 'gemini-4-hydrogen')
@@ -110,32 +113,73 @@ async function run() {
       }
     }
 
-    // 2. Durable IncidentLog persistence, threshold alert, redaction, and acknowledgeAll.
+    // 2. Durable IncidentLog: 3-state outcomes, per-scope streaks, ack preserves ongoing fault streak, and DB errors surface visibly.
     {
       const dbPath = path.join(tmpDir, 'incidents.sqlite')
       const db = HdsiDatabase.sqlite(dbPath)
       try {
         const log = new IncidentLog(db)
-        await log.initialize()
-        await log.record({ category: 'model_failover', source: 'model-pool', title: '切换1', detail: 'Bearer secret-token-123 failed', modelFrom: 'gemini-4-hydrogen', modelTo: 'qwen3.8-max', recovered: true })
-        await log.record({ category: 'model_failover', source: 'model-pool', title: '切换2', detail: 'timeout', modelFrom: 'gemini-4-hydrogen', modelTo: 'qwen3.8-max', recovered: true })
+        await log.initialize(false)
+        await log.record({ category: 'model_failover', scope: 'primary_model', outcome: 'recovered', source: 'scene-gateway', title: '切换1', detail: 'Bearer secret-token-123 failed', modelFrom: 'gemini-4-hydrogen', modelTo: 'qwen3.8-max' })
+        await log.record({ category: 'model_failover', scope: 'primary_model', outcome: 'recovered', source: 'scene-gateway', title: '切换2', detail: 'timeout', modelFrom: 'gemini-4-hydrogen', modelTo: 'qwen3.8-max' })
+        // Unrelated module retrying must NOT bump primary_model streak and must report outcome='retrying' (recovered=false)
+        await log.record({ category: 'subagent_receipt_retry', scope: 'subagent_receipt', outcome: 'retrying', source: 'event-batch', title: '回执待重试', detail: 'transient error', relatedId: 'rk-1' })
+        await log.record({ category: 'background_task', scope: 'user_portrait', outcome: 'retrying', source: 'user-portrait', title: '画像退避重试', detail: 'network blip' })
+        assert.equal(log.getSummary().consecutivePrimaryFailures, 2)
+        assert.equal(log.getSummary().retryingCount, 2)
         assert.equal(log.getSummary().alertActive, false)
-        await log.record({ category: 'mind_failure', source: 'scene-gateway', title: '主心智失败', detail: 'AIzaSySecretKey12345678901234567', recovered: false })
+
+        // 3rd primary failure triggers alert
+        await log.record({ category: 'mind_failure', scope: 'primary_model', outcome: 'failed', source: 'scene-gateway', title: '主心智失败', detail: 'AIzaSySecretKey12345678901234567' })
         const sum = log.getSummary()
-        assert.equal(sum.unreadCount, 3)
+        assert.equal(sum.unreadCount, 5)
         assert.equal(sum.unresolvedCount, 1)
+        assert.equal(sum.consecutivePrimaryFailures, 3)
         assert.equal(sum.alertActive, true)
         assert.ok(sum.recent[0].detail.includes('AIza[redacted]'))
-        assert.ok(sum.recent[2].detail.includes('Bearer [redacted]'))
+        assert.ok(sum.recent[4].detail.includes('Bearer [redacted]'))
+
+        // Real recovery flips retrying -> recovered and clears only that scope's streak
+        await log.markRecoveredByRelated('rk-1', 'subagent_receipt')
+        assert.equal(log.getSummary().retryingCount, 1)
+        assert.equal(log.getSummary().consecutiveFailuresByScope.subagent_receipt, undefined)
+        assert.equal(log.getSummary().consecutiveFailuresByScope.user_portrait, 1)
+        await log.markRecoveredByScope('user_portrait', 'user-portrait')
+        assert.equal(log.getSummary().retryingCount, 0)
+        assert.equal(log.getSummary().consecutiveFailuresByScope.user_portrait, undefined)
 
         const reloaded = new IncidentLog(db)
-        await reloaded.initialize()
-        assert.equal((await reloaded.list(10)).length, 3)
+        await reloaded.initialize(false)
+        const persisted = await reloaded.list(10)
+        assert.equal(persisted.length, 5)
+        assert.equal(persisted.find(i => i.relatedId === 'rk-1').outcome, 'recovered')
 
+        // Acknowledge mutes the reminder banner WITHOUT erasing ongoing primary_model streak!
         const acked = await log.acknowledgeAll()
-        assert.equal(acked.acknowledged, 3)
+        assert.equal(acked.acknowledged, 5)
         assert.equal(log.getSummary().unreadCount, 0)
         assert.equal(log.getSummary().alertActive, false)
+        assert.equal(log.getSummary().consecutivePrimaryFailures, 3)
+
+        // One more primary failure immediately continues streak to 4 and re-triggers alert!
+        await log.record({ category: 'model_failover', scope: 'primary_model', outcome: 'recovered', source: 'scene-gateway', title: '切换4', detail: 'still failing', modelFrom: 'gemini-4-hydrogen', modelTo: 'qwen3.8-max' })
+        assert.equal(log.getSummary().consecutivePrimaryFailures, 4)
+        assert.equal(log.getSummary().alertActive, true)
+
+        // Only validated primary success resets primary streak
+        log.noteScopeSuccess('primary_model')
+        assert.equal(log.getSummary().consecutivePrimaryFailures, 0)
+
+        // DB persistence error on acknowledgeAll MUST throw and expose persistenceError visibly
+        const brokenDb = {
+          run: async () => { throw new Error('disk full') },
+          all: async () => []
+        }
+        const brokenLog = new IncidentLog(brokenDb)
+        brokenLog.ready = true
+        await assert.rejects(() => brokenLog.acknowledgeAll(), /disk full/)
+        assert.ok(brokenLog.getSummary().persistenceError.includes('disk full'))
+        assert.equal(brokenLog.getSummary().alertActive, true)
       } finally {
         await db.close()
       }
@@ -312,6 +356,14 @@ async function run() {
 
         const testerAck = await mobile.inject({ method: 'POST', url: '/api/incidents/ack', headers: { origin: 'http://127.0.0.1:4320', cookie: testerCookie } })
         assert.equal(testerAck.statusCode, 403)
+
+        // Verify mobile retry toast checks sendPayload() boolean return & workbench includes incident card
+        const chatJs = fs.readFileSync(path.join(__dirname, '../apps/mobile-web/chat.js'), 'utf8')
+        assert.ok(chatJs.includes("if (ok) showToast('已重新发送')"))
+        const workbenchHtml = fs.readFileSync(path.join(__dirname, '../resources/workbench.html'), 'utf8')
+        assert.ok(workbenchHtml.includes('最近异常与容灾切换'))
+        assert.ok(workbenchHtml.includes('/incidents/ack'))
+        assert.ok(workbenchHtml.includes('待重试'))
       } finally {
         await mobile.close()
         await core.close()

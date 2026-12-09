@@ -527,6 +527,18 @@ export class ModelProviderPool {
     this.failoverCount++
   }
 
+  /**
+   * Confirm that the primary provider completed a semantically valid turn (not merely HTTP 200).
+   * Callers such as SceneGateway invoke this only after output validation succeeds.
+   */
+  confirmPrimarySuccess(providerId: string): void {
+    const primary = this.providers[0]
+    if (!primary || primary.id !== providerId) return
+    for (const listener of [...this.primarySuccessListeners]) {
+      try { listener(primary) } catch {}
+    }
+  }
+
   recordSemanticFailover(fromProviderId: string, toProviderId: string, reason: string): void {
     const from = this.providers.find(p => p.id === fromProviderId)
     const to = this.providers.find(p => p.id === toProviderId)
@@ -685,10 +697,6 @@ export class ModelProviderPool {
             toModel: provider.model,
             reason: firstFailedProvider.reason,
           })
-        } else if (provider.id === this.providers[0]?.id) {
-          for (const listener of [...this.primarySuccessListeners]) {
-            try { listener(provider) } catch {}
-          }
         }
         return {
           payload,
@@ -757,6 +765,7 @@ export class ModelPoolProxy {
         }
         const body = JSON.parse(raw)
         const result = await this.pool.request(body, { signal: controller.signal })
+        if (result.failovers === 0) this.pool.confirmPrimarySuccess(result.providerId)
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result.payload))
       } catch {
         if (!res.headersSent) res.writeHead(502)

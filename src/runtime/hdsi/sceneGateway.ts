@@ -244,6 +244,9 @@ export class SceneGateway {
             fromModel: httpFailoverFrom.model,
             reason: httpFailoverFrom.reason,
           })
+        } else {
+          // Only confirm primary recovery AFTER the turn passes full gateway validation without failover.
+          this.pool.confirmPrimarySuccess(lastPooled.providerId)
         }
       }
       const completed = new Set<string>()

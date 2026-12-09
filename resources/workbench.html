@@ -1212,8 +1212,9 @@ function renderDesk({ research = [] }) {
   })
 }
 
-function renderRuntime({ status: s, config: c, model, modelPool }) {
+function renderRuntime({ status: s, config: c, model, modelPool, incidents }) {
   const pool = modelPool || s.modelPool
+  const incSummary = incidents || s.incidents
   const grid = el('div', undefined, 'config-grid')
   const groups = [
     {
@@ -1286,6 +1287,79 @@ function renderRuntime({ status: s, config: c, model, modelPool }) {
     }
     poolCard.append(rows)
     $('#panels').append(poolCard)
+  }
+
+  if (incSummary) {
+    const incCard = makeCard('最近异常与容灾切换')
+    incCard.style.marginTop = '18px'
+    const unread = Number(incSummary.unreadCount) || 0
+    const titleEl = incCard.querySelector('.card-title')
+    titleEl.append(
+      el('span', unread > 0 ? `${unread} 条未读` : '无未读异常', unread > 0 ? 'badge badge-warn' : 'badge badge-ok')
+    )
+    if (unread > 0) {
+      const ackBtn = el('button', '全部已阅', 'btn btn-sm')
+      ackBtn.type = 'button'
+      ackBtn.style.marginLeft = 'auto'
+      ackBtn.onclick = async () => {
+        ackBtn.disabled = true
+        try {
+          const headers = token ? { Authorization: 'Bearer ' + token } : {}
+          const res = await fetch('/incidents/ack', { method: 'POST', headers, cache: 'no-store' })
+          if (!res.ok) throw Error(`标为已阅写入失败（HTTP ${res.status}）`)
+          showNotice('已标记所有异常为已阅', 'success', 3000)
+          await load(undefined, { silent: true })
+        } catch (err) {
+          showNotice(err.message || '标为已阅写入失败', 'error')
+        } finally {
+          ackBtn.disabled = false
+        }
+      }
+      titleEl.append(ackBtn)
+    }
+    if (incSummary.persistenceError) {
+      const warn = el('div', incSummary.persistenceError, 'signal-banner err')
+      warn.style.marginBottom = '12px'
+      incCard.append(warn)
+    }
+    const streaks = incSummary.consecutiveFailuresByScope || {}
+    const activeStreaks = Object.entries(streaks).filter(([, count]) => Number(count) > 0)
+    if (activeStreaks.length) {
+      const scopeMap = { primary_model: '主模型', subagent_receipt: '回执消化', subagent_task: '子代理', user_portrait: '用户画像', runtime: '运行时' }
+      const streakLine = activeStreaks.map(([k, v]) => `${scopeMap[k] || k} 连续异常 ${v} 次`).join(' · ')
+      const banner = el('div', streakLine, incSummary.alertActive ? 'signal-banner warn' : 'signal-banner')
+      banner.style.marginBottom = '12px'
+      incCard.append(banner)
+    }
+    const items = Array.isArray(incSummary.recent) ? incSummary.recent : []
+    if (!items.length) {
+      incCard.append(el('div', '近期没有模型切换或异常记录，系统运行稳定。', 'empty-desc'))
+    } else {
+      const catMap = { model_failover: '容灾切换', mind_failure: '主心智失败', subagent_failure: '子代理失败', subagent_receipt_retry: '回执重试', background_task: '后台维护' }
+      const rows = el('div', undefined, 'task-row-list')
+      for (const item of items.slice(0, 15)) {
+        const row = el('div', undefined, 'task-row')
+        const head = el('div', undefined, 'task-row-head')
+        const outcome = item.outcome || (item.recovered ? 'recovered' : 'failed')
+        const outcomeText = outcome === 'recovered' ? '已恢复' : (outcome === 'retrying' ? '待重试' : '最终失败')
+        const outcomeCls = outcome === 'recovered' ? 'badge badge-ok' : (outcome === 'retrying' ? 'badge badge-warn' : 'badge badge-err')
+        head.append(
+          el('span', `[${catMap[item.category] || item.category}] ${item.title}`, 'task-row-title'),
+          el('span', outcomeText, outcomeCls)
+        )
+        row.append(head)
+        if (item.detail) row.append(el('div', item.detail, 'task-row-summary'))
+        const meta = el('div', undefined, 'task-row-meta')
+        if (item.modelFrom && item.modelTo) meta.append(el('span', `${item.modelFrom} → ${item.modelTo}`))
+        else if (item.modelFrom) meta.append(el('span', item.modelFrom))
+        meta.append(el('span', item.acknowledged ? '已阅' : '未读'))
+        if (item.created) meta.append(el('span', fmtTime(item.created)))
+        row.append(meta)
+        rows.append(row)
+      }
+      incCard.append(rows)
+    }
+    $('#panels').append(incCard)
   }
 }
 
