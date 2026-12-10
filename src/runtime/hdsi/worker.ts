@@ -1,4 +1,4 @@
-import { familaStoryDefaults } from './persona'
+import { familaStoryDefaults, familaMainPrompt, familaStylePrompt } from './persona'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Context } from 'koishi'
@@ -71,6 +71,8 @@ async function start(input: any) {
       model: model.model, endpoint: model.baseURL.replace(/\/$/, '') + '/chat/completions', apiKey: model.modelKey ?? '',
       useForMain: true, useForCompaction: true, useForAlter: true,
       extraBody: JSON.stringify({ enable_thinking: false }) }],
+      mainPrompt: typeof execution.mainPrompt === 'string' && execution.mainPrompt.trim() ? execution.mainPrompt : familaMainPrompt,
+      stylePrompt: typeof execution.stylePrompt === 'string' && execution.stylePrompt.trim() ? execution.stylePrompt : familaStylePrompt,
       mainMaxTokens: 2048, mainTimeout: execution.sceneActionsEnabled ? 120000 : 30000, mainStreamingMode: fast ? 'experimental' : 'off',
       failover: { enabled: false, maxAttemptsPerProvider: 1 } },
     runtime: { autoCreate: true, autoAdvanceEnabled: false,
