@@ -1,3 +1,4 @@
+import { DocumentStore, type DocumentArtifact } from '../hdsi/documentStore'
 import { createHash, randomUUID } from 'node:crypto'
 import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
 import type { EventPool } from '../events/eventPool'
@@ -67,11 +68,16 @@ export class TaskCoordinator {
     }))
   }
 
-  async update(id: string, input: TaskUpdate, searchQuery?: string, options?: { emitEvent?: boolean }) {
+  async update(id: string, input: TaskUpdate, searchQuery?: string, options?: { emitEvent?: boolean; documents?: DocumentArtifact[] }) {
     const emitEvent = options?.emitEvent !== false
     const result = await this.db.transaction(async query => {
       const row = (await query('SELECT * FROM background_tasks WHERE id=?', id)).rows[0]
       if (!row) throw problem(404, 'Unknown task')
+      if (options?.documents) {
+        if (input.status !== 'completed') throw Error('Unexpected document receipt')
+        const cards = await DocumentStore.receive(query,id,input.summary,options.documents)
+        input = { ...input, summary: JSON.stringify({ documents: cards }) }
+      }
       if (input.revision !== row.revision) {
         const old = (await query('SELECT status,summary FROM background_task_updates WHERE task_id=? AND revision=?', id, input.revision + 1)).rows[0]
         if (old?.status === input.status && old.summary === input.summary) return { row }

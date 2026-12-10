@@ -36,6 +36,7 @@ import { IncidentLog } from './incidentLog'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
+import { DocumentStore } from './documentStore'
 import { MediaStore, mediaError } from './mediaStore'
 export type HdsiExecutionOptions = {
   mediaRoot?: string
@@ -114,6 +115,7 @@ export class HdsiRuntime implements AgentRuntime {
   private tasks?: TaskCoordinator
   private stance?: MindStanceStore
   private portrait?: UserPortraitManager
+  documents?: DocumentStore
   media?: MediaStore
   private incidents?: IncidentLog
   private poolUnsubscribers: Array<() => void> = []
@@ -186,6 +188,8 @@ export class HdsiRuntime implements AgentRuntime {
         const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (stage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
         this.media = new MediaStore(this.db,resolve(root,userId),userId==='yz',!!stage)
         await this.media.initialize()
+        this.documents = new DocumentStore(this.db)
+        await this.documents.initialize()
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
         await this.pool.initialize(!!stage)
         this.incidents = new IncidentLog(this.db)
@@ -294,6 +298,7 @@ export class HdsiRuntime implements AgentRuntime {
               searchModel: this.execution.backgroundWork.searchModel
             })
           this.work = new BackgroundWorkManager(this.db, this.tasks, {
+            tenantId: this.execution.mediaUserId,
             codexEndpoint: executor,
             fastLookup,
             legacyCodexAliases: this.execution.backgroundWork.legacyCodexAliases ?? !!executor
@@ -335,7 +340,7 @@ export class HdsiRuntime implements AgentRuntime {
           () => this.portrait?.promptSection(), async batchId => {
             if (!this.activeBatch || this.activeBatch.id !== batchId) return []
             return this.media!.parts(this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId))
-          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media)
+          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
@@ -679,6 +684,10 @@ export class HdsiRuntime implements AgentRuntime {
       const result = this.pool
         ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id,meta) VALUES (?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId, metaJson)
         : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
+      if (result.changes && this.documents && batchId) {
+        const documents = await this.documents.bind(query, batchId, content, key)
+        if (documents.length) await query('UPDATE outbox SET meta=? WHERE key=?', JSON.stringify({ ...deliveryMeta, documents }), key)
+      }
       if (id) await query("UPDATE inbox SET status=CASE WHEN status='completed' THEN status ELSE 'delivered' END WHERE id=?", id)
       return result.changes
     })

@@ -121,7 +121,8 @@ class Checks(unittest.IsolatedAsyncioTestCase):
         data=dict(summary="字"*10000, outcome="delivered",artifacts=["report.md"])
         state,text=broker.finish(self.root,data)
         self.assertEqual(state,"completed")
-        self.assertEqual(len(json.loads(text)["summary"]),500)
+        self.assertEqual(len(json.loads(text)["summary"]),200)
+        self.assertEqual(json.loads(text)["documents"][0]["markdown"], "report")
         with self.assertRaises(ValueError):
             broker.artifact(self.root,"../private")
         self.assertEqual(broker.clean("password=fixture",500),"内容含疑似凭据，已省略")

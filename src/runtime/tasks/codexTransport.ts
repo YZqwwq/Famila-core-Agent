@@ -49,7 +49,7 @@ export function requestCodex(endpoint: CodexEndpoint, body?: object): Promise<an
       res.on('error', reject)
       res.on('data', (chunk: Buffer) => {
         size += chunk.length
-        if (size > 65536) res.destroy(Error('Oversized Codex response'))
+        if (size > 384 * 1024) res.destroy(Error('Oversized Codex response'))
         else chunks.push(chunk)
       })
       res.on('end', () => {

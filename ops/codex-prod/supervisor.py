@@ -50,9 +50,25 @@ def artifact(root, name):
             nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = nxt
-        info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-            raise ValueError("Artifact missing or empty")
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            info = os.fstat(leaf)
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                raise ValueError("Artifact missing or empty")
+            if name.lower().endswith(".md"):
+                if info.st_size > 65536:
+                    raise ValueError("Markdown too large")
+                with os.fdopen(os.dup(leaf), "rb") as stream:
+                    raw = stream.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("Markdown too large")
+                body = clean(raw.decode("utf-8-sig"), 65536).strip()
+                if not body:
+                    raise ValueError("Empty Markdown")
+                title = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), "调研文档")
+                return {"title": title[:120] or "调研文档", "markdown": body}
+        finally:
+            os.close(leaf)
     finally:
         os.close(fd)
 
@@ -73,9 +89,13 @@ def finish(root, result):
     names = result["artifacts"]
     if result["outcome"] != "delivered" or not isinstance(names, list) or not 1 <= len(names) <= 5:
         raise ValueError("Expected at least one deliverable")
-    for name in names:
-        artifact(root, name)
-    return "completed", json.dumps({"summary": summary, "artifacts": names}, ensure_ascii=False)
+    if sum(name.lower().endswith(".md") for name in names) > 2:
+        raise ValueError("Too many Markdown documents")
+    documents = [doc for name in names if (doc := artifact(root, name))]
+    result = {"summary": summary, "artifacts": names}
+    if documents:
+        result.update(summary=summary[:200], documents=documents)
+    return "completed", json.dumps(result, ensure_ascii=False)
 
 
 def unit(job):
@@ -187,7 +207,16 @@ class Supervisor:
             asyncio.create_task(self.run(job, instruction, cancel))
         rows = self.db.execute("SELECT revision,status,summary FROM events WHERE id=? AND revision>? ORDER BY revision LIMIT 12",
                                (job, after))
-        return {"events": [dict(zip(("revision", "status", "summary"), r)) for r in rows]}
+        events = []
+        for revision, status, summary in rows:
+            event = {"revision": revision, "status": status, "summary": summary}
+            if status == "completed":
+                result = json.loads(summary)
+                if "documents" in result:
+                    event["documents"] = result.pop("documents")
+                    event["summary"] = result["summary"]
+            events.append(event)
+        return {"events": events}
 
     async def run(self, job, instruction, cancel):
         proc = None
@@ -209,7 +238,7 @@ class Supervisor:
             proc = await asyncio.create_subprocess_exec(*launch(job, remaining),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=4*1024*1024)
-            prompt = ("在本任务目录交付至少一份文件。按结果 schema 输出；artifacts 是相对路径列表。"
+            prompt = ("在本任务目录交付至少一份文件。长调研使用结构化 Markdown，含一级标题、章节与来源，摘要不超过200字。按结果 schema 输出；artifacts 是相对路径列表。"
                       "权限不足时停止，outcome=needs_permission，permission 写明动作、对象与原因。\n任务：")
             proc.stdin.write((prompt + instruction).encode())
             proc.stdin.close()

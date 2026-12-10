@@ -5,7 +5,7 @@ import { taskEventId, type TaskCoordinator } from './taskCoordinator'
 
 export const pendingStopReplyError = '执行端尚未确认进程退出。请只说明已发出停止请求。'
 
-interface Receipt { revision: number; status: string; summary: string }
+interface Receipt { revision: number; status: string; summary: string; documents?: import('../hdsi/documentStore').DocumentArtifact[] }
 const handle = (id: string) => id.slice(6, 18)
 
 interface Job { id: string; instruction: string; revision: number; status: string; summary: string; stopping: number }
@@ -123,7 +123,7 @@ export class BackgroundCodex {
           || typeof event.summary !== 'string' || event.summary.length > 1800) throw Error('Invalid Codex receipt')
         // The coordinator compares replays with the stored status and summary.
         // A matching overlap must not prevent the next new revision from landing.
-        await this.tasks.update(job.id, { revision: event.revision - 1, status: event.status, summary: event.summary })
+        await this.tasks.update(job.id, { revision: event.revision - 1, status: event.status, summary: event.summary }, undefined, { documents: event.documents })
         revision = Math.max(revision, event.revision)
       }
     }

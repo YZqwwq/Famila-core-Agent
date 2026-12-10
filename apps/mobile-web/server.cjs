@@ -437,7 +437,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const clock = formatClock(created)
       const isMe = m.role === 'user'
       const msgStatus = isMe && typeof m.status === 'string' ? m.status : ''
-      const metaAttr = !isMe && isOwner && m.meta ? ' data-meta="' + escape(JSON.stringify(m.meta)) + '"' : ''
+      const metaAttr = !isMe && m.meta && (isOwner || m.meta.documents?.length) ? ' data-meta="' + escape(JSON.stringify(isOwner ? m.meta : {documents:m.meta.documents})) + '"' : ''
       const attachmentsAttr = isMe && m.attachments?.length ? ' data-attachments="' + escape(JSON.stringify(m.attachments)) + '"' : ''
       const meMark = !isMe ? '' : (msgStatus === 'failed' ? '<span class="msg-unhandled-tag">未处理</span>' : ICON_CHECK)
       return '<li class="msg ' + (isMe ? 'me' : 'famila') + (msgStatus === 'failed' ? ' is-failed' : '') + '" data-id="' + escape(m.id) + '" data-created="' + created + '"' + (msgStatus ? ' data-status="' + escape(msgStatus) + '"' : '') + metaAttr + attachmentsAttr + '><div class="bubble"><div class="msg-text">' + escape(m.content) + '</div><span class="msg-meta">' + (clock ? '<time>' + clock + '</time>' : '') + meMark + '</span></div></li>'
@@ -484,6 +484,18 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     if(!Buffer.isBuffer(req.body)) return res.code(415).send()
     const r=await upstream('/media/upload',{method:'POST',headers:{'content-type':'application/octet-stream'},body:req.body},req.identity)
     return res.code(r.status).type('application/json').send(await r.text())
+  })
+  app.get('/api/documents/:id', async(req,res)=>{
+    if (!/^doc_[a-f0-9]{32}$/.test(req.params.id)) return res.code(404).send()
+    const response = await upstream('/api/documents/'+req.params.id, {}, req.identity)
+    if (!response.ok) { await response.body?.cancel(); return res.code(response.status).send() }
+    const doc = await response.json()
+    res.header('Cache-Control','private, no-store')
+    if (req.query.download === '1') {
+      const filename = encodeURIComponent(doc.title.replace(/[^\p{L}\p{N} _-]/gu,'_') + '.md')
+      return res.header('Content-Disposition',"attachment; filename=report.md; filename*=UTF-8''"+filename).type('text/markdown; charset=utf-8').send(doc.markdown)
+    }
+    return doc
   })
   app.get('/api/media/:id',async(req,res)=>{
     if(!/^img_[0-9a-f]{32}$/.test(req.params.id)) return res.code(404).send()

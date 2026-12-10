@@ -108,9 +108,20 @@ function summarizeTask(summary) {
   if (!text) return ''
   try {
     const parsed = JSON.parse(text)
-    if (parsed && typeof parsed === 'object' && typeof parsed.summary === 'string' && parsed.summary.trim()) {
-      const count = Array.isArray(parsed.sources) ? parsed.sources.length : 0
-      return parsed.summary.trim().slice(0, 160) + (count ? `（${count} 条来源）` : '')
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.documents) && parsed.documents.length) {
+        const docs = parsed.documents.filter(d => d && typeof d.title === 'string')
+        if (docs.length) {
+          const first = docs[0]
+          const more = docs.length > 1 ? ` 等 ${docs.length} 份文档` : ''
+          const detail = typeof first.summary === 'string' && first.summary.trim() ? ` · ${first.summary.trim()}` : ''
+          return `《${first.title.trim()}》${more}${detail}`.slice(0, 160)
+        }
+      }
+      if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+        const count = Array.isArray(parsed.sources) ? parsed.sources.length : 0
+        return parsed.summary.trim().slice(0, 160) + (count ? `（${count} 条来源）` : '')
+      }
     }
   } catch {}
   return text.slice(0, 160)
@@ -998,9 +1009,66 @@ if (byId('compose')) {
     if (visible && thinkingText && text) thinkingText.textContent = text
   }
 
+  async function openDocument(card) {
+    const dialog = document.createElement('dialog')
+    dialog.className = 'document-reader'
+    dialog.setAttribute('aria-label', card.title)
+    const toolbar = document.createElement('header')
+    const heading = document.createElement('span')
+    heading.className = 'document-reader-title'
+    heading.textContent = card.title || '文档'
+    const actions = document.createElement('div')
+    actions.className = 'document-reader-actions'
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.className = 'reader-btn'
+    close.textContent = '关闭'
+    close.onclick = () => dialog.close()
+    actions.append(close)
+    toolbar.append(heading, actions)
+    const article = document.createElement('article')
+    article.textContent = '正在打开…'
+    dialog.append(toolbar, article)
+    document.body.append(dialog)
+    const controller = new AbortController()
+    dialog.onclose = () => { controller.abort(); dialog.remove() }
+    dialog.showModal()
+    try {
+      const url = '/api/documents/' + encodeURIComponent(card.id)
+      const response = await fetch(url, {signal:controller.signal})
+      if (!response.ok) throw Error()
+      const doc = await response.json()
+      heading.textContent = doc.title || card.title || '文档'
+      renderRichText(article, doc.markdown)
+      const copy = document.createElement('button')
+      copy.type = 'button'
+      copy.className = 'reader-btn'
+      copy.textContent = '复制全文'
+      copy.onclick = () => copyText(doc.markdown, '已复制文档全文')
+      const download = document.createElement('a')
+      download.className = 'reader-btn primary'
+      download.textContent = '下载 .md'
+      download.href = url + '?download=1'
+      download.download = doc.title + '.md'
+      actions.prepend(copy, download)
+    } catch { article.textContent = '文档暂时无法打开，请稍后重试。' }
+  }
+
   const buildFamilaActions = (item, created, meta) => {
     const bar = document.createElement('div')
     bar.className = 'msg-actions'
+    for (const card of meta?.documents || []) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'document-card'
+      for (const [tag, value] of [['strong',card.title],['span',card.summary],['small','Markdown · '+card.charCount+' 字']]) {
+        const line = document.createElement(tag)
+        line.textContent = value
+        button.append(line)
+      }
+      button.onclick = () => openDocument(card)
+      bar.append(button)
+    }
     const copyBtn = document.createElement('button')
     copyBtn.type = 'button'
     copyBtn.className = 'msg-action-btn'

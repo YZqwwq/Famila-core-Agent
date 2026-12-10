@@ -38,7 +38,7 @@ async def forward(reader, writer):
             total = 0
             while chunk := await remote.read(8192):
                 total += len(chunk)
-                if total > 70000:
+                if total > 384 * 1024 + 1024:
                     raise ValueError("response too large")
                 writer.write(chunk)
                 await writer.drain()

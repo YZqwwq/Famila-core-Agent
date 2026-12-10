@@ -18,6 +18,7 @@ export type RuntimeIdentity = {
 }
 
 export interface AgentRuntime {
+  documents?: import('./hdsi/documentStore').DocumentStore
   media?: import('./hdsi/mediaStore').MediaStore
   resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }

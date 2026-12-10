@@ -132,10 +132,10 @@ async function main() {
       assert.ok(['queued','running'].includes((await jobFor('research')).status),'chat completed after task ended')
       const a=await terminal('research')
       assert.equal(a.row.status,'completed')
-      assert.ok(JSON.parse(a.receipt.summary).artifacts.includes('report.md'))
+      assert.ok(JSON.parse(a.receipt.summary).documents.some(doc=>doc.title && doc.charCount>0))
       const delivered=await until('final research reply',async()=>{const r=await replies(a.event.client_id);return r.length&&r})
       mark('final:research',delivered.map(r=>safe(r.content)))
-      assert.match(delivered.map(r=>r.content).join(' '),/PNG|WebP|截图/i)
+      assert.ok(delivered.some(r=>r.content.trim().length>0 && r.content.length<=80))
     }
     await send('long','请再让 Codex 做一个独立的后台计时记录：在任务目录用一条 shell 命令创建 started.txt，等待 180 秒，再创建 finished.txt。交给 Codex 时写明验收要求：工作执行者必须等这条命令退出并亲自核对两个文件后才可以交付；命令若返回会话编号就继续等待该会话。法弥拉这边先告诉我接单即可。')
     jobs.long=await dispatch('long')

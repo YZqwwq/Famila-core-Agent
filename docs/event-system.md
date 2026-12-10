@@ -64,4 +64,4 @@ PostgreSQL `inbox` 存原始事件，`event_batches` 存封闭组及成员，`ou
 
 ### 测试环境的 Codex 后台子代理
 
-本地 native HDSI 开启情景行动并连接 `famila_test` 时，可显式指定 `FAMILA_CODEX_TEST_SOCKET` 注册委派、查看和停止后台工作。派单受理后继续聊天；东京监管器记录实际进展、权限请求和终态。本机按任务修订号将回执写入台账并通过已有事务发布 `agent_result`。长报告保存在执行目录，法弥拉只接收有限长度的简报和产物引用。部署、参数、生命周期与授权范围见[测试执行器说明](../ops/codex-test/README.md)。
+本地 native HDSI 开启情景行动并连接 `famila_test` 时，可显式指定 `FAMILA_CODEX_TEST_SOCKET` 注册委派、查看和停止后台工作。派单受理后继续聊天；东京监管器记录实际进展、权限请求和终态。本机按任务修订号将回执写入台账并通过已有事务发布 `agent_result`。Markdown 正文由核心写入对应租户的 chat_documents，任务事件只携带文档编号、标题、摘要和字数。交付动作完成后，核心在写入 outbox 的同一事务中绑定卡片。手机端使用登录态读取全文；追问时，查阅动作只返回目录或一个限长片段。直接写作也可由主心智调用 `author_document`，一次提交标题、摘要和 Markdown。核心按当前批次保存原稿，并绑定到「整理好了。」这条回复。正文不进入后续工具消息。实时测试使用 Google API；验收脚本会检查每个模型响应的通道。配置好 Google、测试执行器与数据库后，可用 `FAMILA_DB_ENV=test node scripts/document-postgres-smoke.cjs` 验收。部署、参数、生命周期与授权范围见[测试执行器说明](../ops/codex-test/README.md)。

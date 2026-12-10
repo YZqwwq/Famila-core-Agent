@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { requestCodex, type CodexEndpoint } from './codexTransport'
 import { pendingStopReplyError } from './backgroundCodex'
 import type { HdsiDatabase } from '../hdsi/hdsiDatabase'
@@ -13,19 +14,20 @@ export type FastLookupResult = {
 export type FastLookupFn = (query: string, signal: AbortSignal) => Promise<FastLookupResult>
 
 export type BackgroundWorkOptions = {
+  tenantId?: string
   codexEndpoint?: CodexEndpoint
   fastLookup?: FastLookupFn
   /** Expose hidden legacy dispatch_codex / list_codex / cancel_codex aliases for test script compatibility. */
   legacyCodexAliases?: boolean
 }
 
-interface CodexReceipt { revision: number; status: string; summary: string }
+interface CodexReceipt { revision: number; status: string; summary: string; documents?: import('../hdsi/documentStore').DocumentArtifact[] }
 interface WorkJob { id: string; instruction: string; revision: number; status: string; summary: string; stopping: number }
 
 const shortHandle = (id: string) => id.replace(/^(?:codex|fast)-/, '').slice(0, 12)
 
-const HEAVY_WORK_PATTERN = /(?:codex|子代理|工兵|工作区|干活区|report\.md|\.(?:md|json|csv|txt|py|ts|js|sh)\b|写入文件|写到|生成文件|生成报告|创建文件|修改文件|脚本|代码|命令|shell|\bsleep\b|深度调研|深度研究|多源对比|\bX\s*上|推特|twitter|舆情归因)/i
-const STRICT_WORKSPACE_PATTERN = /(?:codex|工兵|写入文件|创建文件|修改文件|执行脚本|运行命令|shell|\bsleep\b|\.(?:md|py|ts|js|sh)\b)/i
+const HEAVY_WORK_PATTERN = /(?:codex|子代理|工兵|工作区|干活区|report\.md|\.(?:md|json|csv|txt|py|ts|js|sh)\b|写入文件|写到|生成文件|生成报告|创建文件|修改文件|脚本|代码|命令|shell|\bsleep\b|整理.{0,10}(?:文档|资料|报告)|调研报告|交付文档|深度调研|深度研究|多源对比|\bX\s*上|推特|twitter|舆情归因)/i
+const STRICT_WORKSPACE_PATTERN = /(?:交付文档|整理.{0,10}(?:文档|报告)|调研报告|codex|工兵|写入文件|创建文件|修改文件|执行脚本|运行命令|shell|\bsleep\b|\.(?:md|py|ts|js|sh)\b)/i
 
 function claimsPendingLookupResult(reply: string) {
   const claim = /^(?:我(?:这边)?|这边)?(?:刚刚|刚才|刚|已经|总算|终于)?(?:查到|搜到|查完|搜完|查证|核实)了|^(?:这次的?|刚才的?)?(?:搜索结果|查询结果|网页|官网|后台)(?:上)?(?:显示|写着|写的是)|^(?:搜索|查询)结果(?:是|如下|已经出来了|出来了)/
@@ -150,7 +152,7 @@ export class BackgroundWorkManager {
 
   private formatCodexInstruction(instruction: string): string {
     if (/\.(?:md|json|csv|txt|py|ts|js|sh|html)\b/i.test(instruction)) return instruction
-    const suffix = '\n\n【管家交付约定】请使用实时检索核实信息，将完整调查结论与实际参考的来源链接写入当前任务工作目录的 report.md（非空普通文件），并在最终结构化结果中给出 500 字以内的客观事实简报，artifacts 填写 ["report.md"]。'
+    const suffix = '\n\n【管家交付约定】请使用实时检索核实信息，将完整调查结论与实际参考的来源链接写入当前任务工作目录的 report.md（非空普通文件），并在最终结构化结果中给出 200 字以内的客观事实简报，artifacts 填写 ["report.md"]。'
     return (instruction.slice(0, 4000 - suffix.length) + suffix)
   }
 
@@ -166,7 +168,10 @@ export class BackgroundWorkManager {
     const normalizedInstruction = chosen.lane === 'codex' && forceLane !== 'codex'
       ? this.formatCodexInstruction(instruction)
       : instruction
-    const taskId = `${chosen.lane}-${ctx.idempotencyKey}`
+    const namespace = this.options.tenantId
+    const key = namespace && namespace !== 'yz'
+      ? createHash('sha256').update(namespace + '/' + ctx.idempotencyKey).digest('hex') : ctx.idempotencyKey
+    const taskId = `${chosen.lane}-${key}`
     const row = await this.tasks.create({ id: taskId, requestId: ctx.requestId, instruction: normalizedInstruction })
     this.scan = true
     this.kick()
@@ -216,7 +221,7 @@ export class BackgroundWorkManager {
       name: '后台工作',
       toolId: 'background_work',
       brief: '派发、查看或停止外部查询与复杂任务',
-      description: '统一后台工作管家入口：动作选 委派（填任务）、查看 或 停止（填编号）。所有外部网页查询、深度调研与文件脚本任务统一走此入口。',
+      description: '统一后台工作管家入口：动作选 委派（填任务）、查看 或 停止（填编号）。所有外部网页查询、深度调研与文件脚本任务统一走此入口。需要文档卡片时在任务中写明 Codex 产出结构化 report.md，受理后只答「进行中。」。',
       fields: ['动作'],
       optionalFields: ['任务', '编号'],
       fieldEnums: { 动作: ['委派', '查看', '停止'] },
@@ -384,7 +389,7 @@ export class BackgroundWorkManager {
         for (const event of events) {
           if (!Number.isSafeInteger(event.revision) || event.revision < 1 || event.revision > revision + 1
             || typeof event.summary !== 'string' || event.summary.length > 1800) throw Error('Invalid Codex receipt')
-          await this.tasks.update(job.id, { revision: event.revision - 1, status: event.status, summary: event.summary })
+          await this.tasks.update(job.id, { revision: event.revision - 1, status: event.status, summary: event.summary }, undefined, { documents: event.documents })
           revision = Math.max(revision, event.revision)
         }
       }

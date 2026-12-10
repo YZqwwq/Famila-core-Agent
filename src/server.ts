@@ -57,6 +57,13 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if(!Buffer.isBuffer(req.body)) return reply.code(415).send()
     return target.media.upload(req.body)
   })
+  app.get<{Params:{id:string}}>('/api/documents/:id',async(req,reply)=>{
+    if (!hasIdentityHeaders(req.headers)) return reply.code(400).send()
+    const { target } = await runtimeFor(req)
+    const doc = await target.documents?.read(req.params.id)
+    if (!doc) return reply.code(404).send()
+    return reply.header('Cache-Control','private, no-store').send(doc)
+  })
   app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/media/:id',async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send()
     const {target}=await runtimeFor(req)
@@ -162,6 +169,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       })
     }
   }
+  function publicBubble<T extends { meta?: unknown }>({ meta, ...bubble }: T) {
+    const documents = (meta as { documents?: unknown[] } | undefined)?.documents
+    return documents?.length ? { ...bubble, meta: { documents } } : bubble
+  }
   const feeds = new Set<AbortController>()
   if (runtime.deliveries) {
     app.get<{ Querystring: { after?: string } }>('/deliveries', async (request, reply) => {
@@ -178,7 +189,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         try {
           yield ': connected\n\n'
           for await (const bubble of target.deliveries!(Number(raw), controller.signal)) {
-            const payload = identity.role === 'owner' ? bubble : (({ meta: _meta, ...rest }) => rest)(bubble)
+            const payload = identity.role === 'owner' ? bubble : publicBubble(bubble)
             yield `id: ${bubble.cursor}\nevent: bubble\ndata: ${JSON.stringify(payload)}\n\n`
           }
         } finally { stop() }
@@ -194,7 +205,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if (identity.role !== 'owner' && Array.isArray(snap?.messages)) {
       return reply.header('Cache-Control', 'no-store').send({
         ...snap,
-        messages: snap.messages.map(({ meta: _meta, ...rest }) => rest),
+        messages: snap.messages.map(publicBubble),
       })
     }
     return reply.header('Cache-Control', 'no-store').send(snap)
