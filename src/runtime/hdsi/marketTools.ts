@@ -18,6 +18,41 @@ const EM_ZTPOOL = 'https://push2ex.eastmoney.com/getTopicZTPool'
 const EM_ANN = 'https://np-anotice-stock.eastmoney.com/api/security/ann'
 const EM_FASTNEWS = 'https://np-listapi.eastmoney.com/comm/web/getFastNewsList'
 const CNINFO_QUERY = 'https://www.cninfo.com.cn/new/hisAnnouncement/query'
+const TX_QUOTE = 'https://qt.gtimg.cn/q='
+const TX_KLINE = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
+
+function secidToTencentSymbol(secid: string): string | null {
+  const m = /^([01])\.(\d{6})$/.exec(secid.trim())
+  if (!m) return null
+  const [, market, code] = m
+  if (market === '1') return `sh${code}`
+  if (/^[489]/.test(code)) return `bj${code}`
+  return `sz${code}`
+}
+
+function inferSecidFromCode(code: string): { secid: string; code: string; market: string; type: string } | null {
+  if (!/^\d{6}$/.test(code)) return null
+  if (/^(?:60|68|51|56|58|50)/.test(code)) {
+    const isFund = /^(?:50|51|56|58)/.test(code)
+    return { secid: `1.${code}`, code, market: '沪A', type: isFund ? 'ETF/场内基金' : 'A股' }
+  }
+  if (/^(?:00|30|15|16)/.test(code)) {
+    const isFund = /^(?:15|16)/.test(code)
+    return { secid: `0.${code}`, code, market: '深A', type: isFund ? 'ETF/场内基金' : 'A股' }
+  }
+  if (/^(?:43|83|87|88|89|92)/.test(code)) {
+    return { secid: `0.${code}`, code, market: '北A', type: code === '899050' ? '指数' : 'A股' }
+  }
+  return null
+}
+
+function formatTencentTime(raw: string | undefined): string | null {
+  const s = (raw ?? '').trim()
+  if (/^\d{14}$/.test(s)) {
+    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}`
+  }
+  return null
+}
 
 const WELL_KNOWN_INDICES: Record<string, { secid: string; code: string; name: string; market: string }> = {
   '上证指数': { secid: '1.000001', code: '000001', name: '上证指数', market: '沪指' },
@@ -186,63 +221,181 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
     return Array.isArray(rows) ? rows : []
   }
 
-  const fetchQuote = async (secid: string, signal: AbortSignal) => {
-    const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f104,f105,f116,f117,f162,f167,f168,f169,f170'
-    const url = `${EM_QUOTE}?${new URLSearchParams({ fltt: '2', invt: '2', secid, fields })}`
-    const data = await fetchJson(url, signal)
-    const d = data?.data
-    if (!d || typeof d.f57 !== 'string') return null
-    const turnoverYuan = num(d.f48)
-    const totalMarketCapYuan = num(d.f116)
-    const floatMarketCapYuan = num(d.f117)
-    return {
-      url,
-      code: d.f57,
-      name: clip(d.f58, 80),
-      price: num(d.f43),
-      high: num(d.f44),
-      low: num(d.f45),
-      open: num(d.f46),
-      prevClose: num(d.f60),
-      change: num(d.f169),
-      changePct: num(d.f170),
-      volumeHands: num(d.f47),
-      turnoverYuan,
-      turnoverYi: toYi(turnoverYuan),
-      turnoverRatePct: num(d.f168),
-      peTtm: num(d.f162),
-      pb: num(d.f167),
-      totalMarketCapYi: toYi(totalMarketCapYuan),
-      floatMarketCapYi: toYi(floatMarketCapYuan),
-      upCount: num(d.f104),
-      downCount: num(d.f105),
-      quoteTime: bjTime(num(d.f86) ? num(d.f86)! * 1000 : null)
+  const fetchTencentQuotes = async (secids: string[], signal: AbortSignal) => {
+    const pairs = secids
+      .map(secid => ({ secid, sym: secidToTencentSymbol(secid) }))
+      .filter((x): x is { secid: string; sym: string } => !!x.sym)
+    const result = new Map<string, {
+      url: string
+      provider: 'Tencent Finance'
+      code: string
+      name: string
+      price: number | null
+      high: number | null
+      low: number | null
+      open: number | null
+      prevClose: number | null
+      change: number | null
+      changePct: number | null
+      volumeHands: number | null
+      turnoverYuan: number | null
+      turnoverYi: number | null
+      turnoverRatePct: number | null
+      peTtm: number | null
+      pb: number | null
+      totalMarketCapYi: number | null
+      floatMarketCapYi: number | null
+      upCount: number | null
+      downCount: number | null
+      quoteTime: string | null
+    }>()
+    if (!pairs.length) return result
+    const url = `${TX_QUOTE}${pairs.map(p => p.sym).join(',')}`
+    const response = await request(url, {
+      redirect: 'error',
+      headers: { 'User-Agent': EM_HEADERS['User-Agent'] },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(12000)])
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const buf = await response.arrayBuffer()
+    if (buf.byteLength > 500000) throw new Error('Response too large')
+    const text = new TextDecoder('gb18030').decode(buf)
+    const symToSecid = new Map(pairs.map(p => [p.sym, p.secid]))
+    for (const line of text.split(';').map(s => s.trim()).filter(Boolean)) {
+      const m = /^v_([a-z0-9]+)="(.*)"$/.exec(line)
+      if (!m) continue
+      const secid = symToSecid.get(m[1])
+      if (!secid) continue
+      const f = m[2].split('~')
+      if (f.length < 38 || !f[2]) continue
+      const p35Parts = (f[35] ?? '').split('/')
+      const yuanFromP35 = p35Parts.length >= 3 ? num(p35Parts[2]) : null
+      const amtWan = num(f[37])
+      const turnoverYuan = yuanFromP35 ?? (amtWan !== null ? amtWan * 10000 : null)
+      const rawPb = num(f[46])
+      result.set(secid, {
+        url,
+        provider: 'Tencent Finance',
+        code: clip(f[2], 16),
+        name: clip(f[1], 80),
+        price: num(f[3]),
+        prevClose: num(f[4]),
+        open: num(f[5]),
+        volumeHands: num(f[6]),
+        quoteTime: formatTencentTime(f[30]),
+        change: num(f[31]),
+        changePct: num(f[32]),
+        high: num(f[33]),
+        low: num(f[34]),
+        turnoverYuan,
+        turnoverYi: toYi(turnoverYuan),
+        turnoverRatePct: num(f[38]),
+        peTtm: num(f[39]),
+        floatMarketCapYi: num(f[44]),
+        totalMarketCapYi: num(f[45]),
+        pb: rawPb !== null && rawPb > 0 ? rawPb : null,
+        upCount: null,
+        downCount: null
+      })
     }
+    return result
+  }
+
+  const fetchTencentKlines = async (secid: string, limit: number, signal: AbortSignal): Promise<KlineBar[]> => {
+    const sym = secidToTencentSymbol(secid)
+    if (!sym) return []
+    const url = `${TX_KLINE}?${new URLSearchParams({ param: `${sym},day,,,${limit},qfq` })}`
+    const data = await fetchJson(url, signal, { headers: { Referer: 'https://gu.qq.com/' } })
+    const node = data?.data?.[sym]
+    const rawBars: unknown = node?.qfqday ?? node?.day
+    if (!Array.isArray(rawBars)) return []
+    const bars: KlineBar[] = []
+    let prevClose: number | null = null
+    for (const row of rawBars) {
+      if (!Array.isArray(row) || row.length < 6) continue
+      const date = clip(row[0], 16)
+      const open = num(row[1])
+      const close = num(row[2])
+      const high = num(row[3])
+      const low = num(row[4])
+      const volumeHands = num(row[5])
+      const changePct = prevClose !== null && prevClose > 0 && close !== null
+        ? round(((close - prevClose) / prevClose) * 100, 2)
+        : null
+      if (close !== null) prevClose = close
+      if (!date) continue
+      bars.push({ date, open, close, high, low, volumeHands, turnoverYuan: null, turnoverYi: null, changePct })
+    }
+    return bars
+  }
+
+  const fetchQuote = async (secid: string, signal: AbortSignal) => {
+    try {
+      const fields = 'f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f104,f105,f116,f117,f162,f167,f168,f169,f170'
+      const url = `${EM_QUOTE}?${new URLSearchParams({ fltt: '2', invt: '2', secid, fields })}`
+      const data = await fetchJson(url, signal)
+      const d = data?.data
+      if (d && typeof d.f57 === 'string') {
+        const turnoverYuan = num(d.f48)
+        const totalMarketCapYuan = num(d.f116)
+        const floatMarketCapYuan = num(d.f117)
+        return {
+          url,
+          provider: 'Eastmoney' as const,
+          code: d.f57,
+          name: clip(d.f58, 80),
+          price: num(d.f43),
+          high: num(d.f44),
+          low: num(d.f45),
+          open: num(d.f46),
+          prevClose: num(d.f60),
+          change: num(d.f169),
+          changePct: num(d.f170),
+          volumeHands: num(d.f47),
+          turnoverYuan,
+          turnoverYi: toYi(turnoverYuan),
+          turnoverRatePct: num(d.f168),
+          peTtm: num(d.f162),
+          pb: num(d.f167),
+          totalMarketCapYi: toYi(totalMarketCapYuan),
+          floatMarketCapYi: toYi(floatMarketCapYuan),
+          upCount: num(d.f104),
+          downCount: num(d.f105),
+          quoteTime: bjTime(num(d.f86) ? num(d.f86)! * 1000 : null)
+        }
+      }
+    } catch {}
+    const txMap = await fetchTencentQuotes([secid], signal).catch(() => null)
+    return txMap?.get(secid) ?? null
   }
 
   const fetchKlines = async (secid: string, limit: number, signal: AbortSignal): Promise<KlineBar[]> => {
-    const url = `${EM_KLINE}?${new URLSearchParams({
-      secid, fields1: 'f1,f2,f3', fields2: 'f51,f52,f53,f54,f55,f56,f57,f59',
-      klt: '101', fqt: '1', end: '20500101', lmt: String(limit)
-    })}`
-    const data = await fetchJson(url, signal)
-    const lines: unknown = data?.data?.klines
-    if (!Array.isArray(lines)) return []
-    return lines.map(line => {
-      const [date, open, close, high, low, volumeHands, turnoverYuan, changePct] = String(line).split(',')
-      const tYuan = num(turnoverYuan)
-      return {
-        date,
-        open: num(open),
-        close: num(close),
-        high: num(high),
-        low: num(low),
-        volumeHands: num(volumeHands),
-        turnoverYuan: tYuan,
-        turnoverYi: toYi(tYuan),
-        changePct: num(changePct)
+    try {
+      const url = `${EM_KLINE}?${new URLSearchParams({
+        secid, fields1: 'f1,f2,f3', fields2: 'f51,f52,f53,f54,f55,f56,f57,f59',
+        klt: '101', fqt: '1', end: '20500101', lmt: String(limit)
+      })}`
+      const data = await fetchJson(url, signal)
+      const lines: unknown = data?.data?.klines
+      if (Array.isArray(lines) && lines.length) {
+        return lines.map(line => {
+          const [date, open, close, high, low, volumeHands, turnoverYuan, changePct] = String(line).split(',')
+          const tYuan = num(turnoverYuan)
+          return {
+            date,
+            open: num(open),
+            close: num(close),
+            high: num(high),
+            low: num(low),
+            volumeHands: num(volumeHands),
+            turnoverYuan: tYuan,
+            turnoverYi: toYi(tYuan),
+            changePct: num(changePct)
+          }
+        }).filter(row => !!row.date)
       }
-    }).filter(row => !!row.date)
+    } catch {}
+    return fetchTencentKlines(secid, limit, signal).catch(() => [])
   }
 
   const resolveSymbol = async (raw: string, signal: AbortSignal) => {
@@ -252,13 +405,19 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
       const idx = WELL_KNOWN_INDICES[cleaned]
       return { ok: true as const, item: { secid: idx.secid, code: idx.code, name: idx.name, type: '指数', market: idx.market } }
     }
-    const items = await suggest(normalized, 12, signal)
+    const items = await suggest(normalized, 12, signal).catch(() => [])
     const valid = items.filter(x =>
       (x.Classify === 'AStock' && /^[01]\.\d{6}$/.test(x.QuoteID)) ||
       (x.Classify === 'Fund' && /^[01]\.\d{6}$/.test(x.QuoteID)) ||
       (x.Classify === 'Index' && /^[01]\.\d{6}$/.test(x.QuoteID))
     )
-    if (!valid.length) return { ok: false as const, errorType: 'not_found' as const, candidates: [] as SuggestItem[] }
+    if (!valid.length) {
+      const inferred = inferSecidFromCode(normalized)
+      if (inferred) {
+        return { ok: true as const, item: { ...inferred, name: inferred.code } }
+      }
+      return { ok: false as const, errorType: 'not_found' as const, candidates: [] as SuggestItem[] }
+    }
     const exactCode = valid.find(x => x.Code === normalized)
     const exactName = valid.find(x => x.Name === cleaned || x.Name.toLowerCase() === cleaned.toLowerCase())
     const chosen = exactCode ?? exactName ?? (valid.length === 1 ? valid[0] : undefined)
@@ -299,10 +458,11 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
     description: '查询A股市场全貌：主要指数（上证/深证/创业板/科创50/北证50）、沪深北总成交额（亿元）、全市场涨跌家数、领涨/领跌前5概念板块及最新交易日涨停池情绪与最高连板梯队。适合聊大盘温度、市场风格与题材情绪时调用。',
     async execute(_fields, { signal }) {
       try {
+        const indexSecids = ['1.000001', '0.399001', '0.399006', '1.000688', '0.899050']
         const indexUrl = `${EM_ULIST}?${new URLSearchParams({
           fltt: '2', invt: '2',
           fields: 'f2,f3,f4,f6,f12,f14,f104,f105,f106',
-          secids: '1.000001,0.399001,0.399006,1.000688,0.899050'
+          secids: indexSecids.join(',')
         })}`
         const topConceptUrl = `${EM_CLIST}?${new URLSearchParams({
           pn: '1', pz: '5', po: '1', np: '1', fltt: '2', invt: '2', fid: 'f3',
@@ -314,35 +474,86 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
         })}`
 
         const [idxData, topData, botData, shLatest] = await Promise.all([
-          fetchJson(indexUrl, signal),
+          fetchJson(indexUrl, signal).catch(() => null),
           fetchJson(topConceptUrl, signal).catch(() => null),
           fetchJson(botConceptUrl, signal).catch(() => null),
           fetchKlines('1.000001', 1, signal).catch(() => [])
         ])
         const diff = Array.isArray(idxData?.data?.diff) ? idxData.data.diff : []
-        if (!diff.length) return fail('fetch_failed', '大盘指数接口未返回有效数据。')
+        let usedTencentFallback = false
+        let indices: Array<{
+          code: string
+          name: string
+          price: number | null
+          changePct: number | null
+          change: number | null
+          turnoverYi: number | null
+          upCount: number | null
+          downCount: number | null
+          flatCount: number | null
+        }> = []
+        let totalTurnoverYuan = 0
+        let upCount: number | null = 0
+        let downCount: number | null = 0
+        let flatCount: number | null = 0
+        let upRatioPct: number | null = null
+        const sources: string[] = []
+
+        if (diff.length) {
+          indices = diff.map((r: any) => ({
+            code: clip(r.f12, 16),
+            name: clip(r.f14, 32),
+            price: num(r.f2),
+            changePct: num(r.f3),
+            change: num(r.f4),
+            turnoverYi: toYi(num(r.f6)),
+            upCount: num(r.f104),
+            downCount: num(r.f105),
+            flatCount: num(r.f106)
+          }))
+          // Sum SH + SZ + BJ breadth & turnover (000001 + 399001 + 899050)
+          const marketRoots = diff.filter((r: any) => ['000001', '399001', '899050'].includes(String(r.f12)))
+          totalTurnoverYuan = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f6) ?? 0), 0)
+          const up = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f104) ?? 0), 0)
+          const down = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f105) ?? 0), 0)
+          const flat = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f106) ?? 0), 0)
+          upCount = up
+          downCount = down
+          flatCount = flat
+          const totalStocks = up + down + flat
+          upRatioPct = totalStocks > 0 ? round((up / totalStocks) * 100, 1) : null
+          sources.push(indexUrl, topConceptUrl)
+        } else {
+          const txQuotes = await fetchTencentQuotes(indexSecids, signal)
+          if (!txQuotes.size) return fail('fetch_failed', '大盘指数接口未返回有效数据。')
+          usedTencentFallback = true
+          indices = indexSecids
+            .map(secid => txQuotes.get(secid))
+            .filter((q): q is NonNullable<typeof q> => !!q)
+            .map(q => ({
+              code: q.code,
+              name: q.name,
+              price: q.price,
+              changePct: q.changePct,
+              change: q.change,
+              turnoverYi: q.turnoverYi,
+              upCount: null,
+              downCount: null,
+              flatCount: null
+            }))
+          const marketRoots = ['1.000001', '0.399001', '0.899050']
+            .map(secid => txQuotes.get(secid))
+            .filter((q): q is NonNullable<typeof q> => !!q)
+          totalTurnoverYuan = marketRoots.reduce((sum, q) => sum + (q.turnoverYuan ?? 0), 0)
+          upCount = null
+          downCount = null
+          flatCount = null
+          upRatioPct = null
+          const firstUrl = txQuotes.values().next().value?.url
+          if (firstUrl) sources.push(firstUrl)
+        }
 
         const tradeDateIso = shLatest[shLatest.length - 1]?.date ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
-        const indices = diff.map((r: any) => ({
-          code: clip(r.f12, 16),
-          name: clip(r.f14, 32),
-          price: num(r.f2),
-          changePct: num(r.f3),
-          change: num(r.f4),
-          turnoverYi: toYi(num(r.f6)),
-          upCount: num(r.f104),
-          downCount: num(r.f105),
-          flatCount: num(r.f106)
-        }))
-
-        // Sum SH + SZ + BJ breadth & turnover (000001 + 399001 + 899050)
-        const marketRoots = diff.filter((r: any) => ['000001', '399001', '899050'].includes(String(r.f12)))
-        const totalTurnoverYuan = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f6) ?? 0), 0)
-        const upCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f104) ?? 0), 0)
-        const downCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f105) ?? 0), 0)
-        const flatCount = marketRoots.reduce((sum: number, r: any) => sum + (num(r.f106) ?? 0), 0)
-        const totalStocks = upCount + downCount + flatCount
-        const upRatioPct = totalStocks > 0 ? round((upCount / totalStocks) * 100, 1) : null
 
         // Derive latest trading date (YYYYMMDD) for limit-up pool
         const ztDate = tradeDateIso.replace(/-/g, '')
@@ -384,7 +595,7 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
 
         return {
           ok: true,
-          provider: 'Eastmoney',
+          provider: usedTencentFallback ? 'Tencent Finance (fallback)' : 'Eastmoney',
           accessedAt: new Date().toISOString(),
           tradeDate: tradeDateIso,
           indices,
@@ -398,8 +609,10 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
           sentiment,
           topConcepts: Array.isArray(topData?.data?.diff) ? topData.data.diff.map(mapConcept) : [],
           bottomConcepts: Array.isArray(botData?.data?.diff) ? botData.data.diff.map(mapConcept) : [],
-          sources: [indexUrl, topConceptUrl],
-          note: '成交额已统一换算为“亿元”（turnoverYi）。休市期间展示最近交易日收盘盘面。'
+          sources,
+          note: usedTencentFallback
+            ? '东财主行情通道暂不可用，已自动切换腾讯财经获取主要指数与沪深北总成交额（亿元）；涨跌家数、板块排行与涨停池暂缺，请勿编造。'
+            : '成交额已统一换算为“亿元”（turnoverYi）。休市期间展示最近交易日收盘盘面。'
         }
       } catch {
         return fail('fetch_failed', 'A股大盘概览数据源暂时不可用，请如实说明无法获取当前大盘数据。')
@@ -444,11 +657,11 @@ export function createMarketTools(options: MarketToolsOptions = {}): SceneTool[]
             : fetchKlines('1.000001', 25, signal).catch(() => [])
         ])
         if (!quote) return fail('fetch_failed', '行情接口返回数据不完整，未能确认当前价格。')
-        const { url, upCount: _u, downCount: _d, ...quoteData } = quote
+        const { url, provider, upCount: _u, downCount: _d, ...quoteData } = quote
         const analytics = computeAnalytics(klines60, shKlines, quoteData.price, quoteData.turnoverYuan)
         return {
           ok: true,
-          provider: 'Eastmoney',
+          provider,
           accessedAt: new Date().toISOString(),
           symbol: { code: quoteData.code, name: quoteData.name, market: resolved.item.market, type: resolved.item.type },
           quote: quoteData,
