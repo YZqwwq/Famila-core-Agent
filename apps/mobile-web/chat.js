@@ -1077,6 +1077,7 @@ if (byId('compose')) {
         renderRichText(textEl, raw, role === 'me')
       }
       const bubble = item.querySelector('.bubble')
+      if(item.dataset.attachments) renderPictures(item,JSON.parse(item.dataset.attachments))
       if (role === 'famila') {
         const oldMeta = item.querySelector('.msg-meta')
         if (oldMeta) oldMeta.remove()
@@ -1184,8 +1185,10 @@ if (byId('compose')) {
   }, { passive: true })
   if (jumpBtn) jumpBtn.onclick = () => scrollToBottom(true)
 
+  const picked = []
   const syncSendButton = () => {
-    button.classList.toggle('empty', !input.value.trim())
+    input.required = picked.length === 0
+    button.classList.toggle('empty', !input.value.trim() && !picked.length)
   }
   const autoResize = () => {
     input.style.height = 'auto'
@@ -1234,6 +1237,7 @@ if (byId('compose')) {
       }
       for (const m of data.messages || []) {
         append(m.role === 'user' ? 'me' : 'famila', String(m.id), m.content, Number(m.created) || 0, false, { status: m.status, meta: m.meta })
+        if(m.attachments) renderPictures(itemsByKey.get('me/'+m.id),m.attachments)
       }
     } catch {}
   }
@@ -1538,6 +1542,7 @@ if (byId('compose')) {
     if (!response.ok) throw Error()
     if (failedSourceItem) removeUserItem(failedSourceItem)
     append('me', payload.id, payload.text, Date.now(), true, { status: 'queued' })
+    renderPictures(itemsByKey.get('me/' + payload.id), payload.attachments)
     statusText('')
     awaitingReply = true
     wasProcessing = true
@@ -1553,7 +1558,15 @@ if (byId('compose')) {
     button.disabled = input.disabled = true
     try {
       const retryOf = sourceItem?.dataset?.id
-      const ok = await sendPayload({ id: crypto.randomUUID(), text: clean, ...(retryOf ? { retryOf } : {}) }, sourceItem)
+      const attachments=[]
+      for(const a of JSON.parse(sourceItem.dataset.attachments || '[]')){
+        const image=await fetch('/api/media/'+encodeURIComponent(a.mediaId))
+        if(!image.ok){showToast('原图已过期，无法重新发送');return}
+        const restored=await fetch('/api/media/upload',{method:'POST',headers:{'content-type':'application/octet-stream'},body:await image.blob()})
+        if(!restored.ok) throw Error('图片上传失败')
+        attachments.push(await restored.json())
+      }
+      const ok = await sendPayload({id:crypto.randomUUID(),text:clean,...(attachments.length?{attachments}:{}),...(retryOf?{retryOf}:{})},sourceItem)
       if (ok) showToast('已重新发送')
     } catch {
       showToast('重试发送失败，请稍后再试')
@@ -1580,17 +1593,128 @@ if (byId('compose')) {
     }
   }
 
+  const picker = byId('image-picker')
+  byId('pick-image').onclick=()=>{
+    if(button.disabled) return
+    closeQuickMenu()
+    picker.click()
+  }
+  async function compressPhoto(file) {
+    if (!window.createImageBitmap || file.type==='image/gif') return file
+    let bitmap
+    try {
+      bitmap=await createImageBitmap(file)
+      const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height))
+      const canvas=document.createElement('canvas')
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale))
+      canvas.height=Math.max(1,Math.round(bitmap.height*scale))
+      canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
+      const compressed=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.9))
+      return compressed && compressed.size<file.size ? compressed : file
+    } catch { return file } finally { bitmap?.close() }
+  }
+  picker.onchange=async()=>{
+    for(const file of picker.files){
+      if(!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)){showToast('请选择 JPEG、PNG、WebP 或 GIF');continue}
+      if(picked.length>=Number(picker.dataset.limit) || file.size>Number(picker.dataset.bytes)){showToast('已超过图片数量或大小限制');break}
+      const p={file,url:URL.createObjectURL(file),attachment:null}
+      picked.push(p)
+      const tile = document.createElement('div')
+      tile.className = 'picked-photo'
+      const preview = document.createElement('button')
+      preview.type = 'button'
+      preview.setAttribute('aria-label', '预览图片')
+      const image = new Image()
+      image.src = p.url
+      preview.append(image)
+      preview.onclick = () => openPhoto(p.url)
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.className = 'remove-photo'
+      remove.setAttribute('aria-label', '移除图片')
+      remove.textContent = '×'
+      remove.onclick = () => {
+        if (button.disabled) return
+        picked.splice(picked.indexOf(p), 1)
+        if (pending?.attachments) { delete pending.attachments; draft.write(pending) }
+        URL.revokeObjectURL(p.url)
+        tile.remove()
+        syncSendButton()
+      }
+      tile.append(preview, remove)
+      byId('image-tray').append(tile)
+    }
+    syncSendButton()
+    picker.value=''
+  }
+  function openPhoto(url) {
+    const dialog = document.createElement('dialog')
+    const full = new Image()
+    full.alt = '图片预览'
+    full.src = url
+    dialog.append(full)
+    document.body.append(dialog)
+    dialog.onclick = () => dialog.close()
+    dialog.onclose = () => dialog.remove()
+    dialog.showModal()
+  }
+  function renderPictures(item,attachments){
+    if(!item || !attachments?.length)return
+    const signature=JSON.stringify(attachments.map(a=>[a.mediaId,a.status || 'active']))
+    if(item.dataset.pictures===signature)return
+    const caption = item.querySelector('.msg-text')
+    if (caption && caption.textContent.trim() === '[发来 '+attachments.length+' 张图片]') caption.hidden = true
+    item.dataset.pictures=signature
+    item.dataset.attachments=JSON.stringify(attachments)
+    item.querySelector('.chat-pictures')?.remove()
+    const grid=document.createElement('div');grid.className='chat-pictures'
+    for(const a of attachments){
+      const url='/api/media/'+encodeURIComponent(a.mediaId)
+      if (a.status === 'expired') {
+        const card = document.createElement('span')
+        card.className = 'photo-placeholder'
+        card.textContent = '图片已过期'
+        grid.append(card)
+        continue
+      }
+      const image = new Image()
+      image.alt = '聊天图片'
+      image.onerror = () => {
+        const retry = document.createElement('button')
+        retry.type = 'button'
+        retry.className = 'photo-placeholder'
+        retry.textContent = '图片加载失败，点击重试'
+        retry.onclick = () => { retry.replaceWith(image); image.src = url+'?thumb=1' }
+        image.replaceWith(retry)
+      }
+      image.src = url+'?thumb=1'
+      image.onclick = () => openPhoto(url)
+      grid.append(image)
+    }
+    item.querySelector('.bubble')?.append(grid)
+  }
   byId('compose').onsubmit = async event => {
     event.preventDefault()
     const raw = input.value.trim()
-    if (!raw || button.disabled) return
-    const text = quotedText ? `「${quotedText}」\n${raw}` : raw
+    if ((!raw && !picked.length && !pending?.attachments?.length) || button.disabled) return
+    const text = !raw ? '[发来 '+(picked.length||pending?.attachments?.length||0)+' 张图片]' : quotedText ? `「${quotedText}」\n${raw}` : raw
     if (!pending || pending.text !== text) pending = { id: crypto.randomUUID(), text }
     draft.write(pending)
     button.disabled = input.disabled = true
     try {
+      if (picked.length) statusText('正在上传图片…')
+      for(const p of picked){
+        if(p.attachment) continue
+        const r=await fetch('/api/media/upload',{method:'POST',headers:{'content-type':'application/octet-stream'},body:await compressPhoto(p.file)})
+        if(!r.ok) throw Error('图片上传失败')
+        p.attachment=await r.json()
+      }
+      if(picked.length) { pending.attachments=picked.map(p=>p.attachment);draft.write(pending) }
       const ok = await sendPayload(pending)
       if (!ok) return
+      for(const p of picked) URL.revokeObjectURL(p.url)
+      picked.length=0;byId('image-tray').replaceChildren();input.required=true
+      void syncMissed()
       draft.clear()
       clearQuote()
       pending = null

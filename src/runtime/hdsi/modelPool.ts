@@ -12,6 +12,7 @@ export type ModelPoolProvider = {
   baseURL: string
   apiKey: string
   model: string
+  vision?: boolean
   priority: number
   reasoningEffort?: GeminiReasoningEffort
   enableThinking?: boolean
@@ -45,6 +46,7 @@ export type ModelPoolStatus = {
 }
 
 export type ModelPoolResponse = {
+  vision?: boolean
   payload: any
   providerId: string
   providerLabel: string
@@ -166,6 +168,7 @@ function parseJsonPool(raw: string): ModelPoolProvider[] {
       baseURL,
       apiKey,
       model,
+      vision: typeof entry.vision === 'boolean' ? entry.vision : undefined,
       priority: Number.isFinite(Number(entry.priority)) ? Number(entry.priority) : index + 1,
       reasoningEffort: kind === 'google'
         ? parseReasoningEffort(entry.reasoningEffort ?? 'low')
@@ -359,6 +362,10 @@ function stripGoogleExtraContent(messages: any[]): any[] {
  */
 export function adaptRequestBody(provider: ModelPoolProvider, rawBody: Record<string, any>): Record<string, any> {
   const body: Record<string, any> = { ...rawBody, model: provider.model }
+  if (!(provider.vision ?? (provider.kind==='google')) && Array.isArray(body.messages)) {
+    body.messages=body.messages.map((m:any)=>Array.isArray(m.content)&&m.content.some((p:any)=>p.type==='image_url')
+      ? {...m,content:m.content.map((p:any)=>p.type==='image_url'?'当前通道只能读取文字，无法查看这张图片。':p.text ?? '').join('\n')} : m)
+  }
 
   if (provider.kind === 'google') {
     // DashScope-only field; Google Gemini rejects unknown JSON keys with HTTP 400.
@@ -588,7 +595,7 @@ export class ModelProviderPool {
     }
   }
 
-  private orderedCandidates(): ModelPoolProvider[] {
+  private orderedCandidates(preferVision = false): ModelPoolProvider[] {
     const currentTime = this.now()
     const healthy: ModelPoolProvider[] = []
     const cooling: ModelPoolProvider[] = []
@@ -601,6 +608,10 @@ export class ModelProviderPool {
       }
     }
     cooling.sort((a, b) => (this.metrics.get(a.id)!.cooldownUntil ?? 0) - (this.metrics.get(b.id)!.cooldownUntil ?? 0))
+    if (preferVision) {
+      const rank = (p: ModelPoolProvider) => Number(p.vision ?? (p.kind === 'google'))
+      healthy.sort((a,b) => rank(b) - rank(a))
+    }
     return [...healthy, ...cooling]
   }
 
@@ -609,7 +620,8 @@ export class ModelProviderPool {
     options: { signal?: AbortSignal; onHeaders?: (provider: ModelPoolProvider) => void; excludeProviderIds?: Iterable<string> } = {}
   ): Promise<ModelPoolResponse> {
     const excluded = options.excludeProviderIds ? new Set(options.excludeProviderIds) : null
-    const allCandidates = this.orderedCandidates()
+    const hasImages = rawBody.messages?.some((m:any) => Array.isArray(m.content) && m.content.some((p:any) => p.type === 'image_url'))
+    const allCandidates = this.orderedCandidates(hasImages)
     const candidates = excluded?.size ? allCandidates.filter(p => !excluded.has(p.id)) : allCandidates
     if (!candidates.length) {
       throw new Error('No eligible model providers remaining after exclusions')
@@ -701,6 +713,7 @@ export class ModelProviderPool {
         return {
           payload,
           providerId: provider.id,
+          vision: provider.vision ?? (provider.kind==='google'),
           providerLabel: provider.label,
           kind: provider.kind,
           model: provider.model,

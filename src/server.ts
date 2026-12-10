@@ -49,6 +49,21 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     return { target, identity }
   }
 
+  app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
+  app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
+    if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})
+    const {target}=await runtimeFor(req)
+    if(!target.media) return reply.code(503).send({error:'Media unavailable'})
+    if(!Buffer.isBuffer(req.body)) return reply.code(415).send()
+    return target.media.upload(req.body)
+  })
+  app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/media/:id',async(req,reply)=>{
+    if(!hasIdentityHeaders(req.headers)) return reply.code(400).send()
+    const {target}=await runtimeFor(req)
+    if(!target.media || !/^img_[0-9a-f]{32}$/.test(req.params.id)) return reply.code(404).send()
+    return reply.type('image/webp').header('Cache-Control','private, no-store').send(await target.media.read(req.params.id,req.query.thumb==='1'))
+  })
+
   if (runtime.listTasks) app.get('/tasks', async (req, reply) => {
     const { target } = await runtimeFor(req)
     return reply.header('Cache-Control', 'no-store').send({ tasks: target.listTasks ? await target.listTasks() : [] })
@@ -214,7 +229,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         return reply.code(202).send({ eventIds: request.body.events.map(event => event.id.trim()), status: 'accepted' })
       } catch (error) {
         request.log.error({ err: error }, 'Event admission failed')
-        return reply.code(400).send({ error: 'Event admission failed' })
+        const code = (error as {statusCode?:number})?.statusCode
+        return reply.code(code && [400,404,409,503].includes(code) ? code : 400).send({error:'Event admission failed'})
       }
     })
   }

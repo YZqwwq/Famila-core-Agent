@@ -122,6 +122,8 @@ export class MultiUserRuntimeManager implements AgentRuntime {
         {
           ...baseExec,
           ...(baseExec.isolatedSqlite ? {} : { databaseSchema: schema }),
+          mediaRoot: baseExec.databaseStage==='prod'?'/srv/famila/media':resolve(this.baseCoreOptions.dataDirectory,'media'),
+          mediaUserId: identity.userId,
           sharedModelPool,
           storyDefaults: testerStoryDefaults,
           senderName: '测试用户'

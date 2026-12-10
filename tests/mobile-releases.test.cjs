@@ -126,7 +126,7 @@ test('switching users only restores the signed-in user’s pending message', asy
   const { readFile } = require('node:fs/promises')
   const values = new Map([['pending-message', 'old private text']])
   const context = vm.createContext({
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, addEventListener() {} },
     localStorage: {
       getItem: key => values.get(key), setItem: (key, value) => values.set(key, value),
       removeItem: key => values.delete(key),

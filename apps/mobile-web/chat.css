@@ -1465,3 +1465,15 @@ ol#messages li.system-notice a {
 }
 .incident-item.severity-error { border-left-color: var(--danger); }
 .incident-item.acked { opacity: .72; }
+
+#image-tray:empty { display:none }
+#image-tray,.chat-pictures {display:flex;gap:6px;flex-wrap:wrap}
+#image-tray img,.chat-pictures img {max-height:96px;max-width:140px;object-fit:contain;border-radius:8px}
+dialog img {max-width:90vw;max-height:85vh}
+#image-tray:not(:empty) { padding: .65rem 1rem .25rem; gap: .75rem }
+.picked-photo { position: relative }
+.picked-photo button { border: 0; padding: 0; cursor: pointer; background: transparent }
+.picked-photo img { display: block; width: 64px; height: 64px; object-fit: cover }
+.picked-photo .remove-photo { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 50%; background: var(--surface-elevated); color: var(--text); box-shadow: 0 1px 5px #0003 }
+.photo-placeholder { padding: .75rem 1rem; border: 0; border-radius: .75rem; background: var(--surface-soft); color: var(--muted); font: inherit; font-size: .85rem }
+.msg-text[hidden] { display: none }

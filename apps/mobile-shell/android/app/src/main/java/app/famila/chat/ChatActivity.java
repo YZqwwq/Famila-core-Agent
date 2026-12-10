@@ -1,6 +1,11 @@
 package app.famila.chat;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.provider.MediaStore;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.util.ArrayList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -19,6 +24,10 @@ import android.widget.*;
 public final class ChatActivity extends Activity {
     private WebView web;
     private AppUpdate updater;
+    private ValueCallback<Uri[]> imageCallback;
+    private File cameraFile;
+    private Uri cameraUri;
+    private static final int PICK_IMAGES = 702;
 
     private boolean isDarkMode() {
         return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -129,6 +138,34 @@ public final class ChatActivity extends Activity {
         web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         updater = new AppUpdate(this, origin);
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " FamilaAndroid/ManualUpdate");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                Uri current = Uri.parse(view.getUrl() == null ? "" : view.getUrl());
+                if (!"https".equals(current.getScheme()) || !origin.getAuthority().equals(current.getAuthority())) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                if (imageCallback != null) imageCallback.onReceiveValue(null);
+                imageCallback = callback;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                Intent chooser = Intent.createChooser(pick, "选图或拍照");
+                try {
+                    File dir = new File(getCacheDir(), "camera");
+                    dir.mkdirs();
+                    File[] previous = dir.listFiles();
+                    if (previous != null) for (File f : previous) if (f.lastModified() < System.currentTimeMillis()-86400000L) f.delete();
+                    cameraFile = File.createTempFile("photo-", ".jpg", dir);
+                    cameraUri = FileProvider.getUriForFile(ChatActivity.this, getPackageName()+".updates", cameraFile);
+                    Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, cameraUri)
+                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
+                } catch (Exception ignored) { cameraUri = null; }
+                try { startActivityForResult(chooser, PICK_IMAGES); }
+                catch (android.content.ActivityNotFoundException e) { imageCallback.onReceiveValue(null); imageCallback=null; }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             private boolean failed;
             private boolean hasLoadedOnce;
@@ -200,10 +237,26 @@ public final class ChatActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_IMAGES && imageCallback != null) {
+            ArrayList<Uri> selected = new ArrayList<>();
+            if (result == RESULT_OK) {
+                if (data != null && data.getClipData() != null) {
+                    for (int i=0; i<data.getClipData().getItemCount(); i++) selected.add(data.getClipData().getItemAt(i).getUri());
+                } else if (data != null && data.getData() != null) selected.add(data.getData());
+                else if (cameraUri != null && cameraFile.length()>0) selected.add(cameraUri);
+            }
+            selected.removeIf(uri -> uri == null || !"content".equals(uri.getScheme()) ||
+                (getPackageName().concat(".updates").equals(uri.getAuthority()) && !uri.equals(cameraUri)));
+            imageCallback.onReceiveValue(selected.isEmpty() ? null : selected.toArray(new Uri[0]));
+            imageCallback=null;
+            if (cameraFile != null && !selected.contains(cameraUri)) cameraFile.delete();
+            cameraUri=null;
+        }
         if (request == 701 && updater != null) updater.resumeInstallation();
     }
 
     @Override protected void onDestroy() {
+        if (imageCallback != null) imageCallback.onReceiveValue(null);
         if (web != null) web.destroy();
         super.onDestroy();
     }

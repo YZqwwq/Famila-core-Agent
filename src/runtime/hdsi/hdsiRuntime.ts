@@ -36,7 +36,10 @@ import { IncidentLog } from './incidentLog'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
+import { MediaStore, mediaError } from './mediaStore'
 export type HdsiExecutionOptions = {
+  mediaRoot?: string
+  mediaUserId?: string
   /** Offline regression and isolated historical comparisons only. */
   isolatedSqlite?: boolean
   databaseStage?: import('./postgres').DatabaseStage
@@ -111,6 +114,7 @@ export class HdsiRuntime implements AgentRuntime {
   private tasks?: TaskCoordinator
   private stance?: MindStanceStore
   private portrait?: UserPortraitManager
+  media?: MediaStore
   private incidents?: IncidentLog
   private poolUnsubscribers: Array<() => void> = []
   private readonly receiptRetries = new Map<string, number>()
@@ -178,6 +182,10 @@ export class HdsiRuntime implements AgentRuntime {
         await query('CREATE TABLE IF NOT EXISTS outbox (key TEXT PRIMARY KEY, inbox_id TEXT, content TEXT NOT NULL, created DOUBLE PRECISION NOT NULL' + sequence + ')')
       })
       if (this.execution.mode !== 'fast' && !this.execution.upstreamBundle) {
+        const userId = this.execution.mediaUserId ?? 'yz'
+        const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (stage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
+        this.media = new MediaStore(this.db,resolve(root,userId),userId==='yz',!!stage)
+        await this.media.initialize()
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
         await this.pool.initialize(!!stage)
         this.incidents = new IncidentLog(this.db)
@@ -324,7 +332,10 @@ export class HdsiRuntime implements AgentRuntime {
         await this.stance.initialize()
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
           (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool,
-          () => this.portrait?.promptSection())
+          () => this.portrait?.promptSection(), async batchId => {
+            if (!this.activeBatch || this.activeBatch.id !== batchId) return []
+            return this.media!.parts(this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId))
+          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
@@ -470,6 +481,24 @@ export class HdsiRuntime implements AgentRuntime {
   sendEvents(events: EventInput[]): Promise<void> { return this.admitEvents(events) }
   publishEvents(events: EventInput[]): Promise<void> { return this.admitEvents(events, undefined, false) }
 
+  private async enqueueEvents(events: EventInput[]) {
+    if (!events.some(e => e.type === 'user_message' && e.payload && typeof e.payload === 'object' && 'attachments' in e.payload)) {
+      return this.pool!.enqueue(events)
+    }
+    if (!this.media || !this.gateway) throw mediaError(503,'当前运行模式不支持图片')
+    return this.db.transaction(async query => {
+      const clean: EventInput[] = []
+      for (const event of events) {
+        const payload = event.payload as { text?: string; attachments?: Array<{mediaId: string}> }
+        if (event.type !== 'user_message' || !payload?.attachments) { clean.push(event); continue }
+        if (!Array.isArray(payload.attachments)) throw mediaError(400,'图片列表无效')
+        await this.media!.bind(query,event.id.trim(),payload.attachments.map(a=>a?.mediaId))
+        clean.push({...event,payload:{text:payload.text?.trim() || '[发来 '+payload.attachments.length+' 张图片]'}})
+      }
+      return this.pool!.enqueueInTransaction(query, clean, Date.now())
+    })
+  }
+
   private admitEvents(events: EventInput[], emit?: (chunk: StreamChunk) => void, waitForScene = true): Promise<void> {
     if (!this.pool) return Promise.reject(new Error('Event batches require native HDSI.'))
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
@@ -477,7 +506,7 @@ export class HdsiRuntime implements AgentRuntime {
     return new Promise<void>((resolve, reject) => {
       const admit = async () => {
         if (this.childError) throw this.childError
-        const stored = await this.pool!.enqueue(events)
+        const stored = await this.enqueueEvents(events)
         let remaining = new Set(stored.map(e => e.id)).size
         const complete = () => { if (--remaining === 0) resolve() }
         for (const row of [...new Map(stored.map(e => [e.id, e])).values()]) {
@@ -817,6 +846,7 @@ export class HdsiRuntime implements AgentRuntime {
       ORDER BY created DESC,role ASC,seq DESC LIMIT 80
     ) SELECT id,content,created,role,status,meta,(SELECT max(seq) FROM replies) AS cursor
       FROM recent ORDER BY created,role DESC,seq`)
+    const pictures = await this.media?.images(rows.filter(r=>r.role==='user').map(r=>r.id)) ?? []
     return {
       cursor: rows[0]?.cursor ?? 0,
       messages: rows.map(({ id, content, created, role, status, meta }) => {
@@ -830,6 +860,7 @@ export class HdsiRuntime implements AgentRuntime {
           created,
           role,
           ...(role === 'user' && typeof status === 'string' ? { status } : {}),
+          ...(role==='user' && pictures.some(p=>p.messageId===id) ? {attachments:pictures.filter(p=>p.messageId===id)} : {}),
           ...(parsedMeta ? { meta: parsedMeta } : {}),
         }
       })
@@ -859,6 +890,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      this.media?.close()
       await this.portrait?.close()
       await this.work?.close()
       await this.codex?.close()
