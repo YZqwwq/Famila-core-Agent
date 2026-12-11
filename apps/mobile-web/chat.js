@@ -102,6 +102,49 @@ function formatModelBadge(model) {
   return raw
 }
 
+function formatSceneTime(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
+}
+
+function cleanTaskTitle(instruction, fallbackId) {
+  const raw = String(instruction || fallbackId || '')
+    .replace(/\s*【管家交付约定】[\s\S]*$/u, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!raw) return String(fallbackId || '后台任务')
+  return raw.length > 46 ? raw.slice(0, 46) + '…' : raw
+}
+
+function summarizeTaskKey(task) {
+  const text = String(task?.summary || '').trim()
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.documents) && parsed.documents.length) {
+        const docs = parsed.documents.filter(d => d && typeof d.title === 'string' && d.title.trim())
+        if (docs.length) {
+          return `产物：《${docs[0].title.trim().slice(0, 32)}》${docs.length > 1 ? ` 等 ${docs.length} 份` : ''}`
+        }
+      }
+      if (task.status !== 'completed' && typeof parsed.summary === 'string' && parsed.summary.trim()) {
+        return parsed.summary.trim().slice(0, 64)
+      }
+      return ''
+    }
+  } catch {}
+  if (task.status === 'completed') return ''
+  return text.replace(/\s+/g, ' ').slice(0, 64)
+}
+
+function pickDashboardTasks(tasks) {
+  if (!Array.isArray(tasks)) return []
+  const active = tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
+  const done = tasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status))
+  return [...active, ...done.slice(0, Math.max(1, 4 - active.length))].slice(0, 5)
+}
+
 function summarizeTask(summary) {
   if (!summary) return ''
   const text = String(summary).trim()
@@ -458,6 +501,10 @@ if (byId('dashboard')) {
 
     const container = byId('dashboard-details')
     if (!container || !data.authenticated) return
+    const existingScenes = [...container.querySelectorAll('details.scene-item[data-scene-id]')]
+    const openSceneIds = existingScenes.length
+      ? new Set(existingScenes.filter(el => el.open).map(el => el.dataset.sceneId))
+      : null
     container.textContent = ''
 
     if (data.identity) {
@@ -494,6 +541,131 @@ if (byId('dashboard')) {
     )
     rtSection.append(rtTitle, rtDl)
     container.append(rtSection)
+
+    if (data.identity?.role === 'owner' && Array.isArray(data.scenes)) {
+      const scSection = document.createElement('section')
+      scSection.className = 'card'
+      const scTitle = document.createElement('h3')
+      scTitle.textContent = '近三幕剧幕'
+      scSection.append(scTitle)
+      if (!data.scenes.length) {
+        const empty = document.createElement('p')
+        empty.className = 'empty'
+        empty.textContent = '暂无已落库的剧幕记录。'
+        scSection.append(empty)
+      } else {
+        const wrap = document.createElement('div')
+        wrap.className = 'scene-list'
+        const labels = ['最新一幕', '上一幕', '更早一幕']
+        data.scenes.slice(0, 3).forEach((scene, idx) => {
+          const details = document.createElement('details')
+          details.className = 'scene-item'
+          const sid = String(scene.id ?? idx)
+          details.dataset.sceneId = sid
+          if (openSceneIds ? openSceneIds.has(sid) : idx === 0) details.open = true
+          const sum = document.createElement('summary')
+          sum.className = 'scene-summary'
+          const lbl = document.createElement('span')
+          lbl.className = 'scene-label'
+          lbl.textContent = labels[idx] || `第 ${idx + 1} 幕`
+          sum.append(lbl)
+          if (scene.occurredAt) {
+            const tm = document.createElement('time')
+            tm.className = 'scene-time'
+            tm.textContent = formatSceneTime(scene.occurredAt)
+            sum.append(tm)
+          }
+          const bodyText = String(scene.content || '').trim()
+          const prev = document.createElement('span')
+          prev.className = 'scene-preview'
+          const compact = bodyText.replace(/\s+/g, ' ')
+          prev.textContent = compact.slice(0, 52) + (compact.length > 52 ? '…' : '')
+          sum.append(prev)
+          const body = document.createElement('div')
+          body.className = 'scene-body'
+          body.textContent = bodyText
+          details.append(sum, body)
+          wrap.append(details)
+        })
+        scSection.append(wrap)
+      }
+      container.append(scSection)
+    }
+
+    const taskSection = document.createElement('section')
+    taskSection.className = 'card'
+    const taskTitle = document.createElement('h3')
+    taskTitle.textContent = '后台任务'
+    taskSection.append(taskTitle)
+    if (!Array.isArray(data.tasks)) {
+      const empty = document.createElement('p')
+      empty.className = 'empty'
+      empty.textContent = '当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。'
+      taskSection.append(empty)
+    } else {
+      const shown = pickDashboardTasks(data.tasks)
+      if (!shown.length) {
+        const empty = document.createElement('p')
+        empty.className = 'empty'
+        empty.textContent = '当前暂无后台任务。'
+        taskSection.append(empty)
+      } else {
+        const ul = document.createElement('ul')
+        ul.className = 'task-list compact-task-list'
+        let showedDoneReannounce = false
+        for (const task of shown) {
+          const li = document.createElement('li')
+          li.className = `task-item compact task-${task.status}`
+          const head = document.createElement('div')
+          head.className = 'task-head'
+          const title = document.createElement('span')
+          title.className = 'task-title'
+          title.textContent = cleanTaskTitle(task.instruction, task.id)
+          const badge = document.createElement('span')
+          badge.className = `badge badge-${task.status}`
+          badge.textContent = TASK_STATUS_LABELS[task.status] || task.status
+          head.append(title, badge)
+          li.append(head)
+          const detail = summarizeTaskKey(task)
+          if (detail) {
+            const p = document.createElement('p')
+            p.className = 'task-summary'
+            p.textContent = detail
+            li.append(p)
+          }
+          const meta = document.createElement('div')
+          meta.className = 'task-meta'
+          if (task.updatedAt) {
+            const t = document.createElement('span')
+            t.textContent = formatClock(task.updatedAt)
+            meta.append(t)
+          }
+          const isTerminal = ['completed', 'failed', 'cancelled'].includes(task.status)
+          const canReannounce = isTerminal && (task.status !== 'completed' || !showedDoneReannounce)
+          if (task.status === 'completed' && canReannounce) showedDoneReannounce = true
+          if (canReannounce) {
+            const reBtn = document.createElement('button')
+            reBtn.type = 'button'
+            reBtn.className = 'mini-link-btn'
+            reBtn.textContent = '重新汇报'
+            reBtn.onclick = async () => {
+              reBtn.disabled = true
+              reBtn.textContent = '已触发…'
+              try {
+                const r = await post('/api/tasks/' + encodeURIComponent(task.id) + '/reannounce', {})
+                if (r.ok) reBtn.textContent = '已交给 Famila'
+                else reBtn.textContent = '触发失败'
+              } catch { reBtn.textContent = '触发失败' }
+            }
+            meta.append(reBtn)
+          }
+          if (meta.childNodes.length) li.append(meta)
+          ul.append(li)
+        }
+        taskSection.append(ul)
+      }
+    }
+    container.append(taskSection)
 
     if (data.identity?.role === 'owner' && data.incidents) {
       const inc = data.incidents
@@ -603,77 +775,6 @@ if (byId('dashboard')) {
       latSection.append(empty)
     }
     container.append(latSection)
-
-    const taskSection = document.createElement('section')
-    taskSection.className = 'card'
-    const taskTitle = document.createElement('h3')
-    taskTitle.textContent = '后台任务'
-    taskSection.append(taskTitle)
-    if (!Array.isArray(data.tasks)) {
-      const empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。'
-      taskSection.append(empty)
-    } else if (!data.tasks.length) {
-      const empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '当前暂无后台任务。'
-      taskSection.append(empty)
-    } else {
-      const ul = document.createElement('ul')
-      ul.className = 'task-list'
-      for (const task of data.tasks.slice(0, 12)) {
-        const li = document.createElement('li')
-        li.className = `task-item task-${task.status}`
-        const head = document.createElement('div')
-        head.className = 'task-head'
-        const title = document.createElement('span')
-        title.className = 'task-title'
-        title.textContent = task.instruction || task.id
-        const badge = document.createElement('span')
-        badge.className = `badge badge-${task.status}`
-        badge.textContent = TASK_STATUS_LABELS[task.status] || task.status
-        head.append(title, badge)
-        li.append(head)
-        const summary = summarizeTask(task.summary)
-        if (summary) {
-          const p = document.createElement('p')
-          p.className = 'task-summary'
-          p.textContent = summary
-          li.append(p)
-        }
-        const meta = document.createElement('div')
-        meta.className = 'task-meta'
-        const ver = document.createElement('span')
-        ver.textContent = `版本 v${Number(task.revision) || 0}`
-        meta.append(ver)
-        if (task.updatedAt) {
-          const t = document.createElement('span')
-          t.textContent = formatClock(task.updatedAt)
-          meta.append(t)
-        }
-        if (['completed', 'failed', 'cancelled'].includes(task.status)) {
-          const reBtn = document.createElement('button')
-          reBtn.type = 'button'
-          reBtn.className = 'mini-link-btn'
-          reBtn.textContent = '让 Famila 读取汇报'
-          reBtn.onclick = async () => {
-            reBtn.disabled = true
-            reBtn.textContent = '已触发…'
-            try {
-              const r = await post('/api/tasks/' + encodeURIComponent(task.id) + '/reannounce', {})
-              if (r.ok) reBtn.textContent = '已交给 Famila'
-              else reBtn.textContent = '触发失败'
-            } catch { reBtn.textContent = '触发失败' }
-          }
-          meta.append(reBtn)
-        }
-        li.append(meta)
-        ul.append(li)
-      }
-      taskSection.append(ul)
-    }
-    container.append(taskSection)
   }
 
   const refreshStatus = async (manual = false) => {

@@ -1644,3 +1644,75 @@ dialog img {max-width:90vw;max-height:85vh}
 .sticker-preview { background: transparent; border: 0; padding: 0; color: inherit; cursor: pointer; }
 .chat-sticker { display: block; max-width: 168px; max-height: 168px; border-radius: 12px; }
 .msg.sticker-only .bubble { background: transparent; box-shadow: none; padding: 0; }
+
+/* Dashboard recent 3 scenes & compact tasks */
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  margin-top: .45rem;
+}
+.scene-item {
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.scene-summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .38rem .55rem;
+  padding: .68rem .82rem;
+  cursor: pointer;
+}
+.scene-summary::-webkit-details-marker { display: none; }
+.scene-label {
+  font-size: .82rem;
+  font-weight: 650;
+  color: var(--accent);
+}
+.scene-time {
+  font-size: .75rem;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+.scene-preview {
+  flex: 0 0 100%;
+  font-size: .84rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-item[open] .scene-preview { display: none; }
+.scene-body {
+  padding: 0 .85rem .85rem;
+  font-size: .88rem;
+  line-height: 1.72;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.compact-task-list { gap: .48rem; }
+.task-item.compact { padding: .6rem .76rem; }
+.task-item.compact .task-title {
+  font-size: .86rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-item.compact .task-summary {
+  font-size: .79rem;
+  margin: .22rem 0 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-item.compact .task-meta { margin-top: .28rem; font-size: .74rem; }

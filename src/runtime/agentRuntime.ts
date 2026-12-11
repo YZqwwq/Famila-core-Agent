@@ -25,6 +25,7 @@ export interface AgentRuntime {
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
   getTask?(id: string): Promise<unknown>
   listTasks?(): Promise<unknown>
+  recentScenes?(limit?: number): Promise<Array<{ id: number; occurredAt: number | null; content: string }>>
   reannounceTask?(id: string): Promise<unknown>
   listIncidents?(limit?: number): Promise<unknown>
   acknowledgeIncidents?(): Promise<unknown>

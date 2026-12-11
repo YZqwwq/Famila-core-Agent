@@ -97,6 +97,12 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     const { target } = await runtimeFor(req)
     return reply.header('Cache-Control', 'no-store').send({ tasks: target.listTasks ? await target.listTasks() : [] })
   })
+  if (runtime.recentScenes) app.get<{ Querystring: { limit?: string } }>('/scenes/recent', async (req, reply) => {
+    if (identityFromRequest(req).role !== 'owner') return reply.code(403).send({ error: 'Scenes require owner identity.' })
+    const rawLimit = Number(req.query?.limit ?? 3)
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 3
+    return reply.header('Cache-Control', 'no-store').send({ scenes: await runtime.recentScenes!(limit) })
+  })
   if (runtime.getTask) app.get<{ Params: { id: string } }>('/tasks/:id', async req => {
     const { target } = await runtimeFor(req)
     return target.getTask!(req.params.id)

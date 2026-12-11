@@ -125,6 +125,7 @@ export class HdsiRuntime implements AgentRuntime {
   private readonly receiptRetries = new Map<string, number>()
   getTask?: (id: string) => Promise<unknown>
   listTasks?: () => Promise<unknown>
+  recentScenes?: (limit?: number) => Promise<Array<{ id: number; occurredAt: number | null; content: string }>>
   reannounceTask?: (id: string) => Promise<unknown>
   private pool?: EventPool
   private activeBatch?: EventBatch
@@ -222,6 +223,19 @@ export class HdsiRuntime implements AgentRuntime {
         this.getTask = this.tasks.get.bind(this.tasks)
         this.listTasks = () => this.tasks!.list(20)
         this.reannounceTask = this.tasks.reannounce.bind(this.tasks)
+        this.recentScenes = async (limit = 3) => {
+          const size = Math.max(1, Math.min(10, Math.floor(limit)))
+          const rows = await this.db!.all(
+            'SELECT id, content, "occurredAt" FROM interlude_script_entry WHERE kind=? ORDER BY id DESC LIMIT ?',
+            'script',
+            size
+          )
+          return rows.map((row: any) => ({
+            id: Number(row.id),
+            occurredAt: row.occurredAt != null ? Number(row.occurredAt) : null,
+            content: String(row.content ?? '').replace(/<say\b[^>]*>([\s\S]*?)<\/say>/g, '$1').trim()
+          }))
+        }
       } else {
         this.incidents = new IncidentLog(this.db)
         await this.incidents.initialize(!!stage)

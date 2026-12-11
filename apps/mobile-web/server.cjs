@@ -85,20 +85,47 @@ function formatDuration(ms) {
   return (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' 秒'
 }
 
-function summarizeTask(summary) {
-  if (!summary) return ''
-  const text = String(summary).trim()
+function formatSceneTime(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
+}
+
+function cleanTaskTitle(instruction, fallbackId) {
+  const raw = String(instruction || fallbackId || '')
+    .replace(/\s*【管家交付约定】[\s\S]*$/u, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!raw) return String(fallbackId || '后台任务')
+  return raw.length > 46 ? raw.slice(0, 46) + '…' : raw
+}
+
+function summarizeTaskKey(task) {
+  const text = String(task?.summary || '').trim()
   if (!text) return ''
   try {
     const parsed = JSON.parse(text)
     if (parsed && typeof parsed === 'object') {
-      if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
-        const count = Array.isArray(parsed.sources) ? parsed.sources.length : 0
-        return parsed.summary.trim().slice(0, 160) + (count ? `（${count} 条来源）` : '')
+      if (Array.isArray(parsed.documents) && parsed.documents.length) {
+        const docs = parsed.documents.filter(d => d && typeof d.title === 'string' && d.title.trim())
+        if (docs.length) {
+          return `产物：《${docs[0].title.trim().slice(0, 32)}》${docs.length > 1 ? ` 等 ${docs.length} 份` : ''}`
+        }
       }
+      if (task.status !== 'completed' && typeof parsed.summary === 'string' && parsed.summary.trim()) {
+        return parsed.summary.trim().slice(0, 64)
+      }
+      return ''
     }
   } catch {}
-  return text.slice(0, 160)
+  if (task.status === 'completed') return ''
+  return text.replace(/\s+/g, ' ').slice(0, 64)
+}
+
+function pickDashboardTasks(tasks) {
+  if (!Array.isArray(tasks)) return []
+  const active = tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
+  const done = tasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status))
+  return [...active, ...done.slice(0, Math.max(1, 4 - active.length))].slice(0, 5)
 }
 
 const INCIDENT_CATEGORY_LABELS = {
@@ -157,20 +184,38 @@ function renderDashboardDetails(status) {
     incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${persistWarn}${incBody}</section>`
   }
 
+  let scenesSection = ''
+  if (isOwner && Array.isArray(status.scenes)) {
+    const labels = ['最新一幕', '上一幕', '更早一幕']
+    const scenesHtml = !status.scenes.length
+      ? '<p class="empty">暂无已落库的剧幕记录。</p>'
+      : '<div class="scene-list">' + status.scenes.slice(0, 3).map((scene, idx) => {
+          const time = scene.occurredAt ? formatSceneTime(scene.occurredAt) : ''
+          const preview = String(scene.content || '').replace(/\s+/g, ' ').trim().slice(0, 52)
+          const body = String(scene.content || '').trim()
+          return `<details class="scene-item" data-scene-id="${escape(String(scene.id ?? idx))}"${idx === 0 ? ' open' : ''}><summary class="scene-summary"><span class="scene-label">${escape(labels[idx] || `第 ${idx + 1} 幕`)}</span>${time ? `<time class="scene-time">${escape(time)}</time>` : ''}<span class="scene-preview">${escape(preview)}${body.length > 52 ? '…' : ''}</span></summary><div class="scene-body">${escape(body)}</div></details>`
+        }).join('') + '</div>'
+    scenesSection = `<section class="card" aria-labelledby="recent-scenes" id="scenes-card"><h3 id="recent-scenes">近三幕剧幕</h3>${scenesHtml}</section>`
+  }
+
   const tasks = status.tasks
   let tasksHtml = '<p class="empty">当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。</p>'
   if (Array.isArray(tasks)) {
-    if (!tasks.length) tasksHtml = '<p class="empty">当前暂无后台任务。</p>'
+    const shown = pickDashboardTasks(tasks)
+    if (!shown.length) tasksHtml = '<p class="empty">当前暂无后台任务。</p>'
     else {
-      tasksHtml = '<ul class="task-list">' + tasks.slice(0, 12).map(task => {
+      let showedDoneReannounce = false
+      tasksHtml = '<ul class="task-list compact-task-list">' + shown.map(task => {
         const badge = TASK_STATUS_LABELS[task.status] || task.status
-        const summary = summarizeTask(task.summary)
+        const detail = summarizeTaskKey(task)
         const time = task.updatedAt ? formatClock(task.updatedAt) : ''
-        const canReannounce = ['completed', 'failed', 'cancelled'].includes(task.status)
-        return `<li class="task-item task-${escape(task.status)}">
-          <div class="task-head"><span class="task-title">${escape(task.instruction || task.id)}</span><span class="badge badge-${escape(task.status)}">${escape(badge)}</span></div>
-          ${summary ? `<p class="task-summary">${escape(summary)}</p>` : ''}
-          <div class="task-meta"><span>版本 v${Number(task.revision) || 0}</span>${time ? `<span>${escape(time)}</span>` : ''}${canReannounce ? `<button type="button" class="mini-link-btn" data-reannounce-task="${escape(task.id)}">让 Famila 读取汇报</button>` : ''}</div>
+        const isTerminal = ['completed', 'failed', 'cancelled'].includes(task.status)
+        const canReannounce = isTerminal && (task.status !== 'completed' || !showedDoneReannounce)
+        if (task.status === 'completed' && canReannounce) showedDoneReannounce = true
+        return `<li class="task-item compact task-${escape(task.status)}">
+          <div class="task-head"><span class="task-title">${escape(cleanTaskTitle(task.instruction, task.id))}</span><span class="badge badge-${escape(task.status)}">${escape(badge)}</span></div>
+          ${detail ? `<p class="task-summary">${escape(detail)}</p>` : ''}
+          <div class="task-meta">${time ? `<span>${escape(time)}</span>` : ''}${canReannounce ? `<button type="button" class="mini-link-btn" data-reannounce-task="${escape(task.id)}">重新汇报</button>` : ''}</div>
         </li>`
       }).join('') + '</ul>'
     }
@@ -180,7 +225,7 @@ function renderDashboardDetails(status) {
     <div><dt>当前工作态</dt><dd>${escape(phaseText)}</dd></div>
     <div><dt>排队消息</dt><dd>${Number(rt?.pendingRequests) || 0} 条</dd></div>
     <div><dt>当前阶段</dt><dd>${escape(stageText + (stageElapsed ? ' · ' + stageElapsed : ''))}</dd></div>
-  </dl></section>${incidentsSection}${receiptSection}<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>`
+  </dl></section>${scenesSection}<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>${incidentsSection}${receiptSection}`
 }
 
 function mobileServer({ agentUrl, agentToken, passphrase, identities, identitiesFile, sessionSecret, origin, previousOrigin, legacy = false, tls, releaseDir = process.env.FAMILA_MOBILE_RELEASE_DIR || '/srv/famila/mobile-releases' }) {
@@ -343,14 +388,24 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       }),
       readFile(join(releaseDir, 'android.json'), 'utf8').then(JSON.parse),
     ]
+    let scenesCheck = null
     if (authenticated && !legacy) {
       checks.push(upstream('/tasks', { signal: AbortSignal.timeout(2500) }, identity).then(async response => {
         if (!response.ok) { await response.body?.cancel(); return null }
         const data = await response.json()
         return Array.isArray(data?.tasks) ? data.tasks : null
       }))
+      if (identity?.role === 'owner') {
+        scenesCheck = upstream('/scenes/recent?limit=3', { signal: AbortSignal.timeout(2500) }, identity).then(async response => {
+          if (!response.ok) { await response.body?.cancel(); return null }
+          const data = await response.json()
+          return Array.isArray(data?.scenes) ? data.scenes : null
+        })
+        checks.push(scenesCheck)
+      }
     }
-    const [healthRes, releaseRes, tasksRes] = await Promise.allSettled(checks)
+    const settled = await Promise.allSettled(checks)
+    const [healthRes, releaseRes, tasksRes, scenesRes] = settled
     const health = healthRes.status === 'fulfilled' ? healthRes.value : null
     const build = releaseRes.status === 'fulfilled' && Number.isSafeInteger(releaseRes.value?.build) ? releaseRes.value.build : null
     const result = {
@@ -391,6 +446,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
         result.incidents = health.incidents
       }
       result.tasks = tasksRes && tasksRes.status === 'fulfilled' ? tasksRes.value : null
+      if (isOwner) {
+        result.scenes = scenesRes && scenesRes.status === 'fulfilled' ? scenesRes.value : null
+      }
     }
     return result
   }
