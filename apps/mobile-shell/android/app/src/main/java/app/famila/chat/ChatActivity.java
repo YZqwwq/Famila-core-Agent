@@ -20,6 +20,8 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.webkit.*;
 import android.widget.*;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 public final class ChatActivity extends Activity {
     private WebView web;
@@ -27,7 +29,31 @@ public final class ChatActivity extends Activity {
     private ValueCallback<Uri[]> imageCallback;
     private File cameraFile;
     private Uri cameraUri;
+    private OnBackInvokedCallback backCallback;
     private static final int PICK_IMAGES = 702;
+
+    private void handleBackNavigation() {
+        if (web == null) {
+            finish();
+            return;
+        }
+        web.evaluateJavascript(
+            "(function(){try{return window.__familaHandleBack?Boolean(window.__familaHandleBack()):false;}catch(e){return false;}})()",
+            value -> {
+                if ("true".equals(value)) return;
+                if (web.canGoBack()) {
+                    web.goBack();
+                } else {
+                    finish();
+                }
+            }
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        handleBackNavigation();
+    }
 
     private boolean isDarkMode() {
         return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -147,22 +173,68 @@ public final class ChatActivity extends Activity {
                 }
                 if (imageCallback != null) imageCallback.onReceiveValue(null);
                 imageCallback = callback;
-                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                Intent chooser = Intent.createChooser(pick, "选图或拍照");
-                try {
-                    File dir = new File(getCacheDir(), "camera");
-                    dir.mkdirs();
-                    File[] previous = dir.listFiles();
-                    if (previous != null) for (File f : previous) if (f.lastModified() < System.currentTimeMillis()-86400000L) f.delete();
-                    cameraFile = File.createTempFile("photo-", ".jpg", dir);
-                    cameraUri = FileProvider.getUriForFile(ChatActivity.this, getPackageName()+".updates", cameraFile);
-                    Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, cameraUri)
-                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
-                } catch (Exception ignored) { cameraUri = null; }
+                boolean allowMultiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+
+                Intent gallery = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+                gallery.setType("image/*");
+                if (allowMultiple) gallery.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+
+                Intent photoPicker = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    photoPicker = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                    photoPicker.setType("image/*");
+                    if (allowMultiple) {
+                        int maxPick = Math.min(4, MediaStore.getPickImagesMaxLimit());
+                        if (maxPick > 1) photoPicker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, maxPick);
+                    }
+                    if (getPackageManager().resolveActivity(photoPicker, 0) == null) photoPicker = null;
+                }
+
+                Intent documents = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*");
+                if (allowMultiple) documents.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+
+                boolean hasGallery = getPackageManager().resolveActivity(gallery, 0) != null;
+                Intent primary;
+                ArrayList<Intent> extras = new ArrayList<>();
+                if (allowMultiple && photoPicker != null) {
+                    primary = photoPicker;
+                    if (hasGallery) extras.add(gallery);
+                    extras.add(documents);
+                } else if (hasGallery) {
+                    primary = gallery;
+                    extras.add(documents);
+                } else if (photoPicker != null) {
+                    primary = photoPicker;
+                    extras.add(documents);
+                } else {
+                    primary = documents;
+                }
+
+                cameraUri = null;
+                cameraFile = null;
+                if (allowMultiple) {
+                    try {
+                        File dir = new File(getCacheDir(), "camera");
+                        dir.mkdirs();
+                        File[] previous = dir.listFiles();
+                        if (previous != null) for (File f : previous) if (f.lastModified() < System.currentTimeMillis() - 86400000L) f.delete();
+                        cameraFile = File.createTempFile("photo-", ".jpg", dir);
+                        cameraUri = FileProvider.getUriForFile(ChatActivity.this, getPackageName() + ".updates", cameraFile);
+                        Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                            .putExtra(MediaStore.EXTRA_OUTPUT, cameraUri)
+                            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        extras.add(camera);
+                    } catch (Exception ignored) { cameraUri = null; }
+                }
+
+                Intent chooser = Intent.createChooser(primary, allowMultiple ? "从相册选图或拍照" : "从相册选择表情包");
+                if (!extras.isEmpty()) {
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, extras.toArray(new Intent[0]));
+                }
                 try { startActivityForResult(chooser, PICK_IMAGES); }
-                catch (android.content.ActivityNotFoundException e) { imageCallback.onReceiveValue(null); imageCallback=null; }
+                catch (android.content.ActivityNotFoundException e) { imageCallback.onReceiveValue(null); imageCallback = null; }
                 return true;
             }
         });
@@ -231,6 +303,13 @@ public final class ChatActivity extends Activity {
                 if (request.isForMainFrame()) showError("无法连接服务（" + error.getErrorCode() + "）");
             }
         });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback = this::handleBackNavigation;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                backCallback
+            );
+        }
         web.loadUrl(origin.toString());
         updater.check(false);
     }
@@ -256,6 +335,10 @@ public final class ChatActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
+        }
         if (imageCallback != null) imageCallback.onReceiveValue(null);
         if (web != null) web.destroy();
         super.onDestroy();

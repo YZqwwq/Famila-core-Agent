@@ -1009,6 +1009,32 @@ if (byId('compose')) {
     if (visible && thinkingText && text) thinkingText.textContent = text
   }
 
+  const isAndroidShell = /FamilaAndroid\//.test(navigator.userAgent || '')
+  let browserDialogDepth = 0
+  let closingFromPopstate = false
+  if (!isAndroidShell) {
+    window.addEventListener('popstate', () => {
+      if (browserDialogDepth <= 0) return
+      browserDialogDepth--
+      const topDialog = document.querySelector('dialog.photo-lightbox[open]') || document.querySelector('dialog.document-reader[open]')
+      if (topDialog) {
+        closingFromPopstate = true
+        try { topDialog.close() } finally { closingFromPopstate = false }
+      }
+    })
+  }
+  const trackDialogHistory = dialog => {
+    if (isAndroidShell) return
+    browserDialogDepth++
+    history.pushState({ familaDialog: browserDialogDepth }, '')
+    dialog.addEventListener('close', () => {
+      if (!closingFromPopstate && browserDialogDepth > 0) {
+        browserDialogDepth--
+        history.back()
+      }
+    }, { once: true })
+  }
+
   async function openDocument(card) {
     const dialog = document.createElement('dialog')
     dialog.className = 'document-reader'
@@ -1031,7 +1057,8 @@ if (byId('compose')) {
     dialog.append(toolbar, article)
     document.body.append(dialog)
     const controller = new AbortController()
-    dialog.onclose = () => { controller.abort(); dialog.remove() }
+    dialog.addEventListener('close', () => { controller.abort(); dialog.remove() }, { once: true })
+    trackDialogHistory(dialog)
     dialog.showModal()
     try {
       const url = '/api/documents/' + encodeURIComponent(card.id)
@@ -1721,14 +1748,38 @@ if (byId('compose')) {
   }
   function openPhoto(url) {
     const dialog = document.createElement('dialog')
+    dialog.className = 'photo-lightbox'
     const full = new Image()
     full.alt = '图片预览'
     full.src = url
     dialog.append(full)
     document.body.append(dialog)
     dialog.onclick = () => dialog.close()
-    dialog.onclose = () => dialog.remove()
+    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+    trackDialogHistory(dialog)
     dialog.showModal()
+  }
+
+  window.__familaHandleBack = () => {
+    const photoDialog = document.querySelector('dialog.photo-lightbox[open]')
+    if (photoDialog) { photoDialog.close(); return true }
+    const docDialog = document.querySelector('dialog.document-reader[open]')
+    if (docDialog) { docDialog.close(); return true }
+    if (selectModal && !selectModal.hidden) { closeSelectModal(); return true }
+    if (msgMenu && !msgMenu.hidden) { closeMsgMenu(); return true }
+    const stickerDrawer = byId('sticker-drawer')
+    if (stickerDrawer && !stickerDrawer.hidden) {
+      stickerDrawer.hidden = true
+      byId('sticker-open')?.setAttribute('aria-expanded', 'false')
+      return true
+    }
+    if (quickMenu && !quickMenu.hidden) { closeQuickMenu(); return true }
+    if (taskDrawer && !taskDrawer.hidden) {
+      taskDrawer.hidden = true
+      taskPill?.setAttribute('aria-expanded', 'false')
+      return true
+    }
+    return false
   }
   function renderSticker(item, sticker) {
     if(!isOwner || !item || !sticker || item.dataset.stickerId===sticker.id)return
