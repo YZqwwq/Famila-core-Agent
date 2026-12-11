@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { DocumentSearch } from './documentSearch'
 import type { HdsiDatabase, Query } from './hdsiDatabase'
 
 export interface DocumentArtifact { title: string; markdown: string }
@@ -22,12 +23,14 @@ export function extractDocumentHeadings(markdown: string, title?: string): strin
 }
 
 export class DocumentStore {
-  constructor(private db: HdsiDatabase) {}
+  readonly search: DocumentSearch
+  constructor(private db: HdsiDatabase) { this.search = new DocumentSearch(db) }
   async initialize() {
     await this.db.run(`CREATE TABLE IF NOT EXISTS chat_documents (
       id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL,
       markdown TEXT NOT NULL, char_count INTEGER NOT NULL, status TEXT NOT NULL, created DOUBLE PRECISION NOT NULL,
       batch_id TEXT, reply_text TEXT, message_key TEXT)`)
+    await this.search.initialize()
   }
 
   static async receive(query: Query, task: string, summary: string, artifacts: DocumentArtifact[]) {
@@ -46,6 +49,7 @@ export class DocumentStore {
           throw Error('Conflicting Codex document replay')
         }
       }
+      if (inserted.changes) await DocumentSearch.index(query,id,markdown)
       cards.push({ id, title, summary, charCount })
     }
     return cards
@@ -99,6 +103,7 @@ export class DocumentStore {
   async bind(query: Query, batch: string, reply: string, key: string) {
     const cards = (await query(`SELECT ${columns} FROM chat_documents WHERE batch_id=? AND reply_text=? AND status='ready' ORDER BY created,id`, batch,reply)).rows
     if (cards.length) await query("UPDATE chat_documents SET status='delivered',message_key=? WHERE batch_id=? AND reply_text=? AND status='ready'", key,batch,reply)
+    for (const card of cards) void this.search.fill(card.id)
     return cards
   }
 
@@ -112,18 +117,13 @@ export class DocumentStore {
   }
 
   async inspect(id?: string, keyword?: string) {
-    const rows = id ? [await this.read(id)].filter(Boolean) : await this.db.all("SELECT id,title,markdown FROM chat_documents WHERE status='delivered' ORDER BY created DESC,id LIMIT 6")
-    const query = keyword?.trim().toLocaleLowerCase()
-    const result = []
-    for (const row of rows) {
-      const sections = String(row.markdown).split(/\n(?=#{1,6}\s)/)
-      if (!id && !query) {
-        result.push({ id: row.id, title: row.title, headings: sections.map(s=>s.match(/^#{1,6}\s+([^\n]+)/)?.[1]?.slice(0,80)).filter(Boolean).slice(0,12) })
-      } else {
-        const match = query ? sections.find(s=>s.split('\n')[0].toLocaleLowerCase().includes(query)) ?? sections.find(s=>s.toLocaleLowerCase().includes(query)) : sections[0]
-        if (match) return { title:row.title, excerpt:match.slice(0,2400) }
-      }
-    }
-    return result
+    const result = await this.search.lookup({docId:id,intent:keyword,mode:id||keyword?'search':'catalog'})
+    if (result.documents) return result.documents.map(doc=>({
+      id:doc.id,title:doc.title,headings:doc.sections.map((section:{sectionPath:string})=>section.sectionPath)
+    }))
+    const first = result.results?.[0]
+    if (!first) return []
+    const [section] = await this.db.all('SELECT count(*) AS n FROM chat_document_chunks WHERE doc_id=? AND section_path=?',first.docId,first.sectionPath)
+    return {title:first.title,excerpt:first.excerpt,...(Number(section.n)>1?{truncated:true}:{}),note:result.note}
   }
 }

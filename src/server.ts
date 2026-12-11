@@ -50,6 +50,28 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
   }
 
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
+  async function stickerStore(req: Parameters<typeof runtimeFor>[0]) {
+    if(req.headers['x-famila-user']!=='yz' || req.headers['x-famila-role']!=='owner')throw Object.assign(Error('Owner only'),{statusCode:403})
+    const {target}=await runtimeFor(req)
+    if(!target.stickers)throw Object.assign(Error('Stickers unavailable'),{statusCode:503})
+    return target.stickers
+  }
+  for(const lib of ['owner','mind'] as const){
+    app.get('/stickers/'+lib,async req=>(await stickerStore(req)).list(lib))
+    app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/stickers/'+lib+'/:id',async(req,res)=>{
+      const store=await stickerStore(req)
+      return res.type('image/webp').header('Cache-Control','private, max-age=3600').send(await store.read(lib,req.params.id,req.query.thumb==='1'))
+    })
+  }
+  app.post('/stickers/owner',{bodyLimit:12*1024**2},async(req,res)=>{
+    const store=await stickerStore(req)
+    if(!Buffer.isBuffer(req.body))return res.code(415).send()
+    return store.upload(req.body)
+  })
+  app.delete<{Params:{id:string}}>('/stickers/owner/:id',async(req,res)=>{
+    await (await stickerStore(req)).remove('owner',req.params.id)
+    return res.code(204).send()
+  })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})
     const {target}=await runtimeFor(req)
@@ -232,6 +254,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     } } }, async (request, reply) => {
       const { target, identity } = await runtimeFor(request)
       try {
+        if(request.body.events.some(e=>e.payload && typeof e.payload==='object' && 'stickerId' in e.payload) &&
+          (request.headers['x-famila-user']!=='yz' || request.headers['x-famila-role']!=='owner')) return reply.code(403).send()
         if (runtime.checkUserQuota && request.body.events.some(e => e.type === 'user_message')) {
           const quota = runtime.checkUserQuota(identity, true)
           if (!quota.allowed) return reply.code(429).send({ error: `测试账号今日消息额度已达上限（${quota.limit} 条/天）。` })

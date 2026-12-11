@@ -37,7 +37,7 @@ async function run() {
         message: {
           role: 'assistant',
           content: JSON.stringify({
-            script: '14:08。信息流切入问候信号。法弥拉给出极简确认：「在。」',
+            script: '信息流切入问候信号。法弥拉给出极简确认：<say id="ack">在。</say>。',
             interaction: { seen: true, reply: { mode: 'immediate', content: '在。' } },
             alter: 0
           })

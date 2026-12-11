@@ -18,6 +18,7 @@ export type RuntimeIdentity = {
 }
 
 export interface AgentRuntime {
+  stickers?: import('./hdsi/stickerStore').StickerStore
   documents?: import('./hdsi/documentStore').DocumentStore
   media?: import('./hdsi/mediaStore').MediaStore
   resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>

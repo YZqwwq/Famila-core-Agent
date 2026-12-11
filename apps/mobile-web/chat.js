@@ -1145,6 +1145,7 @@ if (byId('compose')) {
         renderRichText(textEl, raw, role === 'me')
       }
       const bubble = item.querySelector('.bubble')
+      if(item.dataset.meta)renderSticker(item,JSON.parse(item.dataset.meta).sticker)
       if(item.dataset.attachments) renderPictures(item,JSON.parse(item.dataset.attachments))
       if (role === 'famila') {
         const oldMeta = item.querySelector('.msg-meta')
@@ -1218,6 +1219,7 @@ if (byId('compose')) {
       node.append(bubble, buildFamilaActions(node, created, extra.meta))
     }
 
+    if(extra.meta?.sticker)renderSticker(node,extra.meta.sticker)
     list.append(node)
     if (role === 'me') refreshLatestUserFailureControls()
     if (shouldStick) scrollToBottom(false)
@@ -1305,6 +1307,7 @@ if (byId('compose')) {
       }
       for (const m of data.messages || []) {
         append(m.role === 'user' ? 'me' : 'famila', String(m.id), m.content, Number(m.created) || 0, false, { status: m.status, meta: m.meta })
+        if(m.meta?.sticker)renderSticker(itemsByKey.get((m.role==='user'?'me':'famila')+'/'+m.id),m.meta.sticker)
         if(m.attachments) renderPictures(itemsByKey.get('me/'+m.id),m.attachments)
       }
     } catch {}
@@ -1610,6 +1613,7 @@ if (byId('compose')) {
     if (!response.ok) throw Error()
     if (failedSourceItem) removeUserItem(failedSourceItem)
     append('me', payload.id, payload.text, Date.now(), true, { status: 'queued' })
+    if(payload.stickerId)renderSticker(itemsByKey.get('me/'+payload.id),{id:payload.stickerId})
     renderPictures(itemsByKey.get('me/' + payload.id), payload.attachments)
     statusText('')
     awaitingReply = true
@@ -1634,7 +1638,7 @@ if (byId('compose')) {
         if(!restored.ok) throw Error('图片上传失败')
         attachments.push(await restored.json())
       }
-      const ok = await sendPayload({id:crypto.randomUUID(),text:clean,...(attachments.length?{attachments}:{}),...(retryOf?{retryOf}:{})},sourceItem)
+      const ok = await sendPayload({id:crypto.randomUUID(),text:clean,...(sourceItem.dataset.stickerId?{stickerId:sourceItem.dataset.stickerId}:{}),...(attachments.length?{attachments}:{}),...(retryOf?{retryOf}:{})},sourceItem)
       if (ok) showToast('已重新发送')
     } catch {
       showToast('重试发送失败，请稍后再试')
@@ -1726,6 +1730,60 @@ if (byId('compose')) {
     dialog.onclose = () => dialog.remove()
     dialog.showModal()
   }
+  function renderSticker(item, sticker) {
+    if(!isOwner || !item || !sticker || item.dataset.stickerId===sticker.id)return
+    const owner=item.classList.contains('me')
+    if(!(owner?/^ostk_[a-f0-9]{32}$/:/^mstk_[a-f0-9]{32}$/).test(sticker.id))return
+    const url='/api/stickers/'+(owner?'owner':'mind')+'/'+sticker.id
+    item.dataset.stickerId=sticker.id
+    const img=new Image()
+    img.alt='表情包'; img.className='chat-sticker'; img.src=url
+    const caption=item.querySelector('.msg-text')
+    if(caption && ['[表情包]','[发来一张表情包]'].includes(caption.textContent.trim())){caption.hidden=true;item.classList.add('sticker-only')}
+    const button=document.createElement('button')
+    button.type='button';button.className='sticker-preview';button.append(img);button.onclick=()=>openPhoto(url)
+    img.onerror=()=>{button.textContent='表情包已删除';button.disabled=true}
+    item.querySelector('.bubble')?.append(button)
+  }
+
+  if(isOwner && byId('sticker-open')){
+    const drawer=byId('sticker-drawer'), toggle=byId('sticker-open'), file=byId('sticker-file')
+    let managing=false
+    const load=async()=>{
+      const response=await fetch('/api/stickers/owner')
+      if(!response.ok)throw Error('表情包加载失败')
+      const {items,limit}=await response.json()
+      byId('sticker-count').textContent='我的表情包 ('+items.length+' / '+limit+')'
+      byId('sticker-upload').disabled=items.length>=limit
+      byId('sticker-upload').title=items.length>=limit?'已满，请先删除旧图':'上传表情包'
+      const grid=byId('sticker-grid');grid.replaceChildren()
+      for(const item of items){
+        const tile=document.createElement('div'),send=document.createElement('button'),img=new Image()
+        const url='/api/stickers/owner/'+item.id
+        img.src=url+'?thumb=1';img.alt='个人表情包'
+        send.append(img);send.disabled=managing
+        send.onclick=async()=>{
+          send.disabled=true
+          try{if(await sendPayload({id:crypto.randomUUID(),text:'[表情包]',stickerId:item.id})){drawer.hidden=true;toggle.setAttribute('aria-expanded','false')}}
+          catch{showToast('发送失败，请重试')}finally{send.disabled=managing}
+        }
+        tile.append(send)
+        if(managing){
+          const remove=document.createElement('button');remove.className='sticker-remove';remove.textContent='×';remove.setAttribute('aria-label','删除这张表情包')
+          remove.onclick=async()=>{try{if(!(await fetch(url,{method:'DELETE'})).ok)throw Error();await load()}catch{showToast('删除失败')}}
+          tile.append(remove)
+        }
+        grid.append(tile)
+      }
+    }
+    toggle.onclick=()=>{drawer.hidden=!drawer.hidden;toggle.setAttribute('aria-expanded',String(!drawer.hidden));if(!drawer.hidden)load().catch(()=>showToast('表情包加载失败'))}
+    byId('sticker-manage').onclick=e=>{managing=!managing;e.currentTarget.textContent=managing?'完成':'管理';load().catch(()=>showToast('加载失败'))}
+    byId('sticker-upload').onclick=()=>file.click()
+    file.onchange=async()=>{const picked=file.files[0];if(!picked)return
+      try{const r=await fetch('/api/stickers/owner',{method:'POST',headers:{'content-type':'application/octet-stream'},body:picked});if(!r.ok)throw Error((await r.json()).message||'上传失败');await load()}catch(e){showToast(e.message)}finally{file.value=''}
+    }
+  }
+
   function renderPictures(item,attachments){
     if(!item || !attachments?.length)return
     const signature=JSON.stringify(attachments.map(a=>[a.mediaId,a.status || 'active']))

@@ -165,7 +165,7 @@ test('toolset gateway: keyword preopen, explicit open_toolset without budget pen
 
     // Turn 1: Ordinary greeting -> minimal resident tools only
     assert.match((await say('t1', '早安')).body, /早安呀/)
-    assert.equal(observedToolLists[0].toolNames.length, 4) // time, note, weather, open_toolset
+    assert.deepEqual(observedToolLists[0].toolNames.slice().sort(), ['author_document', 'get_current_time', 'open_toolset', 'personal_note', 'query_weather'])
 
     // Turn 2: Explicit open_toolset('创作文稿') + 2 write actions succeeds even with maxActions=2 (open_toolset takes 0 action budget!)
     assert.match((await say('t2', '帮我把这个灵感记下来放到页面里')).body, /写在电脑页里了/)

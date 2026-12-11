@@ -628,7 +628,7 @@ function renderSkeleton() {
   }
 }
 
-function renderOverview({ status, setting, scenes = [], replies = [], research = [], tasks = [], mindStance = 'balanced', mindStancePresets = [], userPortrait, model, storyId }) {
+function renderOverview({ stickers,status, setting, scenes = [], replies = [], research = [], tasks = [], mindStance = 'balanced', mindStancePresets = [], userPortrait, model, storyId }) {
   const grid = el('div', undefined, 'dashboard')
   const left = el('div', undefined, 'col-stack')
   const right = el('div', undefined, 'col-stack sticky-col')
@@ -812,6 +812,40 @@ function renderOverview({ status, setting, scenes = [], replies = [], research =
     taskCard.append(label, renderTaskItems(recentTasks))
   }
   right.append(taskCard)
+  if(stickers){
+    const card=makeCard('表情包')
+    const headers={'x-famila-user':'yz','x-famila-role':'owner',...(token?{Authorization:'Bearer '+token}:{})}
+    for(const lib of ['owner','mind']){
+      const {items,limit}=stickers[lib]
+      card.append(el('h4',(lib==='owner'?'我的个人表情包':'Famila 自主收藏 · 只读')+' ('+items.length+' / '+limit+')'))
+      if(lib==='owner'){
+        const input=document.createElement('input')
+        input.type='file';input.accept='image/gif,image/webp,image/png,image/jpeg';input.disabled=items.length>=limit
+        input.onchange=async()=>{const f=input.files[0];if(!f)return
+          try{const r=await fetch('/stickers/owner',{method:'POST',headers:{...headers,'content-type':'application/octet-stream'},body:f});if(!r.ok)throw Error('上传失败');await load()}catch(e){input.after(el('span',e.message))}}
+        card.append(input)
+      }
+      const grid=el('div');grid.style.cssText='display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px'
+      for(const item of items){
+        const tile=el('div'), img=new Image(),url='/stickers/'+lib+'/'+item.id
+        img.alt=item.note||'个人表情包';img.style.cssText='width:100%;height:64px;object-fit:contain'
+        fetch(url+'?thumb=1',{headers}).then(r=>r.ok?r.blob():Promise.reject()).then(blob=>{
+          const obj=URL.createObjectURL(blob);img.onload=img.onerror=()=>URL.revokeObjectURL(obj);img.src=obj
+        }).catch(()=>{img.alt='图片暂不可用'})
+        tile.append(img)
+        if(lib==='mind')tile.append(el('p',item.note),el('small',item.sourceType+' · 使用 '+item.useCount+' 次'))
+        else{
+          const remove=el('button','删除')
+          remove.onclick=async()=>{try{const r=await fetch(url,{method:'DELETE',headers});if(!r.ok)throw Error('删除失败');await load()}catch(e){tile.append(el('small',e.message))}}
+          tile.append(remove)
+        }
+        grid.append(tile)
+      }
+      card.append(grid)
+    }
+    right.append(card)
+  }
+
 
   // 3.6 Mind Continuation Stance Weight Selector
   const presets = mindStancePresets.length ? mindStancePresets : [

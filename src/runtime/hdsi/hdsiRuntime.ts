@@ -37,6 +37,8 @@ import { IncidentLog } from './incidentLog'
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
 import { DocumentStore } from './documentStore'
+import { documentReader } from './documentSearch'
+import { StickerStore } from './stickerStore'
 import { MediaStore, mediaError } from './mediaStore'
 export type HdsiExecutionOptions = {
   mediaRoot?: string
@@ -115,6 +117,7 @@ export class HdsiRuntime implements AgentRuntime {
   private tasks?: TaskCoordinator
   private stance?: MindStanceStore
   private portrait?: UserPortraitManager
+  stickers?: StickerStore
   documents?: DocumentStore
   media?: MediaStore
   private incidents?: IncidentLog
@@ -188,6 +191,10 @@ export class HdsiRuntime implements AgentRuntime {
         const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (stage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
         this.media = new MediaStore(this.db,resolve(root,userId),userId==='yz',!!stage)
         await this.media.initialize()
+        if(userId==='yz' && (process.env.FAMILA_STICKERS ?? (stage?'1':'0')) === '1'){
+          this.stickers=new StickerStore(this.db,resolve(root,'stickers'),this.media,!!stage)
+          await this.stickers.initialize()
+        }
         this.documents = new DocumentStore(this.db)
         await this.documents.initialize()
         this.pool = new EventPool(this.db, this.execution.eventBatchWindowMs ?? 200)
@@ -250,6 +257,13 @@ export class HdsiRuntime implements AgentRuntime {
           this.incidents?.noteScopeSuccess('primary_model')
         })
       )
+    }
+    const readerProvider = this.modelPool?.googleProvider() ?? this.modelPool?.primaryProvider()
+    if (readerProvider && this.documents) {
+      const model = this.options.model
+      const quickModel = model?.quickBaseURL === readerProvider.baseURL && model?.quickVendor === readerProvider.kind
+        ? model.quickModel : undefined
+      this.documents.search.services = documentReader(readerProvider,quickModel)
     }
     const portraitEnabled = this.execution.userPortrait !== false
       && process.env.FAMILA_USER_PORTRAIT !== '0'
@@ -339,8 +353,15 @@ export class HdsiRuntime implements AgentRuntime {
           (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool,
           () => this.portrait?.promptSection(), async batchId => {
             if (!this.activeBatch || this.activeBatch.id !== batchId) return []
-            return this.media!.parts(this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId))
-          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents)
+            const ids=this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId)
+            const parts=await this.media!.parts(ids)
+            if(this.stickers){
+              const images=await this.media!.images(ids)
+              if(images.length) parts.push({type:'text',text:'本轮聊天图片的收藏引用：'+images.map(i=>i.mediaId).join('、')})
+              parts.push(...await this.stickers.parts(ids))
+            }
+            return parts
+          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
@@ -487,14 +508,21 @@ export class HdsiRuntime implements AgentRuntime {
   publishEvents(events: EventInput[]): Promise<void> { return this.admitEvents(events, undefined, false) }
 
   private async enqueueEvents(events: EventInput[]) {
-    if (!events.some(e => e.type === 'user_message' && e.payload && typeof e.payload === 'object' && 'attachments' in e.payload)) {
+    if (!events.some(e => e.type === 'user_message' && e.payload && typeof e.payload === 'object' && ('attachments' in e.payload || 'stickerId' in e.payload))) {
       return this.pool!.enqueue(events)
     }
     if (!this.media || !this.gateway) throw mediaError(503,'当前运行模式不支持图片')
     return this.db.transaction(async query => {
       const clean: EventInput[] = []
       for (const event of events) {
-        const payload = event.payload as { text?: string; attachments?: Array<{mediaId: string}> }
+        const payload = event.payload as { stickerId?:string; text?: string; attachments?: Array<{mediaId: string}> }
+        if(event.type==='user_message' && payload && typeof payload==='object' && 'stickerId' in payload){
+          if(!this.stickers)throw mediaError(403,'当前身份不能使用表情包')
+          if(payload.attachments)throw mediaError(400,'请单独发送表情包')
+          await this.stickers.receive(query,event.id.trim(),payload.stickerId!)
+          clean.push({...event,payload:{text:payload.text?.trim() || '[表情包]'}})
+          continue
+        }
         if (event.type !== 'user_message' || !payload?.attachments) { clean.push(event); continue }
         if (!Array.isArray(payload.attachments)) throw mediaError(400,'图片列表无效')
         await this.media!.bind(query,event.id.trim(),payload.attachments.map(a=>a?.mediaId))
@@ -686,7 +714,8 @@ export class HdsiRuntime implements AgentRuntime {
         : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
       if (result.changes && this.documents && batchId) {
         const documents = await this.documents.bind(query, batchId, content, key)
-        if (documents.length) await query('UPDATE outbox SET meta=? WHERE key=?', JSON.stringify({ ...deliveryMeta, documents }), key)
+        const sticker=await this.stickers?.bind(query,batchId,content,key)
+        if (documents.length || sticker) await query('UPDATE outbox SET meta=? WHERE key=?', JSON.stringify({ ...deliveryMeta, ...(documents.length?{documents}:{}), ...(sticker?{sticker}:{}) }), key)
       }
       if (id) await query("UPDATE inbox SET status=CASE WHEN status='completed' THEN status ELSE 'delivered' END WHERE id=?", id)
       return result.changes
@@ -817,6 +846,7 @@ export class HdsiRuntime implements AgentRuntime {
     const userPortrait = this.portrait ? await this.portrait.getStatus() : undefined
     return {
       ...snapshot,
+      ...(this.stickers?{stickers:{owner:await this.stickers.list('owner'),mind:await this.stickers.list('mind')}}:{}),
       status: this.getStatus(),
       model: this.modelPool?.activeModel() ?? this.options.model?.model,
       modelPool: this.modelPool?.getStatus(),
@@ -855,6 +885,7 @@ export class HdsiRuntime implements AgentRuntime {
       ORDER BY created DESC,role ASC,seq DESC LIMIT 80
     ) SELECT id,content,created,role,status,meta,(SELECT max(seq) FROM replies) AS cursor
       FROM recent ORDER BY created,role DESC,seq`)
+    const stickers=await this.stickers?.received(rows.filter(r=>r.role==='user').map(r=>r.id)) ?? []
     const pictures = await this.media?.images(rows.filter(r=>r.role==='user').map(r=>r.id)) ?? []
     return {
       cursor: rows[0]?.cursor ?? 0,
@@ -870,6 +901,7 @@ export class HdsiRuntime implements AgentRuntime {
           role,
           ...(role === 'user' && typeof status === 'string' ? { status } : {}),
           ...(role==='user' && pictures.some(p=>p.messageId===id) ? {attachments:pictures.filter(p=>p.messageId===id)} : {}),
+          ...(role==='user' && stickers.some(s=>s.messageId===id)?{meta:{sticker:stickers.find(s=>s.messageId===id)}}:{}),
           ...(parsedMeta ? { meta: parsedMeta } : {}),
         }
       })
@@ -922,6 +954,7 @@ export class HdsiRuntime implements AgentRuntime {
       for (const unsub of this.poolUnsubscribers) { try { unsub() } catch {} }
       this.poolUnsubscribers = []
       await this.operations
+      await this.documents?.search.drain()
       await this.release()
     })()
   }

@@ -389,7 +389,12 @@ export class BackgroundWorkManager {
         for (const event of events) {
           if (!Number.isSafeInteger(event.revision) || event.revision < 1 || event.revision > revision + 1
             || typeof event.summary !== 'string' || event.summary.length > 1800) throw Error('Invalid Codex receipt')
-          await this.tasks.update(job.id, { revision: event.revision - 1, status: event.status, summary: event.summary }, undefined, { documents: event.documents })
+          await this.tasks.update(
+            job.id,
+            { revision: event.revision - 1, status: event.status, summary: event.summary },
+            undefined,
+            { emitEvent: event.status !== 'running', documents: event.documents }
+          )
           revision = Math.max(revision, event.revision)
         }
       }

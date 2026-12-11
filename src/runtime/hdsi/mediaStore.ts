@@ -21,8 +21,25 @@ export const mediaLimit = (name: string, fallback: number) => {
 export const mediaError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode })
 
+export function checkImageSignature(raw: Buffer) {
+    const signature = raw.subarray(0, 12).toString('hex')
+    const allowed =
+      signature.startsWith('ffd8ff') ||
+      signature.startsWith('89504e470d0a1a0a') ||
+      ['GIF89a', 'GIF87a'].includes(raw.toString('ascii', 0, 6)) ||
+      (raw.toString('ascii', 0, 4) === 'RIFF' &&
+        raw.toString('ascii', 8, 12) === 'WEBP')
+    if (!allowed) throw mediaError(415, '不支持的图片格式')
+}
+
+let decoding = 0
+export async function withImageDecoder<T>(run:()=>Promise<T>) {
+  if (decoding >= 4) throw mediaError(429, "图片处理繁忙，请稍后重试")
+  decoding++
+  try { return await run() } finally { decoding-- }
+}
+
 export class MediaStore {
-  private static decoding = 0
   private timer?: NodeJS.Timeout
   private cache = new Map<string, { uri: string; time: number }>()
   constructor(
@@ -159,27 +176,13 @@ export class MediaStore {
   }
 
   async upload(raw: Buffer) {
-    if (MediaStore.decoding >= 4)
-      throw mediaError(429, '图片处理繁忙，请稍后重试')
-    MediaStore.decoding++
-    try {
-      return await this.storeImage(raw)
-    } finally {
-      MediaStore.decoding--
-    }
+    return withImageDecoder(()=>this.storeImage(raw))
   }
 
   private async storeImage(raw: Buffer) {
     if (raw.length > mediaLimit('UPLOAD_BYTES', 10 * 1024 ** 2))
       throw mediaError(413, '图片过大')
-    const signature = raw.subarray(0, 12).toString('hex')
-    const allowed =
-      signature.startsWith('ffd8ff') ||
-      signature.startsWith('89504e470d0a1a0a') ||
-      ['GIF89a', 'GIF87a'].includes(raw.toString('ascii', 0, 6)) ||
-      (raw.toString('ascii', 0, 4) === 'RIFF' &&
-        raw.toString('ascii', 8, 12) === 'WEBP')
-    if (!allowed) throw mediaError(415, '不支持的图片格式')
+    checkImageSignature(raw)
     const input = sharp(raw, { limitInputPixels: 40000000, failOn: 'error' })
     const type = await input.metadata().catch(() => {
       throw mediaError(400, '无法读取图片')

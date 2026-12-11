@@ -1577,3 +1577,70 @@ dialog img {max-width:90vw;max-height:85vh}
   user-select: text;
   -webkit-user-select: text;
 }
+#sticker-drawer {
+  padding: .75rem 1rem .9rem;
+  background: var(--surface-elevated);
+  color: var(--text);
+  border-top: 1px solid var(--border);
+  max-height: 36dvh;
+  overflow: auto;
+}
+#sticker-drawer header {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-bottom: .65rem;
+}
+#sticker-count {
+  margin-right: auto;
+  font-size: .85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+#sticker-upload,
+#sticker-manage {
+  padding: .28rem .72rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-soft);
+  color: var(--text);
+  font: 500 .78rem/1.2 inherit;
+  cursor: pointer;
+}
+#sticker-upload {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+#sticker-upload:disabled { opacity: .45; cursor: default; }
+#sticker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem; }
+#sticker-grid div {
+  position: relative;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  padding: .3rem;
+}
+#sticker-grid img { display: block; width: 100%; height: 60px; object-fit: contain; border-radius: 8px; }
+#sticker-grid button:not(.sticker-remove) { width: 100%; padding: 0; background: transparent; border: 0; color: inherit; cursor: pointer; }
+#sticker-grid .sticker-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: .85rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, .16);
+}
+.sticker-preview { background: transparent; border: 0; padding: 0; color: inherit; cursor: pointer; }
+.chat-sticker { display: block; max-width: 168px; max-height: 168px; border-radius: 12px; }
+.msg.sticker-only .bubble { background: transparent; box-shadow: none; padding: 0; }

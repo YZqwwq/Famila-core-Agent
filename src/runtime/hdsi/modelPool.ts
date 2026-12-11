@@ -500,6 +500,8 @@ export class ModelProviderPool {
     return this.providers.length
   }
 
+  googleProvider() { return this.providers.find(provider => provider.kind === 'google') }
+
   primaryProvider(): ModelPoolProvider {
     return this.providers[0]
   }
