@@ -18,7 +18,20 @@ async function run() {
   assert.ok(!testerStoryDefaults.characterProfile.includes('仿生身体'))
   assert.ok(!testerStoryDefaults.characterProfile.includes('YZ'))
   assert.ok(!testerStoryDefaults.relationship.includes('YZ'))
-  assert.ok(familaStylePrompt.includes('高克制微机械信号基线'))
+  assert.ok(familaStylePrompt.includes('思考与表达可以不同步'))
+  assert.ok(familaStylePrompt.includes('叙述人称'))
+  assert.ok(familaStylePrompt.includes('忠于当前世界设定'))
+  assert.ok(!familaStylePrompt.includes('第三人称'), 'Universal style prompt should not hardcode a single POV')
+  assert.ok(!familaMainPrompt.includes('没有物理肉身'), 'Universal main prompt should defer form/senses to story settings')
+  assert.match(familaStoryDefaults.characterProfile, /保留|留在心里/)
+  assert.match(familaStoryDefaults.relationship, /尊重他的节奏/)
+  assert.ok(familaStoryDefaults.perspective && !familaStoryDefaults.perspective.includes('卡壳'))
+  assert.ok(familaStoryDefaults.style.includes('第三人称'))
+  assert.ok(!familaStoryDefaults.style.includes('二选一'))
+  const { mindStancePrompt } = require('../dist/runtime/hdsi/mindStance')
+  for (const stance of ['grounded', 'balanced', 'casual']) {
+    assert.doesNotMatch(mindStancePrompt(stance), /反问|极简短句|冷静克制/)
+  }
   assert.ok(familaMainPrompt.includes('非人智能心智'))
 
   // 2. End-to-end worker verification: outbound HDSI system prompt carries familaMainPrompt & familaStylePrompt,
@@ -72,7 +85,8 @@ async function run() {
     })
     assert.equal(reply.trim(), '在。')
     assert.ok(seenSystemPrompts.length >= 1)
-    assert.ok(seenSystemPrompts[0].includes('高克制微机械信号基线'), 'Expected custom familaStylePrompt in HDSI system prompt')
+    assert.doesNotMatch(seenSystemPrompts.join('\n'), /高克制微机械|能用两字|日常闲聊和简短交流正常用极简/)
+    assert.ok(seenSystemPrompts[0].includes('思考与表达可以不同步'), 'Expected custom familaStylePrompt in HDSI system prompt')
     assert.ok(seenSystemPrompts[0].includes('非人智能心智'), 'Expected custom familaMainPrompt in HDSI system prompt')
     assert.equal(seenSystemPrompts[0].includes('现实主义生活剧本'), false, 'Default HDSI human-life drama stylePrompt must be overridden')
   } finally {
