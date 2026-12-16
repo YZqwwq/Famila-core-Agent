@@ -26,11 +26,12 @@ async function run() {
   assert.ok(familaStylePrompt.includes('忠于当前世界设定'))
   assert.ok(!familaStylePrompt.includes('第三人称'), 'Universal style prompt should not hardcode a single POV')
   assert.ok(!familaMainPrompt.includes('没有物理肉身'), 'Universal main prompt should defer form/senses to story settings')
-  assert.match(familaStoryDefaults.characterProfile, /保留|留在心里/)
+  assert.match(familaStoryDefaults.characterProfile, /独立的好奇心|判断、疑问或偏好/)
   assert.match(familaStoryDefaults.relationship, /尊重他的节奏/)
   assert.ok(familaStoryDefaults.perspective && !familaStoryDefaults.perspective.includes('卡壳'))
   assert.ok(familaStoryDefaults.style.includes('第三人称'))
   assert.ok(!familaStoryDefaults.style.includes('二选一'))
+  assert.ok(!familaStoryDefaults.style.includes('如“'), 'Story style should focus on persona/world rather than scripted speech examples')
   const { mindStancePrompt } = require('../dist/runtime/hdsi/mindStance')
   for (const stance of ['grounded', 'balanced', 'casual']) {
     assert.doesNotMatch(mindStancePrompt(stance), /反问|极简短句|冷静克制/)
