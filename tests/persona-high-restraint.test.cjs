@@ -25,10 +25,11 @@ async function run() {
   assert.ok(familaStoryDefaults.world.includes('现代居所'))
   assert.ok(familaStylePrompt.includes('忠于当前世界设定'))
   assert.ok(!familaStylePrompt.includes('第三人称'), 'Universal style prompt should not hardcode a single POV')
-  assert.ok(!familaMainPrompt.includes('没有物理肉身'), 'Universal main prompt should defer form/senses to story settings')
-  assert.match(familaStoryDefaults.characterProfile, /独立的好奇心|判断、疑问或偏好/)
+  assert.equal(familaMainPrompt, '', 'Universal mainPrompt should stay empty to avoid duplicating character sheets over HDSI default')
+  assert.match(familaStoryDefaults.characterProfile, /温和、松弛|淡的幽默/)
   assert.match(familaStoryDefaults.relationship, /尊重他的节奏/)
   assert.ok(familaStoryDefaults.perspective && !familaStoryDefaults.perspective.includes('卡壳'))
+  assert.ok(familaStoryDefaults.perspective.includes('不必处处按严密逻辑去拆解'))
   assert.ok(familaStoryDefaults.style.includes('第三人称'))
   assert.ok(!familaStoryDefaults.style.includes('二选一'))
   assert.ok(!familaStoryDefaults.style.includes('如“'), 'Story style should focus on persona/world rather than scripted speech examples')
@@ -36,7 +37,6 @@ async function run() {
   for (const stance of ['grounded', 'balanced', 'casual']) {
     assert.doesNotMatch(mindStancePrompt(stance), /反问|极简短句|冷静克制/)
   }
-  assert.ok(familaMainPrompt.includes('非人智能心智'))
 
   // 2. End-to-end worker verification: outbound HDSI system prompt carries familaMainPrompt & familaStylePrompt,
   //    NOT HDSI's default human-life drama stylePrompt ("现实主义生活剧本" / "身体感受").
@@ -91,7 +91,7 @@ async function run() {
     assert.ok(seenSystemPrompts.length >= 1)
     assert.doesNotMatch(seenSystemPrompts.join('\n'), /高克制微机械|能用两字|日常闲聊和简短交流正常用极简/)
     assert.ok(seenSystemPrompts[0].includes('思考与表达可以不同步'), 'Expected custom familaStylePrompt in HDSI system prompt')
-    assert.ok(seenSystemPrompts[0].includes('非人智能心智'), 'Expected custom familaMainPrompt in HDSI system prompt')
+    assert.ok(seenSystemPrompts[0].includes('以主角为中心，持续创作一部正在发生的生活剧本'), 'Expected HDSI universal default mainPrompt when familaMainPrompt is empty')
     assert.equal(seenSystemPrompts[0].includes('现实主义生活剧本'), false, 'Default HDSI human-life drama stylePrompt must be overridden')
   } finally {
     await runtime.close()
