@@ -159,6 +159,8 @@ test('scene gateway: native HDSI tool loop, real observations, only final commit
 })
 
 test('scene gateway: native parallel read-only tool_calls and dual-layer sceneActions separation', { timeout: 30000 }, async () => {
+  const prevBudget = process.env.FAMILA_MEMORY_BUDGET
+  process.env.FAMILA_MEMORY_BUDGET = '24000'
   const dir = mkdtempSync(join(tmpdir(), 'scene-native-parallel-'))
   let activeReads = 0, maxConcurrentReads = 0, providerCalls = 0
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -274,6 +276,8 @@ test('scene gateway: native parallel read-only tool_calls and dual-layer sceneAc
     db.close()
     assert.ok(providerCalls >= 6)
   } finally {
+    if (prevBudget === undefined) delete process.env.FAMILA_MEMORY_BUDGET
+    else process.env.FAMILA_MEMORY_BUDGET = prevBudget
     if (server) await server.close(); else if (runtime) await runtime.close()
     provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve))
     rmSync(dir, { recursive: true, force: true })

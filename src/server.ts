@@ -1,3 +1,4 @@
+import { gatewayReader } from './runtime/cloudflareUsage'
 import Fastify from 'fastify'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { PassThrough, Readable } from 'node:stream'
@@ -37,7 +38,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         return reply.code(401).send({ error: 'Unauthorized' })
       }
     }
-    if (!runtime.getStatus().accepting) return reply.code(503).send({ error: 'Agent is shutting down' })
+    if (!runtime.getStatus().accepting) {
+      const failed=(runtime.getStatus() as {database?:string}).database==='unavailable'
+      return reply.code(503).send({ error: failed?'Database unavailable':'Agent is shutting down' })
+    }
   })
 
   const runtimeFor = async (request: { headers: Record<string, unknown> }): Promise<{ target: AgentRuntime; identity: RuntimeIdentity }> => {
@@ -160,6 +164,22 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     app.get('/workbench', async (_, reply) => reply.type('text/html; charset=utf-8')
       .header('Referrer-Policy', 'no-referrer')
       .send(await readFile(resolve(__dirname, '../resources/workbench.html'), 'utf8')))
+    if(runtime.setRuntimeControls){
+      app.patch<{Body:Partial<import('./runtime/hdsi/runtimeOperations').RuntimeControls>}>('/workbench/controls',{
+        schema:{body:{type:'object',minProperties:1,additionalProperties:false,properties:{
+          pausedExploration:{type:'boolean'},pausedNetwork:{type:'boolean'},pausedContact:{type:'boolean'},
+          dailyCny:{type:'number',minimum:0,maximum:100000}
+        }}}
+      },async(req,reply)=>{
+        if(!requireOwner(req,reply))return
+        return reply.header('Cache-Control','no-store').send(await runtime.setRuntimeControls!(req.body))
+      })
+    }
+    const readGateway = gatewayReader()
+    app.get('/workbench/gateway', async (req, reply) => {
+      if (!requireOwner(req, reply)) return
+      return reply.header('Cache-Control', 'no-store').send(await readGateway())
+    })
     app.get('/workbench/data', async (req, reply) => {
       if (!requireOwner(req, reply)) return
       return reply.header('Cache-Control', 'no-store').send(await runtime.workbench!())
@@ -194,6 +214,59 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       app.post('/workbench/portrait/reflect', async (req, reply) => {
         if (!requireOwner(req, reply)) return
         return reply.header('Cache-Control', 'no-store').send({ userPortrait: await runtime.reflectUserPortrait!(true) })
+      })
+    }
+    if (runtime.rollbackSelfPersona) {
+      app.post<{ Body: { revision: number; mode?: 'before' | 'after'; note?: string } }>(
+        '/workbench/persona/rollback',
+        {
+          schema: {
+            body: {
+              type: 'object',
+              required: ['revision'],
+              additionalProperties: false,
+              properties: {
+                revision: { type: 'integer', minimum: 1 },
+                mode: { type: 'string', enum: ['before', 'after'] },
+                note: { type: 'string', maxLength: 200 }
+              }
+            }
+          }
+        },
+        async (req, reply) => {
+          if (!requireOwner(req, reply)) return
+          const rollback = await runtime.rollbackSelfPersona!(req.body.revision, req.body.mode ?? 'before', req.body.note ?? '')
+          return reply.header('Cache-Control', 'no-store').send({ rollback, workbench: await runtime.workbench!() })
+        }
+      )
+    }
+    if (runtime.triggerSelfAwakening) {
+      app.post<{ Body?: { seedTopic?: string } }>(
+        '/workbench/awakening/trigger',
+        {
+          schema: {
+            body: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                seedTopic: { type: 'string', maxLength: 200 }
+              }
+            }
+          }
+        },
+        async (req, reply) => {
+          if (!requireOwner(req, reply)) return
+          const triggered = await runtime.triggerSelfAwakening!(req.body?.seedTopic)
+          return reply.header('Cache-Control', 'no-store').send({ triggered })
+        }
+      )
+    }
+    if (runtime.listActivityLogs) {
+      app.get<{ Querystring: { limit?: string; kind?: string } }>('/workbench/activity', async (req, reply) => {
+        if (!requireOwner(req, reply)) return
+        const limit = req.query.limit ? Math.max(1, Math.min(200, Number(req.query.limit) || 50)) : 50
+        const logs = await runtime.listActivityLogs!(limit, req.query.kind)
+        return reply.header('Cache-Control', 'no-store').send({ logs })
       })
     }
   }

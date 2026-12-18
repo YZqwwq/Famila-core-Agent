@@ -1,6 +1,19 @@
 import { HdsiDatabase } from './hdsiDatabase'
+import type { Evidence } from './cognition'
 import { createHash } from 'node:crypto'
 import { editorActions, SceneWorld } from './sceneWorld'
+
+// A statement of intent, recollection or refusal is not a receipt. Check each
+// clause separately so a later positive claim still requires a matching tool.
+export function claimsWrite(text: string, pattern: RegExp) {
+  return text.split(/[，。；！？\n]/u).some(clause => {
+    const match = pattern.exec(clause)
+    if (!match) return false
+    const prefix = clause.slice(0, match.index)
+    if (/(?:没有|并未|还未|尚未|不曾|不会|无需|不必|不想|不打算|没打算|没再|不再|打算|准备|想要|考虑|犹豫|要不要|是否|如果|假如|上次|先前|之前|曾经).{0,18}$/.test(prefix)) return false
+    return !/思绪簿.{0,10}(?:没有|并未|尚未|不再|无需|打算|准备|要不要)/.test(match[0])
+  })
+}
 
 export type SceneAction = { name: string; fields: Record<string, string> }
 export type ValidateReplyInput = {
@@ -9,6 +22,7 @@ export type ValidateReplyInput = {
   script?: string
   observations: Array<{ tool: string; result: unknown }>
 }
+type IntegerFields = Record<string, { minimum: number; maximum: number; description: string }>
 export type SceneTool = {
   name: string
   /** Optional ASCII identifier for OpenAI-compatible native tool calling. */
@@ -19,6 +33,7 @@ export type SceneTool = {
   fields: string[]
   optionalFields?: string[]
   fieldEnums?: Record<string, readonly string[]>
+  optionalIntegers?: IntegerFields
   readOnly?: boolean
   /** Dynamic read/write classifier for consolidated entry tools (e.g. 个人笔记 / 后台工作). */
   isReadCall?: (fields: Record<string, string>) => boolean
@@ -27,7 +42,7 @@ export type SceneTool = {
   /** Optional host-side evidence check; not a model instruction or a tool call. */
   validateReply?: (input: ValidateReplyInput) => string | undefined
   /** A returned value means completed, not merely accepted. Honor signal and idempotencyKey. */
-  execute: (fields: Record<string, string>, context: { signal: AbortSignal; idempotencyKey: string; requestId?: string }) => Promise<unknown>
+  execute: (fields: Record<string, string>, context: { signal: AbortSignal; idempotencyKey: string; requestId?: string; evidence?: Evidence[] }) => Promise<unknown>
 }
 export type SceneToolset = {
   name: string
@@ -36,7 +51,23 @@ export type SceneToolset = {
   keywords?: RegExp
   tools: SceneTool[]
 }
-export type SceneActionsOptions = { tools?: SceneTool[]; toolsets?: SceneToolset[]; maxActions?: number }
+export type SceneActionAudit = {
+  tool: string
+  toolId: string
+  args: Record<string, string>
+  status: string
+  durationMs: number
+  resultPreview: string
+  requestId?: string
+}
+export type SceneActionsOptions = {
+  tools?: SceneTool[]
+  toolsets?: SceneToolset[]
+  maxActions?: number
+  allowAwakeningContact?: () => boolean
+  restorationNotice?: () => string
+  onAudit?: (entry: SceneActionAudit) => void | Promise<void>
+}
 export type SceneCatalogItem = {
   name: string
   toolId: string
@@ -45,6 +76,7 @@ export type SceneCatalogItem = {
   fields: string[]
   optionalFields: string[]
   fieldEnums?: Record<string, readonly string[]>
+  optionalIntegers?: IntegerFields
   readOnly: boolean
   isReadCall?: (fields: Record<string, string>) => boolean
   hidden: boolean
@@ -142,10 +174,12 @@ export class SceneActionStore {
   readonly toolsets: Array<{ name: string; brief: string; keywords?: RegExp }>
   private tools: Map<string, SceneTool>
   private toolOwnerSet: Map<string, string>
+  private onAudit?: SceneActionsOptions['onAudit']
 
-  constructor(file: string | HdsiDatabase, tools: SceneTool[] = [], toolsets: SceneToolset[] = []) {
+  constructor(file: string | HdsiDatabase, tools: SceneTool[] = [], toolsets: SceneToolset[] = [], onAudit?: SceneActionsOptions['onAudit']) {
     this.tools = new Map()
     this.toolOwnerSet = new Map()
+    this.onAudit = onAudit
     const usedIds = new Set(builtinCatalog.map(t => t.toolId))
     const extra: SceneCatalogItem[] = []
     const registeredToolsets: Array<{ name: string; brief: string; keywords?: RegExp }> = [
@@ -172,6 +206,7 @@ export class SceneActionStore {
         fields: tool.fields,
         optionalFields: tool.optionalFields ?? [],
         fieldEnums: tool.fieldEnums,
+        optionalIntegers: tool.optionalIntegers,
         readOnly: tool.readOnly === true,
         isReadCall: tool.isReadCall,
         hidden: tool.hidden === true,
@@ -273,8 +308,20 @@ export class SceneActionStore {
         return { ok: false, error: `失败：参数「${f}」仅支持 ${choices.join(' / ')}。` }
       }
     }
+    const invalidNumbers: string[] = []
     for (const f of descriptor.optionalFields) {
       if (!Object.hasOwn(input, f) || input[f] === undefined || input[f] === null) continue
+      const range = descriptor.optionalIntegers?.[f]
+      if (range) {
+        // Legacy scene actions have string arguments. Keep the same canonical values for replays.
+        const value = typeof input[f] === 'string' ? (input[f] as string).trim() : input[f]
+        if (value === '') continue
+        const n = typeof value === 'string' && /^\d{1,3}$/.test(value) ? Number(value) : value
+        if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < range.minimum || n > range.maximum) {
+          invalidNumbers.push(`${f}（${range.minimum} 至 ${range.maximum}）`)
+        } else fields[f] = String(n)
+        continue
+      }
       if (typeof input[f] !== 'string') return { ok: false, error: '失败：参数必须是字符串。' }
       const raw = input[f] as string
       const normalized = f === '内容' ? raw : raw.trim()
@@ -285,6 +332,7 @@ export class SceneActionStore {
         return { ok: false, error: `失败：参数「${f}」仅支持 ${choices.join(' / ')}。` }
       }
     }
+    if (invalidNumbers.length) return { ok: false, error: '失败：下列可选参数须填范围内的整数或省略。' + invalidNumbers.join('、') }
     if (descriptor.name === '个人笔记') {
       const mode = fields['动作']
       if (mode === '保存' && (!fields['标题'] || !fields['内容'])) {
@@ -313,7 +361,8 @@ export class SceneActionStore {
             type: 'object',
             properties: Object.fromEntries(allFields.map(f => [
               f,
-              t.fieldEnums?.[f] ? { type: 'string', enum: [...t.fieldEnums[f]] } : { type: 'string' }
+              t.optionalIntegers?.[f] ? { type: 'integer', ...t.optionalIntegers[f] }
+                : t.fieldEnums?.[f] ? { type: 'string', enum: [...t.fieldEnums[f]] } : { type: 'string' }
             ])),
             required: t.fields,
             additionalProperties: false,
@@ -344,7 +393,11 @@ export class SceneActionStore {
     }
   }
 
-  async execute(scope: string, slot: number, action: SceneAction, signal: AbortSignal, requestId?: string): Promise<string> {
+  async audit(entry: SceneActionAudit) {
+    await this.onAudit?.(entry)
+  }
+
+  async execute(scope: string, slot: number, action: SceneAction, signal: AbortSignal, requestId?: string, evidence?: Evidence[]): Promise<string> {
     await this.ready
     const descriptor = this.resolve(action.name)
     const canonicalName = descriptor?.name ?? action.name
@@ -363,8 +416,13 @@ export class SceneActionStore {
     const title = fields['标题']
     signal.throwIfAborted()
     const tool = this.tools.get(canonicalName)
+    const startedAt = Date.now()
+    const emitAudit = (status: string, resultText: string) => this.audit({
+      tool: canonicalName, toolId: descriptor.toolId, args: fields, status,
+      durationMs: Math.max(0, Date.now() - startedAt), resultPreview: resultText.slice(0, 500), requestId
+    })
     if (!tool) {
-      return this.db.transaction(async query => {
+      const encoded = await this.db.transaction(async query => {
         const [prior] = (await query('SELECT signature,result FROM actions WHERE id=?', id)).rows
         if (prior) return replay(prior)
         let result: unknown
@@ -390,14 +448,17 @@ export class SceneActionStore {
         await query('INSERT INTO actions VALUES (?,?,?,?)', id, signature, status, encoded)
         return encoded
       })
+      await emitAudit(encoded.startsWith('失败') || encoded.includes('"ok":false') ? 'failed' : 'completed', encoded)
+      return encoded
     }
     const readAction = this.isReadAction(descriptor, fields)
     const claim = await this.db.run("INSERT INTO actions VALUES (?,?,'running',NULL) ON CONFLICT(id) DO NOTHING", id, signature)
     if (!claim.changes) return replay((await this.db.all('SELECT signature,result FROM actions WHERE id=?', id))[0])
+    let outcome: { status: string; encoded: string }
     let abort: (() => void) | undefined
     try {
       const result = await Promise.race([
-        tool.execute(fields, { signal, idempotencyKey: id, requestId }),
+        tool.execute(fields, { signal, idempotencyKey: id, requestId, ...(descriptor.toolId === 'save_cognition' ? { evidence } : {}) }),
         new Promise<never>((_, reject) => {
           abort = () => reject(new Error('Execution deadline exceeded'))
           signal.addEventListener('abort', abort, { once: true })
@@ -411,12 +472,15 @@ export class SceneActionStore {
         if (canonicalName === '查询天气') await this.world.setWeatherPage(query, fields['城市'], fields['日期'], result)
         await query('UPDATE actions SET status=?, result=? WHERE id=?', status, encoded, id)
       })
-      return encoded
+      outcome = { status, encoded }
     } catch {
+      const status = readAction ? 'failed' : 'unknown'
       const message = readAction ? '失败：读取服务未取得结果，请如实说明无法确认。' : '结果未知或失败：工具未确认完成，不得声称成功，也不要自动重复写入。'
-      await this.db.run('UPDATE actions SET status=?, result=? WHERE id=?', readAction ? 'failed' : 'unknown', message, id)
-      return message
+      await this.db.run('UPDATE actions SET status=?, result=? WHERE id=?', status, message, id)
+      outcome = { status, encoded: message }
     } finally { if (abort) signal.removeEventListener('abort', abort) }
+    await emitAudit(outcome.status, outcome.encoded)
+    return outcome.encoded
   }
   async close() { if (this.ownsConnection) await this.db.close() }
 }

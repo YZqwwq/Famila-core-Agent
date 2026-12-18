@@ -5,7 +5,7 @@ import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import type { EventInput } from '../events/types'
 import { HdsiRuntime, startHdsiRuntime, type HdsiExecutionOptions } from './hdsiRuntime'
 import { testerStoryDefaults } from './persona'
-const tenantSchemas = require('./tenant-schema.cjs')
+import tenantSchemas = require('./tenant-schema.cjs')
 
 export const OWNER_USER_ID = 'yz'
 const USER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -126,7 +126,9 @@ export class MultiUserRuntimeManager implements AgentRuntime {
           mediaUserId: identity.userId,
           sharedModelPool,
           storyDefaults: testerStoryDefaults,
-          senderName: '测试用户'
+          senderName: '测试用户',
+          selfPersona: false,
+          selfAwakening: false
         }
       )
       this.tenants.set(identity.userId, { identity, runtime, lastUsedAt: Date.now() })
@@ -181,6 +183,10 @@ export class MultiUserRuntimeManager implements AgentRuntime {
   workbench(patch?: Record<string, string>) { return this.primary.workbench(patch) }
   updateUserPortrait(patch: Record<string, unknown>) { return this.primary.updateUserPortrait(patch) }
   reflectUserPortrait(force?: boolean) { return this.primary.reflectUserPortrait(force) }
+  rollbackSelfPersona(revision: number, mode?: 'before' | 'after', note?: string) { return this.primary.rollbackSelfPersona(revision, mode, note) }
+  setRuntimeControls(patch:Partial<import('./runtimeOperations').RuntimeControls>){return this.primary.setRuntimeControls(patch)}
+  triggerSelfAwakening(seedTopic?: string) { return this.primary.triggerSelfAwakening(seedTopic) }
+  listActivityLogs(limit?: number, kind?: string) { return this.primary.listActivityLogs(limit, kind) }
   getStatus() {
     return {
       ...this.primary.getStatus(),

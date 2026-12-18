@@ -100,13 +100,18 @@ export function splitDocument(markdown:string) {
   return chunks
 }
 
-export function documentReader(provider:ModelPoolProvider, quickModel?:string):Services {
+export function documentReader(provider:ModelPoolProvider, quickModel?:string, operations?:import('./runtimeOperations').RuntimeOperations):Services {
   async function post(endpoint:string,body:unknown,timeout:number){
+    const end=await operations?.begin((body as {model:string}).model,provider.id,endpoint==='embeddings'?'embeddings':'document')
+    let data:any
+    try {
     const response=await fetch(provider.baseURL+'/'+endpoint,{method:'POST',redirect:'error',
       headers:{'content-type':'application/json',Authorization:'Bearer '+provider.apiKey,...provider.headers},
       signal:AbortSignal.timeout(timeout),body:JSON.stringify(body)})
     if(!response.ok)throw Error('Document reader HTTP '+response.status)
-    return response.json() as Promise<any>
+    data=await response.json()
+    return data
+    }finally{await end?.(data?.usage??data?.usageMetadata,!!data)}
   }
   return {
     ...(provider.kind==='google' && {async embed(input:string[]){

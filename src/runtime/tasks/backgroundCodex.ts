@@ -22,7 +22,7 @@ export class BackgroundCodex {
   private closing = false
   private retryAt = 0
   private scan = true
-  constructor(private db: HdsiDatabase, private tasks: TaskCoordinator, private endpoint: CodexEndpoint) {}
+  constructor(private db: HdsiDatabase, private tasks: TaskCoordinator, private endpoint: CodexEndpoint,private networkPaused?:()=>boolean) {}
 
   async initialize() {
     await this.db.run('CREATE TABLE IF NOT EXISTS codex_stop_requests (id TEXT PRIMARY KEY)')
@@ -115,6 +115,7 @@ export class BackgroundCodex {
     for (const job of await this.jobs()) {
       this.scan = true
       if (this.closing) return
+      if(!job.stopping&&this.networkPaused?.())continue
       const events = await call(this.endpoint, { id: job.id, instruction: job.instruction, after: job.revision, stop: !!job.stopping })
       this.retryAt = 0
       let revision = job.revision

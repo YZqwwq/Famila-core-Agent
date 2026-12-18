@@ -11,6 +11,7 @@ export interface EventInput {
 }
 
 export interface StoredEvent {
+  receiptRetries?: number
   id: string
   eventId: string
   type: EventKind

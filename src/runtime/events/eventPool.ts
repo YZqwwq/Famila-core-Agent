@@ -29,6 +29,7 @@ export function normalizeEvent(input: EventInput, now: number): StoredEvent {
 }
 
 const fromRow = (row: any): StoredEvent => ({ id: row.id, eventId: row.client_id, type: row.kind ?? 'user_message',
+  ...(row.receipt_retries ? {receiptRetries:Number(row.receipt_retries)}:{}),
   source: row.source ?? 'user', payload: row.payload == null ? { text: row.text } : JSON.parse(row.payload),
   occurredAt: new Date(row.occurred ?? row.created).toISOString(), receivedAt: row.created,
   correlationId: row.correlation_id ?? undefined, batchId: row.batch_id ?? undefined, status: row.status })
@@ -44,7 +45,7 @@ export class EventPool {
       ? await this.db.all("SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='inbox'")
       : await this.db.all('PRAGMA table_info(inbox)')
     for (const [name, type] of Object.entries({ kind: "TEXT NOT NULL DEFAULT 'user_message'", source: "TEXT NOT NULL DEFAULT 'user'",
-      payload: 'TEXT', occurred: 'DOUBLE PRECISION', correlation_id: 'TEXT', batch_id: 'TEXT' })) {
+      payload: 'TEXT', occurred: 'DOUBLE PRECISION', correlation_id: 'TEXT', batch_id: 'TEXT', receipt_retries: 'INTEGER NOT NULL DEFAULT 0' })) {
       if (!columns.some(c => c.name === name)) await this.db.run('ALTER TABLE inbox ADD COLUMN ' + name + ' ' + type)
     }
     const outColumns = postgres
@@ -126,8 +127,9 @@ export class EventPool {
     })
   }
 
-  async settle(batch: EventBatch, error?: string) {
+  async settle(batch: EventBatch, error?: string, onSettled?: (query: Query) => Promise<void>) {
     await this.db.transaction(async query => {
+      await onSettled?.(query)
       const status = error === undefined ? 'completed' : 'failed'
       for (const event of batch.events) await query('UPDATE inbox SET status=? WHERE id=?', status, event.id)
       await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', status, Date.now(), error ?? null, batch.id)
@@ -142,7 +144,7 @@ export class EventPool {
     await this.db.transaction(async query => {
       await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', 'failed', Date.now(), error, batch.id)
       for (const event of batch.events) {
-        await query("UPDATE inbox SET status='queued',batch_id=NULL WHERE id=?", event.id)
+        await query("UPDATE inbox SET status='queued',batch_id=NULL,receipt_retries=receipt_retries+1 WHERE id=?", event.id)
       }
     })
   }

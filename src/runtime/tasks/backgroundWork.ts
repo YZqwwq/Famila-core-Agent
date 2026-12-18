@@ -6,6 +6,7 @@ import type { SceneTool } from '../hdsi/sceneActions'
 import { taskEventId, type TaskCoordinator } from './taskCoordinator'
 
 export type FastLookupResult = {
+  usage?: unknown
   ok: boolean
   summary?: string
   sources?: Array<{ title: string; url: string }>
@@ -17,6 +18,7 @@ export type BackgroundWorkOptions = {
   tenantId?: string
   codexEndpoint?: CodexEndpoint
   fastLookup?: FastLookupFn
+  networkPaused?:()=>boolean
   /** Expose hidden legacy dispatch_codex / list_codex / cancel_codex aliases for test script compatibility. */
   legacyCodexAliases?: boolean
 }
@@ -81,10 +83,10 @@ export function createDashScopeFastLookup(options: { searchKey?: string; searchM
       .slice(0, 5)
       .map((s: any) => ({ title: clip(s.title, 140), url: clip(s.link ?? s.url, 600) }))
       .filter((s: { url: string }) => /^https?:\/\//.test(s.url))
-    if (!sources.length) return { ok: false, message: '外部检索未返回可核验的来源链接' }
+    if (!sources.length) return { ok: false, usage:data.usage, message: '外部检索未返回可核验的来源链接' }
     const summary = clip(data.output?.choices?.[0]?.message?.content, 480)
-    if (!summary) return { ok: false, message: '外部检索未生成有效简报' }
-    return { ok: true, summary, sources }
+    if (!summary) return { ok: false, usage:data.usage, message: '外部检索未生成有效简报' }
+    return { ok: true, summary, sources, ...(data.usage && {usage:data.usage}) }
   }
 }
 
@@ -120,6 +122,7 @@ export class BackgroundWorkManager {
   }
 
   selectLane(instruction: string): { ok: true; lane: 'fast' | 'codex' } | { ok: false; message: string } {
+    if(this.options.networkPaused?.())return {ok:false,message:'联网已暂停，请稍后再试。'}
     const heavy = HEAVY_WORK_PATTERN.test(instruction)
     const strictWorkspace = STRICT_WORKSPACE_PATTERN.test(instruction)
     const hasCodex = !!this.options.codexEndpoint
@@ -157,6 +160,7 @@ export class BackgroundWorkManager {
   }
 
   private async dispatchTask(instructionRaw: string | undefined, ctx: { idempotencyKey: string; requestId?: string }, forceLane?: 'codex') {
+    if(this.options.networkPaused?.())return {ok:false,message:'联网已暂停，未委派。'}
     const instruction = instructionRaw?.trim()
     if (!ctx.requestId || !instruction || instruction.length > 4000) {
       return { ok: false, message: '委派后台工作需要提供有效任务说明（4000字以内）及来源消息。' }
@@ -311,6 +315,7 @@ export class BackgroundWorkManager {
         this.scan = true
         continue
       }
+      if (this.options.networkPaused?.()) continue
       if (!this.activeFast && this.options.fastLookup) {
         let rev = job.revision
         if (job.status === 'queued') {
@@ -378,6 +383,7 @@ export class BackgroundWorkManager {
       for (const job of codexJobs) {
         this.scan = true
         if (this.closing) return
+        if (!job.stopping && this.options.networkPaused?.()) continue
         const events = await callCodex(this.options.codexEndpoint, {
           id: job.id,
           instruction: job.instruction,

@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http'
+import type { ContextBudget } from './contextBudget'
 import { randomUUID } from 'node:crypto'
 import type { ModelConfigInput } from '../../share/cache/AItype/model/modelConfigPayload'
 
@@ -619,7 +620,7 @@ export class ModelProviderPool {
 
   async request(
     rawBody: Record<string, any>,
-    options: { signal?: AbortSignal; onHeaders?: (provider: ModelPoolProvider) => void; excludeProviderIds?: Iterable<string> } = {}
+    options: { signal?: AbortSignal; onHeaders?: (provider: ModelPoolProvider) => void; excludeProviderIds?: Iterable<string>; contextBudget?: ContextBudget; operations?: import('./runtimeOperations').RuntimeOperations; scope?:string; beforeAttempt?: () => Promise<void> } = {}
   ): Promise<ModelPoolResponse> {
     const excluded = options.excludeProviderIds ? new Set(options.excludeProviderIds) : null
     const hasImages = rawBody.messages?.some((m:any) => Array.isArray(m.content) && m.content.some((p:any) => p.type === 'image_url'))
@@ -638,9 +639,13 @@ export class ModelProviderPool {
         throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Request aborted')
       }
       const stat = this.metrics.get(provider.id)!
+      // A retry may use a different tokenizer. Always start with the untouched request.
+      const adaptedBody = adaptRequestBody(provider, options.contextBudget?.prepare(rawBody, provider.model) ?? rawBody)
+      await options.beforeAttempt?.()
+      const end=await options.operations?.begin(provider.model,provider.id,options.scope??'dialogue')
+      let usage:unknown, ok=false
       stat.totalRequests++
       const startedAt = this.now()
-      const adaptedBody = adaptRequestBody(provider, rawBody)
       const attemptSignal = provider.timeoutMs
         ? (options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(provider.timeoutMs)]) : AbortSignal.timeout(provider.timeoutMs))
         : options.signal
@@ -679,6 +684,7 @@ export class ModelProviderPool {
         }
 
         const payload = await response.json() as any
+        usage=payload?.usage??payload?.usageMetadata
         if (!payload || !Array.isArray(payload.choices) || !payload.choices.length) {
           const error = new Error(`Provider ${provider.id} returned empty choices`)
           stat.totalFailures++
@@ -712,6 +718,7 @@ export class ModelProviderPool {
             reason: firstFailedProvider.reason,
           })
         }
+        ok=true
         return {
           payload,
           providerId: provider.id,
@@ -746,7 +753,7 @@ export class ModelProviderPool {
           }
         }
         throw err
-      }
+      } finally { await end?.(usage,ok) }
     }
 
     throw lastFailure ?? new Error('All model providers failed')
@@ -762,7 +769,8 @@ export class ModelPoolProxy {
   private readonly token = randomUUID()
   private readonly controllers = new Set<AbortController>()
 
-  constructor(readonly pool: ModelProviderPool) {}
+  constructor(readonly pool: ModelProviderPool, private readonly contextBudget?: ContextBudget,private readonly operations?:import('./runtimeOperations').RuntimeOperations,
+    private readonly streaming=false) {}
 
   async start(): Promise<{ baseURL: string; modelKey: string; model: string; vendor: 'openai' }> {
     this.server = createServer(async (req, res) => {
@@ -779,7 +787,41 @@ export class ModelPoolProxy {
           if (raw.length > 300000) throw new Error('Request too large')
         }
         const body = JSON.parse(raw)
-        const result = await this.pool.request(body, { signal: controller.signal })
+        if(this.streaming && body.stream){
+          const provider=this.pool.primaryProvider()
+          const end=await this.operations?.begin(provider.model,provider.id,'dialogue')
+          let usage:unknown,done=false
+          res.on('close',()=>{if(!res.writableEnded)controller.abort()})
+          try{
+            const upstream=await fetch(provider.baseURL+'/chat/completions',{
+              method:'POST',redirect:'error',signal:controller.signal,
+              headers:{'Content-Type':'application/json',Authorization:'Bearer '+provider.apiKey,...provider.headers},
+              body:JSON.stringify({...body,model:provider.model,stream_options:{...body.stream_options,include_usage:true}})
+            })
+            if(!upstream.ok||!upstream.body)throw Error('Streaming provider unavailable')
+            res.writeHead(200,{'Content-Type':'text/event-stream'})
+            const decoder=new TextDecoder()
+            let pending=''
+            for await(const chunk of upstream.body as any){
+              res.write(chunk)
+              const lines=(pending+decoder.decode(chunk,{stream:true})).split('\n')
+              pending=lines.pop()??''
+              for(const line of lines){
+                if(!line.startsWith('data:'))continue
+                const data=line.slice(5).trim()
+                if(data==='[DONE]'){done=true;continue}
+                try{
+                  const event=JSON.parse(data)
+                  usage=event.usage??event.usageMetadata??usage
+                  if(event.choices?.[0]?.finish_reason)done=true
+                }catch{}
+              }
+            }
+            res.end()
+          }finally{await end?.(usage,done)}
+          return
+        }
+        const result = await this.pool.request(body, { signal: controller.signal, contextBudget: this.contextBudget, operations:this.operations })
         if (result.failovers === 0) this.pool.confirmPrimarySuccess(result.providerId)
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result.payload))
       } catch {

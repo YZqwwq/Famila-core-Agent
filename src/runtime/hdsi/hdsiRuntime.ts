@@ -33,6 +33,17 @@ export { UserPortraitManager, emptyPortraitProfile, formatPortraitPrompt, normal
 import { UserPortraitManager, type UserPortraitOptions, type UserPortraitProfile } from './userPortrait'
 export { IncidentLog, type RuntimeIncident, type IncidentSummary, type IncidentCategory, type IncidentSeverity } from './incidentLog'
 import { IncidentLog } from './incidentLog'
+export { ActivityLog, type ActivityEntry, type ActivityInput, type ActivityKind } from './activityLog'
+import { ActivityLog, type ActivityKind } from './activityLog'
+export { SelfPersonaEvolution, type PersonaRevision, type SelfPersonaEvolutionOptions } from './selfPersonaEvolution'
+import { SelfPersonaEvolution } from './selfPersonaEvolution'
+import { CognitionStore } from './cognition'
+import { ExplorationStore } from './exploration'
+import { ExplorationResearch } from './explorationResearch'
+import { RuntimeOperations,type RuntimeControls } from './runtimeOperations'
+import { ContextBudget } from './contextBudget'
+export { SelfAwakeningScheduler, shanghaiTimeMs, nextDayKey, type AwakeningRecord, type SelfAwakeningOptions } from './selfAwakening'
+import { SelfAwakeningScheduler } from './selfAwakening'
 
 type Row = { id: string; client_id: string; text: string; status: string }
 type Subscriber = { emit?: (chunk: StreamChunk) => void; resolve: () => void; reject: (error: Error) => void }
@@ -79,6 +90,10 @@ export type HdsiExecutionOptions = {
   storyDefaults?: typeof familaStoryDefaults
   /** Optional sender display name inside HDSI (e.g. '测试用户' for test users). */
   senderName?: string
+  /** Enable Famila's controlled self-modification of her perspective layer (with audit & rollback). */
+  selfPersona?: boolean
+  /** Enable randomized silent self-awakening (owner runtime only). */
+  selfAwakening?: boolean | { windowStartHour?: number; windowEndHour?: number }
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function advisoryLockKey(schema: string): number {
@@ -92,7 +107,7 @@ function advisoryLockKey(schema: string): number {
 export class HdsiRuntime implements AgentRuntime {
   private db!: HdsiDatabase
   private readonly pending = new Set<string>()
-  private operations: Promise<void> = Promise.resolve()
+  private messageQueue: Promise<void> = Promise.resolve()
   private deliveryVersion = 0
   private readonly lease = randomUUID()
   private child?: ChildProcess
@@ -121,18 +136,34 @@ export class HdsiRuntime implements AgentRuntime {
   documents?: DocumentStore
   media?: MediaStore
   private incidents?: IncidentLog
+  private activity?: ActivityLog
+  private selfPersona?: SelfPersonaEvolution
+  private cognition?: CognitionStore
+  private exploration?: ExplorationStore
+  private research?: ExplorationResearch
+  private operations!:RuntimeOperations
+  private databaseFailed=false
+  private readonly contextBudget = new ContextBudget()
+  private awakening?: SelfAwakeningScheduler
+  private lastUserActivityAt = 0
   private poolUnsubscribers: Array<() => void> = []
-  private readonly receiptRetries = new Map<string, number>()
   getTask?: (id: string) => Promise<unknown>
   listTasks?: () => Promise<unknown>
   recentScenes?: (limit?: number) => Promise<Array<{ id: number; occurredAt: number | null; content: string }>>
   reannounceTask?: (id: string) => Promise<unknown>
   private pool?: EventPool
   private activeBatch?: EventBatch
+  private sceneModelRequests = 0
+  private readonly sceneRetries = new Map<string, number>()
   private progress?: { stage: string; stageStartedAt: number; lastProgressAt: number }
   private recordProgress(batchId: string, stage: string) {
     if (this.activeBatch?.id !== batchId) return
     const now = Date.now()
+    if (stage === 'dispatching') {
+      this.sceneModelRequests = 0
+      this.sceneRetries.clear()
+    } else if (stage === 'model_request') this.sceneModelRequests++
+    else if (stage.startsWith('retry_')) this.sceneRetries.set(stage, (this.sceneRetries.get(stage) ?? 0) + 1)
     this.progress = { stage, stageStartedAt: this.progress?.stage === stage ? this.progress.stageStartedAt : now, lastProgressAt: now }
   }
   private dispatchedAt = 0
@@ -163,6 +194,7 @@ export class HdsiRuntime implements AgentRuntime {
     const stage = this.execution.databaseStage
     const schema = validateSchemaName(this.execution.databaseSchema ?? 'famila')
     this.db = stage ? await HdsiDatabase.postgres(stage, error => {
+      this.databaseFailed=true
       this.fail(error)
       this.child?.kill()
     }, { schema }) : HdsiDatabase.sqlite(resolve(directory, 'transport.sqlite'))
@@ -187,6 +219,8 @@ export class HdsiRuntime implements AgentRuntime {
         await query('CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, client_id TEXT UNIQUE, text TEXT NOT NULL, status TEXT NOT NULL, created DOUBLE PRECISION NOT NULL' + sequence + ')')
         await query('CREATE TABLE IF NOT EXISTS outbox (key TEXT PRIMARY KEY, inbox_id TEXT, content TEXT NOT NULL, created DOUBLE PRECISION NOT NULL' + sequence + ')')
       })
+      this.operations=new RuntimeOperations(this.db)
+      await this.operations.initialize()
       if (this.execution.mode !== 'fast' && !this.execution.upstreamBundle) {
         const userId = this.execution.mediaUserId ?? 'yz'
         const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (stage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
@@ -202,6 +236,8 @@ export class HdsiRuntime implements AgentRuntime {
         await this.pool.initialize(!!stage)
         this.incidents = new IncidentLog(this.db)
         await this.incidents.initialize(!!stage)
+        this.activity = new ActivityLog(this.db)
+        await this.activity.initialize()
         this.tasks = new TaskCoordinator(this.db, this.pool, id => {
           this.pending.add(id)
           this.scheduleBatch(0)
@@ -239,6 +275,8 @@ export class HdsiRuntime implements AgentRuntime {
       } else {
         this.incidents = new IncidentLog(this.db)
         await this.incidents.initialize(!!stage)
+        this.activity = new ActivityLog(this.db)
+        await this.activity.initialize()
       }
     } catch (error) { await this.db.close(); throw error }
   }
@@ -277,7 +315,7 @@ export class HdsiRuntime implements AgentRuntime {
       const model = this.options.model
       const quickModel = model?.quickBaseURL === readerProvider.baseURL && model?.quickVendor === readerProvider.kind
         ? model.quickModel : undefined
-      this.documents.search.services = documentReader(readerProvider,quickModel)
+      this.documents.search.services = documentReader(readerProvider,quickModel,this.operations)
     }
     const portraitEnabled = this.execution.userPortrait !== false
       && process.env.FAMILA_USER_PORTRAIT !== '0'
@@ -286,7 +324,7 @@ export class HdsiRuntime implements AgentRuntime {
     if (portraitEnabled) {
       const portraitOpts: UserPortraitOptions = typeof this.execution.userPortrait === 'object' ? this.execution.userPortrait : {}
       this.portrait = new UserPortraitManager(this.db, this.modelPool, {
-        ...portraitOpts,
+        ...portraitOpts, operations:this.operations,
         hasPoolColumns: !!this.pool,
         onError: message => {
           void this.incidents?.record({
@@ -312,9 +350,15 @@ export class HdsiRuntime implements AgentRuntime {
     if (this.execution.sceneActions) {
       try {
         let actions = this.execution.sceneActions
+        let publicLookup:FastLookupFn|undefined
+        if (this.pool && process.env.FAMILA_COGNITION !== '0') {
+          this.cognition = new CognitionStore(this.db)
+          await this.cognition.initialize()
+          actions = { ...actions, tools: [...(actions.tools ?? []), ...this.cognition.tools()] }
+        }
         const provider = actions.tools?.find(t => t.name === '搜索公开信息' && t.readOnly)
         if (provider && this.tasks) {
-          this.search = new BackgroundSearch(this.db, this.tasks, provider)
+          this.search = new BackgroundSearch(this.db, this.tasks, provider,()=>this.operations.networkPaused)
           await this.search.initialize()
           actions = { ...actions, tools: [...actions.tools!.filter(t => t !== provider), ...this.search.tools()] }
         }
@@ -325,16 +369,18 @@ export class HdsiRuntime implements AgentRuntime {
               searchKey: this.execution.backgroundWork.searchKey,
               searchModel: this.execution.backgroundWork.searchModel
             })
+          publicLookup = this.operations.lookup(fastLookup,this.execution.backgroundWork.searchModel,'exploration')
           this.work = new BackgroundWorkManager(this.db, this.tasks, {
             tenantId: this.execution.mediaUserId,
             codexEndpoint: executor,
-            fastLookup,
+            fastLookup:this.operations.lookup(fastLookup,this.execution.backgroundWork.searchModel,'lookup'),
+            networkPaused:()=>this.operations.networkPaused,
             legacyCodexAliases: this.execution.backgroundWork.legacyCodexAliases ?? !!executor
           })
           await this.work.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.work.tools()] }
         } else if (executor && this.tasks && this.execution.databaseStage === 'test' && process.env.NODE_ENV !== 'production') {
-          this.codex = new BackgroundCodex(this.db, this.tasks, executor)
+          this.codex = new BackgroundCodex(this.db, this.tasks, executor,()=>this.operations.networkPaused)
           await this.codex.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.codex.tools()] }
         }
@@ -358,6 +404,50 @@ export class HdsiRuntime implements AgentRuntime {
             }
           }
         }
+        if (this.execution.selfPersona && this.execution.mode !== 'fast') {
+          this.selfPersona = new SelfPersonaEvolution(this.db, {
+            storyId: this.execution.databaseStage
+              ? async () => (await this.workerQuery({ type: 'famila-workbench' })).storyId
+              : undefined,
+            getPerspective: async () => {
+              const wb = await this.workerQuery({ type: 'famila-workbench' })
+              return String(wb?.setting?.perspective ?? '')
+            },
+            applyPerspective: async perspective => {
+              await this.workerQuery({ type: 'famila-workbench', patch: { perspective } })
+            },
+            activity: this.activity
+          })
+          await this.selfPersona.initialize()
+          let tools=this.selfPersona.tools()
+          if (this.pool && (this.execution.mediaUserId ?? 'yz')==='yz' && process.env.FAMILA_EXPLORATION!=='0') {
+            this.exploration=new ExplorationStore(this.db,this.cognition)
+            await this.exploration.initialize()
+            this.research=new ExplorationResearch(this.db,this.execution.selfAwakening ? publicLookup : undefined,undefined,Date.now,!!this.cognition,this.operations)
+            await this.research.initialize()
+            tools=this.exploration.tools(tools,topic=>this.research!.latestBrief(topic))
+            if(this.research.enabled) tools.push(this.research.tool())
+          }
+          actions = { ...actions, tools: [...(actions.tools ?? []), ...tools] }
+        }
+        const prevAudit = actions.onAudit
+        actions = {
+          ...actions,
+          allowAwakeningContact: () => !this.operations.contactPaused && !this.operations.paused && this.awakening?.canContactNow() === true
+            && Date.now() - this.lastUserActivityAt >= 10 * 60_000,
+          restorationNotice: () => this.selfPersona?.restorationNotice() ?? '',
+          onAudit: async entry => {
+            await prevAudit?.(entry)
+            const statusLabel = entry.status === 'completed' ? '成功' : (entry.status === 'unknown' ? '结果未知' : '失败')
+            await this.activity?.record({
+              kind: 'tool_action',
+              summary: `工具「${entry.tool}」${statusLabel}（${entry.durationMs}ms）`,
+              detail: entry as unknown as Record<string, unknown>,
+              requestId: entry.requestId,
+              batchId: this.activeBatch?.id
+            })
+          }
+        }
         const confirmedStops = this.work
           ? this.work.confirmedStops.bind(this.work)
           : this.codex?.confirmedStops.bind(this.codex)
@@ -375,18 +465,67 @@ export class HdsiRuntime implements AgentRuntime {
               parts.push(...await this.stickers.parts(ids))
             }
             return parts
-          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers)
+          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
-    } else if (this.modelPool && (this.modelPool.size > 1 || this.modelPool.primaryProvider().kind === 'google')) {
+    } else if (this.modelPool) {
       try {
-        this.modelProxy = new ModelPoolProxy(this.modelPool)
+        this.modelProxy = new ModelPoolProxy(this.modelPool, this.contextBudget,this.operations,this.execution.mode==='fast' && this.modelPool.size===1 && this.modelPool.primaryProvider().kind!=='google')
         workerModel = { ...this.options.model, ...await this.modelProxy.start() } as typeof workerModel
       } catch (error) { await this.modelProxy?.close(); await this.release(); throw error }
     }
+    if (this.pool && (this.execution.mediaUserId ?? 'yz') === 'yz' && this.execution.selfAwakening) {
+      const awakeCfg = typeof this.execution.selfAwakening === 'object' ? this.execution.selfAwakening : {}
+      try {
+        this.awakening = new SelfAwakeningScheduler(this.db, {
+          enabled: true,
+          windowStartHour: awakeCfg.windowStartHour,
+          windowEndHour: awakeCfg.windowEndHour,
+          dailySlots: this.exploration ? Number(process.env.FAMILA_EXPLORE_SLOTS ?? 3) : 1,
+          contactDays: Number(process.env.FAMILA_CONTACT_DAYS ?? 7),
+          allowContact: process.env.FAMILA_AWAKE_CONTACT !== '0',
+          canThink: async () => !this.operations.paused && (!this.research || this.research.canThink()),
+          isBusyOrRecentUser: () =>
+            !this.accepting || !!this.childError || this.stopping
+            || this.pending.size > 0 || !!this.activeBatch
+            || this.state.pendingTurns > 0 || this.state.backgroundTails > 0
+            || (this.lastUserActivityAt > 0 && Date.now() - this.lastUserActivityAt < 10 * 60_000),
+          publishEvent: async (ev, query) => {
+            await this.pool!.enqueueInTransaction(query, [ev], Date.now())
+          },
+          onQueued: id => {
+            this.pending.add(eventStorageId(id))
+            this.scheduleBatch(0)
+          },
+          pickSeedTopic: async () => {
+            const seed=await this.exploration?.seed()
+            if(seed && Math.random()<0.8) return seed
+            const thoughts = this.exploration ? [] : await this.selfPersona?.pendingThoughts() ?? []
+            const recent = await this.recentScenes?.(6) ?? []
+            const options = [
+              ...(this.exploration ? ['回顾近期兴趣和经历，有哪些看法改变了？可以总结或放下，不必修改自己。'] : []),
+              ...(await this.cognition?.questions() ?? []),
+              ...thoughts.map(item => '还想弄清的事「' + item.topic + '」' + item.thought),
+              ...recent.slice(0, 3).map(item => '曾经的一幕「' + item.content.slice(0, 100) + '」'),
+              '顺着此刻自己的兴趣自由联想，也可以放下已有话题。'
+            ]
+            return options[Math.floor(Math.random() * options.length)]
+          },
+          activity: this.activity
+        })
+        await this.awakening.initialize()
+      } catch (error) {
+        await this.gateway?.close()
+        await this.modelProxy?.close()
+        await this.release()
+        throw error
+      }
+    }
     const diagnostics = this.execution.evaluation && !!this.execution.onDiagnostic
+    const workerEnv = { ...process.env }
+    delete workerEnv.CLOUDFLARE_API_TOKEN
     const worker = fork(resolve(__dirname, 'worker.js'), [], { stdio: ['ignore', diagnostics ? 'pipe' : 'ignore', 'pipe', 'ipc'],
-      env: { ...process.env, HDSI_DESKTOP_BRIDGE: '1' } })
+      env: { ...workerEnv, HDSI_DESKTOP_BRIDGE: '1' } })
     this.child = worker
     // Upstream diagnostics may contain model material. Do not relay them to HTTP consumers.
     const diagnostic = (data: Buffer) => {
@@ -412,14 +551,14 @@ export class HdsiRuntime implements AgentRuntime {
         this.lastReceipt = { batchId: message.batchId, dispatchedAt: this.dispatchedAt,
           sentAt: message.sentAt, receivedAt: Date.now(), handlingAt: null, settledAt: null }
       }
-      this.operations = this.operations.then(() => this.onMessage(message)).catch(error => this.fail(error))
+      this.messageQueue = this.messageQueue.then(() => this.onMessage(message)).catch(error => this.fail(error))
     })
     worker.on('error', error => this.fail(error))
     worker.on('exit', () => { if (!this.stopping) this.fail(new Error('HDSI worker exited; persisted requests can recover on restart.')) })
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, sharedModelPool: _sharedPool, userPortrait: _userPortrait, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, sharedModelPool: _sharedPool, userPortrait: _userPortrait, selfPersona: _selfPersona, selfAwakening: _selfAwakening, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
@@ -437,10 +576,16 @@ export class HdsiRuntime implements AgentRuntime {
       }
       this.search?.start()
       this.work?.start()
+      this.research?.start()
       this.codex?.start()
       this.portrait?.start()
+      if (this.awakening) {
+        const [last] = await this.db.all("SELECT max(created) AS latest FROM inbox WHERE kind='user_message'")
+        this.lastUserActivityAt = Number(last?.latest ?? 0)
+        this.awakening.start()
+      }
       return this
-    } catch (error) { this.stopping = true; worker.kill(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
+    } catch (error) { this.stopping = true; worker.kill(); await this.awakening?.close(); await this.research?.close(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
   }
 
   getModelPool(): ModelProviderPool | undefined {
@@ -449,6 +594,7 @@ export class HdsiRuntime implements AgentRuntime {
 
   getStatus() {
     return { engine: 'hdsi', executionMode: this.execution.mode ?? 'native', sceneActionsEnabled: !!this.execution.sceneActions, accepting: this.accepting && !this.childError,
+      database: this.databaseFailed?'unavailable':'connected',
       pendingRequests: this.pending.size,
       modelPool: this.modelPool?.getStatus(),
       incidents: this.incidents?.getSummary(),
@@ -482,6 +628,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
 
   sendMessage(input: { text: string; requestId?: string }, emit?: (chunk: StreamChunk) => void): Promise<void> {
+    this.lastUserActivityAt = Date.now()
     this.portrait?.noteUserActivity()
     if (this.pool) return this.sendEvent({ id: input.requestId?.trim() || randomUUID(), type: 'user_message', source: 'user', payload: { text: input.text } }, emit)
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
@@ -510,7 +657,7 @@ export class HdsiRuntime implements AgentRuntime {
           try { await this.submit(row, false) } catch (error) { this.failRequest(id, error as Error) }
         }
       }
-      this.operations = this.operations.then(admit).catch(reject)
+      this.messageQueue = this.messageQueue.then(admit).catch(reject)
     })
   }
 
@@ -549,7 +696,13 @@ export class HdsiRuntime implements AgentRuntime {
   private admitEvents(events: EventInput[], emit?: (chunk: StreamChunk) => void, waitForScene = true): Promise<void> {
     if (!this.pool) return Promise.reject(new Error('Event batches require native HDSI.'))
     if (!this.accepting || this.childError) return Promise.reject(this.childError ?? new Error('HDSI is draining.'))
-    if (events.some(event => event.type === 'user_message')) this.portrait?.noteUserActivity()
+    if (events.some(event => event.source?.trim() === 'self_awakening')) {
+      return Promise.reject(Object.assign(new Error('Reserved internal awakening source.'), { statusCode: 400 }))
+    }
+    if (events.some(event => event.type === 'user_message')) {
+      this.lastUserActivityAt = Date.now()
+      this.portrait?.noteUserActivity()
+    }
     return new Promise<void>((resolve, reject) => {
       const admit = async () => {
         if (this.childError) throw this.childError
@@ -572,7 +725,7 @@ export class HdsiRuntime implements AgentRuntime {
         this.scheduleBatch(0)
         if (!waitForScene) resolve()
       }
-      this.operations = this.operations.then(admit).catch(reject)
+      this.messageQueue = this.messageQueue.then(admit).catch(reject)
     })
   }
 
@@ -581,7 +734,7 @@ export class HdsiRuntime implements AgentRuntime {
     if (this.batchTimer) clearTimeout(this.batchTimer)
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
-      this.operations = this.operations.then(async () => {
+      this.messageQueue = this.messageQueue.then(async () => {
         if (this.activeBatch || this.stopping || this.childError) return
         const next = await this.pool!.next()
         if (next.delay !== undefined) { this.scheduleBatch(next.delay); return }
@@ -613,14 +766,15 @@ export class HdsiRuntime implements AgentRuntime {
       const receipt = this.lastReceipt!
       receipt.handlingAt = Date.now()
       this.recordProgress(batch.id, 'settling')
+      // Retrying a new batch can repeat a write made during the failed awakening.
       const nonUserOnly = batch.events.length > 0 && batch.events.every(e => e.type !== 'user_message')
+        && batch.events.some(e => e.source !== 'self_awakening')
       const retryKey = nonUserOnly ? batch.events.map(e => e.id).sort().join(',') : ''
       let nextDelay = 0
 
       if (frame.error && nonUserOnly) {
-        const attempts = this.receiptRetries.get(retryKey) ?? 0
+        const attempts = Math.max(...batch.events.map(e=>e.receiptRetries??0))
         if (attempts < 2) {
-          this.receiptRetries.set(retryKey, attempts + 1)
           nextDelay = attempts === 0 ? 5000 : 25000
           await this.pool!.requeueBatch(batch, frame.error)
           receipt.settledAt = Date.now()
@@ -640,7 +794,6 @@ export class HdsiRuntime implements AgentRuntime {
           this.scheduleBatch(nextDelay)
           return
         }
-        this.receiptRetries.delete(retryKey)
         void this.incidents?.record({
           category: 'subagent_failure',
           scope: 'subagent_receipt',
@@ -666,7 +819,7 @@ export class HdsiRuntime implements AgentRuntime {
           relatedId: batch.id,
         })
       } else if (retryKey) {
-        const hadRetry = this.receiptRetries.delete(retryKey)
+        const hadRetry = batch.events.some(e=>e.receiptRetries)
         if (hadRetry) {
           void this.incidents?.markRecoveredByRelated(retryKey, 'subagent_receipt')
         } else {
@@ -674,7 +827,28 @@ export class HdsiRuntime implements AgentRuntime {
         }
       }
 
-      await this.pool!.settle(batch, frame.error)
+      const eventIds = batch.events.map(e => e.eventId)
+      const mixed = batch.events.some(e => e.source !== 'self_awakening')
+      await this.pool!.settle(batch, frame.error, async query => {
+        const outboxRows = (await query('SELECT content FROM outbox WHERE batch_id=? ORDER BY rowid', batch.id)).rows
+        const replied = outboxRows.length > 0
+        const scriptEntryId = frame.scriptEntryId ?? null
+        const scriptContent = String(frame.scriptContent ?? '')
+        const sources = [...new Set(batch.events.map(e => e.source))]
+        await this.activity?.record({
+          kind: 'scene_commit',
+          summary: frame.error ? '本幕失败 · ' + frame.error :
+            '剧目 #' + scriptEntryId + (replied ? ' · 回复 ' + outboxRows.length + ' 条' : ' · 静默') + ' · ' + scriptContent.slice(0, 70),
+          detail: { batchId: batch.id, sources, eventIds, scriptEntryId, scriptContent, replied,
+            modelRequests: this.sceneModelRequests, retries: Object.fromEntries(this.sceneRetries),
+            error: frame.error, replyCount: outboxRows.length, replies: outboxRows.map(row => row.content) },
+          requestId: eventIds[0], batchId: batch.id
+        }, query)
+        await this.awakening?.completeByEventIds(eventIds, {
+          scriptEntryId, replied: !mixed && replied, scriptPreview: scriptContent,
+          batchId: batch.id, error: frame.error, mixed
+        }, query)
+      })
       receipt.settledAt = Date.now()
       for (const event of batch.events) {
         if (frame.error) this.failRequest(event.id, new Error(frame.error))
@@ -721,11 +895,18 @@ export class HdsiRuntime implements AgentRuntime {
     const inserted = await this.db.transaction(async query => {
       const batchId = delivery.batchId ?? (delivery.processingId?.startsWith('event-batch-') ? delivery.processingId
         : this.activeBatch && this.activeBatch.anchorId === id ? this.activeBatch.id : null)
+      // Recheck persisted policy at the final outbox boundary, including recovered deliveries.
+      if(this.pool && (this.operations.contactPaused||this.operations.paused) && (batchId||id)){
+        const origins=batchId?(await query('SELECT source FROM inbox WHERE batch_id=?',batchId)).rows
+          :(await query('SELECT source FROM inbox WHERE id=?',id)).rows
+        if(origins.length&&origins.every(e=>e.source==='self_awakening')) return 0
+      }
       const deliveryMeta = this.gateway?.getDeliveryMeta(batchId)
       const metaJson = deliveryMeta ? JSON.stringify(deliveryMeta) : null
       const result = this.pool
         ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id,meta) VALUES (?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId, metaJson)
         : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
+      if (result.changes && batchId) await this.exploration?.delivered(query,batchId,content)
       if (result.changes && this.documents && batchId) {
         const documents = await this.documents.bind(query, batchId, content, key)
         const sticker=await this.stickers?.bind(query,batchId,content,key)
@@ -858,6 +1039,9 @@ export class HdsiRuntime implements AgentRuntime {
       await this.stance.initialize()
     }
     const userPortrait = this.portrait ? await this.portrait.getStatus() : undefined
+    const activityLogs = this.activity ? await this.activity.list(60) : []
+    const personaRevisions = this.selfPersona ? await this.selfPersona.list(30) : []
+    const awakenings = this.awakening ? await this.awakening.list(20) : []
     return {
       ...snapshot,
       ...(this.stickers?{stickers:{owner:await this.stickers.list('owner'),mind:await this.stickers.list('mind')}}:{}),
@@ -869,8 +1053,42 @@ export class HdsiRuntime implements AgentRuntime {
       mindStance: this.stance.get(),
       mindStancePresets: MIND_STANCE_PRESETS.map(({ id, label, brief }) => ({ id, label, brief })),
       userPortrait,
-      replies: await this.db.all('SELECT content,created FROM outbox ORDER BY rowid DESC LIMIT 40')
+      activityLogs,
+      operations:await this.operations.overview(!!this.tasks,!!this.research),
+      contextBudget: this.contextBudget.snapshot(),
+      cognition: await this.cognition?.overview(),
+      exploration:this.exploration && this.research ? {
+        topics:await this.exploration.overview(), ...await this.research.overview(),
+        slots:this.awakening?.slots ?? 0,contactDays:this.awakening && process.env.FAMILA_AWAKE_CONTACT!=='0' ? this.awakening.contactDays : 0
+      } : undefined,
+      personaRevisions,
+      manualAwakeningEnabled: Boolean(this.awakening && this.execution.databaseStage !== 'prod'),
+      pendingThoughts: await this.selfPersona?.pendingThoughts() ?? [],
+      awakenings,
+      replies: await this.db.all(`SELECT o.rowid AS "replyId", o.content, o.created, i.client_id AS "requestId",
+        i.created AS "requestedAt"${this.pool ? ', o.batch_id AS "batchId"' : ''}
+        FROM outbox o LEFT JOIN inbox i ON i.id=o.inbox_id ORDER BY o.rowid DESC LIMIT 40`)
     }
+  }
+  async rollbackSelfPersona(revision: number, mode: 'before' | 'after' = 'before', note = '') {
+    if (!this.selfPersona) throw Object.assign(new Error('Self persona evolution is not enabled.'), { statusCode: 503 })
+    return this.selfPersona.rollback(revision, mode, note)
+  }
+  async setRuntimeControls(patch:Partial<RuntimeControls>) {
+    const result=await this.operations.update(patch)
+    this.research?.start()
+    return result
+  }
+  async triggerSelfAwakening(seedTopic?: string) {
+    if(this.operations.paused)throw Object.assign(new Error('自主活动已暂停或费用已达上限'),{statusCode:409})
+    if (this.execution.databaseStage === 'prod') throw Object.assign(new Error('Manual awakening is for tests only.'), {statusCode: 403})
+    if (!this.awakening) throw Object.assign(new Error('Self awakening is not enabled.'), { statusCode: 503 })
+    return this.awakening.triggerNow(seedTopic)
+  }
+  async listActivityLogs(limit = 50, kind?: string) {
+    const allowed: ActivityKind[] = ['awakening', 'tool_action', 'persona_revision', 'persona_rollback', 'scene_commit']
+    const safeKind = kind && allowed.includes(kind as ActivityKind) ? kind as ActivityKind : undefined
+    return this.activity ? this.activity.list(limit, safeKind) : []
   }
   async updateUserPortrait(patch: Partial<UserPortraitProfile>) {
     if (!this.portrait) throw new Error('User portrait is not enabled.')
@@ -930,11 +1148,11 @@ export class HdsiRuntime implements AgentRuntime {
   interrupt() { return { message: 'HDSI uses message-driven conversation scheduling.' } }
   async drain() {
     this.accepting = false
-    await this.operations
+    await this.messageQueue
     if (this.pool) {
       this.scheduleBatch(0)
       while (this.pending.size && !this.childError) await delay(10)
-      await this.operations
+      await this.messageQueue
     }
     if (this.childError || !this.child?.connected) return
     this.draining ??= new Promise<void>(resolvePromise => {
@@ -946,6 +1164,8 @@ export class HdsiRuntime implements AgentRuntime {
   close(): Promise<void> {
     return this.closing ??= (async () => {
       this.media?.close()
+      await this.awakening?.close()
+      await this.research?.close()
       await this.portrait?.close()
       await this.work?.close()
       await this.codex?.close()
@@ -967,7 +1187,7 @@ export class HdsiRuntime implements AgentRuntime {
       await this.modelProxy?.close()
       for (const unsub of this.poolUnsubscribers) { try { unsub() } catch {} }
       this.poolUnsubscribers = []
-      await this.operations
+      await this.messageQueue
       await this.documents?.search.drain()
       await this.release()
     })()

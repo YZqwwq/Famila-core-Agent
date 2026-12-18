@@ -31,6 +31,10 @@ export interface AgentRuntime {
   acknowledgeIncidents?(): Promise<unknown>
   resolveFailedUserMessage?(clientId: string, resolution: 'superseded' | 'dismissed'): Promise<{ updated: boolean }>
   workbench?(patch?: Record<string, string>): Promise<unknown>
+  rollbackSelfPersona?(revision: number, mode?: 'before' | 'after', note?: string): Promise<unknown>
+  setRuntimeControls?(patch:Partial<import('./hdsi/runtimeOperations').RuntimeControls>):Promise<unknown>
+  triggerSelfAwakening?(seedTopic?: string): Promise<unknown>
+  listActivityLogs?(limit?: number, kind?: string): Promise<unknown>
   updateUserPortrait?(patch: Record<string, unknown>): Promise<unknown>
   reflectUserPortrait?(force?: boolean): Promise<unknown>
   getStatus(): { accepting: boolean; pendingRequests: number }

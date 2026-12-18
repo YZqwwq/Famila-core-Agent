@@ -20,7 +20,7 @@ export class BackgroundSearch {
   private needsScan = true
   private tick?: Promise<void>
   private active?: { job: Job; controller: AbortController; result: Promise<void>; outcome?: Outcome }
-  constructor(private db: HdsiDatabase, private tasks: TaskCoordinator, private provider: SceneTool) {}
+  constructor(private db: HdsiDatabase, private tasks: TaskCoordinator, private provider: SceneTool,private networkPaused?:()=>boolean) {}
 
   async initialize() {
     await this.db.run('CREATE TABLE IF NOT EXISTS background_searches (id TEXT PRIMARY KEY, query_text TEXT NOT NULL)')
@@ -95,6 +95,7 @@ export class BackgroundSearch {
     }
     const job = jobs[0]
     if (!job) return
+    if(this.networkPaused?.()){this.needsScan=true;return}
     if (job.status === 'queued') {
       const row = await this.tasks.update(job.id, { revision: job.revision, status: 'running', summary: '后台搜索已开始' })
       if (row.status !== 'running' || row.revision !== job.revision + 1) return

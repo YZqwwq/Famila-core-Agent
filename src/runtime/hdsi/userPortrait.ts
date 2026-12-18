@@ -39,6 +39,7 @@ export type UserPortraitStatus = {
 }
 
 export type UserPortraitOptions = {
+  operations?:import('./runtimeOperations').RuntimeOperations
   minTurns?: number
   minIntervalMs?: number
   idleGraceMs?: number
@@ -184,7 +185,7 @@ export class UserPortraitManager {
   constructor(
     private readonly db: HdsiDatabase,
     private readonly pool?: ModelProviderPool,
-    options: UserPortraitOptions = {}
+    private readonly options: UserPortraitOptions = {}
   ) {
     this.minTurns = options.minTurns ?? envPositiveInt('FAMILA_USER_PORTRAIT_MIN_TURNS', DEFAULT_PORTRAIT_MIN_TURNS, 1, 1000)
     const envHours = envPositiveInt('FAMILA_USER_PORTRAIT_MIN_INTERVAL_HOURS', 24, 1, 720)
@@ -344,7 +345,7 @@ export class UserPortraitManager {
 
   /** Check trigger conditions and run reflection quietly if the runtime is truly idle. */
   async maybeReflectOnIdle(userKey = DEFAULT_USER_KEY): Promise<boolean> {
-    if (this.closing || this.inFlight || !this.pool) return false
+    if (this.options.operations?.paused || this.closing || this.inFlight || !this.pool) return false
     const now = this.now()
     if (now < this.retryAfterAt) return false
     if (!this.isIdleCheck()) return false
@@ -406,7 +407,8 @@ export class UserPortraitManager {
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt }
           ]
-        }, { signal: controller.signal })
+        }, { signal: controller.signal, operations:this.options.operations, scope:options.force?'portrait':'idle_portrait',
+          beforeAttempt:async()=>{if(!options.force&&this.options.operations?.paused) throw Error('Idle reflection suspended')} })
 
         const rawText = response.payload?.choices?.[0]?.message?.content
         if (typeof rawText !== 'string' || !rawText.trim()) {

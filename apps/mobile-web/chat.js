@@ -92,16 +92,6 @@ function formatDuration(ms) {
   return (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' 秒'
 }
 
-function formatModelBadge(model) {
-  if (!model) return ''
-  const raw = String(model).replace(/^google-ai-studio\//, '').trim()
-  if (/^gemini-4-hydrogen$/i.test(raw)) return 'Gemini 4 Hydrogen'
-  if (/^gemini-4-carbon$/i.test(raw)) return 'Gemini 4 Carbon'
-  if (/^gemini-4-neon$/i.test(raw)) return 'Gemini 4 Neon'
-  if (/^gemini-/i.test(raw)) return raw
-  return raw
-}
-
 function formatSceneTime(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
@@ -442,7 +432,10 @@ function pendingMessageStore(userId) {
   localStorage.removeItem('pending-message')
   const key = 'pending-message:' + userId
   return {
-    read: () => JSON.parse(localStorage.getItem(key) || 'null'),
+    read: () => {
+      try { return JSON.parse(localStorage.getItem(key) || 'null') }
+      catch { return null }
+    },
     write: message => localStorage.setItem(key, JSON.stringify(message)),
     clear: () => localStorage.removeItem(key),
   }
@@ -488,11 +481,10 @@ if (byId('dashboard')) {
       bannerDot.className = 'presence-dot ' + (!data.agentOnline ? 'offline' : (data.runtime?.phase === 'processing' ? 'busy' : 'online'))
     }
     if (bannerSub) {
-      const modelLabel = formatModelBadge(data.runtime?.activeModel)
       if (!data.agentOnline) bannerSub.textContent = data.message || '暂不可用'
       else if (data.runtime?.phase === 'processing') bannerSub.textContent = '正在处理消息…'
       else if (activeTasks.length) bannerSub.textContent = `${activeTasks.length} 个后台任务进行中`
-      else bannerSub.textContent = modelLabel ? `在线 · ${modelLabel}` : '在线 · 随时可聊'
+      else bannerSub.textContent = '在线 · 随时可聊'
     }
     const buildEl = byId('android-build')
     if (buildEl) buildEl.textContent = data.androidBuild !== null ? String(data.androidBuild) : '暂无版本信息'
@@ -501,6 +493,7 @@ if (byId('dashboard')) {
 
     const container = byId('dashboard-details')
     if (!container || !data.authenticated) return
+    const opened = new Set([...container.querySelectorAll('.dash-group[open]')].map(node => node.id))
     const existingScenes = [...container.querySelectorAll('details.scene-item[data-scene-id]')]
     const openSceneIds = existingScenes.length
       ? new Set(existingScenes.filter(el => el.open).map(el => el.dataset.sceneId))
@@ -510,6 +503,7 @@ if (byId('dashboard')) {
     if (data.identity) {
       const idSection = document.createElement('section')
       idSection.className = 'card'
+      idSection.id = 'identity-card'
       const idTitle = document.createElement('h3')
       idTitle.textContent = '当前设备身份'
       const idDl = document.createElement('dl')
@@ -528,6 +522,7 @@ if (byId('dashboard')) {
 
     const rtSection = document.createElement('section')
     rtSection.className = 'card'
+    rtSection.id = 'runtime-card'
     const rtTitle = document.createElement('h3')
     rtTitle.textContent = '运行状态'
     const rtDl = document.createElement('dl')
@@ -545,6 +540,7 @@ if (byId('dashboard')) {
     if (data.identity?.role === 'owner' && Array.isArray(data.scenes)) {
       const scSection = document.createElement('section')
       scSection.className = 'card'
+      scSection.id = 'scenes-card'
       const scTitle = document.createElement('h3')
       scTitle.textContent = '近三幕剧幕'
       scSection.append(scTitle)
@@ -640,6 +636,13 @@ if (byId('dashboard')) {
             t.textContent = formatClock(task.updatedAt)
             meta.append(t)
           }
+          if (task.status === 'waiting_confirmation') {
+            const reply = document.createElement('a')
+            reply.className = 'mini-link-btn'
+            reply.href = '/#tasks'
+            reply.textContent = '去对话回复'
+            meta.append(reply)
+          }
           const isTerminal = ['completed', 'failed', 'cancelled'].includes(task.status)
           const canReannounce = isTerminal && (task.status !== 'completed' || !showedDoneReannounce)
           if (task.status === 'completed' && canReannounce) showedDoneReannounce = true
@@ -648,15 +651,7 @@ if (byId('dashboard')) {
             reBtn.type = 'button'
             reBtn.className = 'mini-link-btn'
             reBtn.textContent = '重新汇报'
-            reBtn.onclick = async () => {
-              reBtn.disabled = true
-              reBtn.textContent = '已触发…'
-              try {
-                const r = await post('/api/tasks/' + encodeURIComponent(task.id) + '/reannounce', {})
-                if (r.ok) reBtn.textContent = '已交给 Famila'
-                else reBtn.textContent = '触发失败'
-              } catch { reBtn.textContent = '触发失败' }
-            }
+            reBtn.dataset.reannounceTask = task.id
             meta.append(reBtn)
           }
           if (meta.childNodes.length) li.append(meta)
@@ -681,15 +676,7 @@ if (byId('dashboard')) {
         ackBtn.type = 'button'
         ackBtn.className = 'mini-btn'
         ackBtn.textContent = '全部已阅'
-        ackBtn.onclick = async () => {
-          ackBtn.disabled = true
-          try {
-            const r = await post('/api/incidents/ack', {})
-            if (r.ok) refreshStatus(true)
-            else ackBtn.textContent = '写入失败，重试'
-          } catch { ackBtn.textContent = '写入失败，重试' }
-          finally { ackBtn.disabled = false }
-        }
+        ackBtn.id = 'ack-incidents-btn'
         headRow.append(ackBtn)
       }
       incSection.append(headRow)
@@ -753,6 +740,7 @@ if (byId('dashboard')) {
 
     const latSection = document.createElement('section')
     latSection.className = 'card'
+    latSection.id = 'latency-card'
     const latTitle = document.createElement('h3')
     latTitle.textContent = '最近一次回复耗时'
     latSection.append(latTitle)
@@ -761,6 +749,7 @@ if (byId('dashboard')) {
       const totalMs = receipt.settledAt && receipt.dispatchedAt ? receipt.settledAt - receipt.dispatchedAt : null
       const workMs = receipt.sentAt && receipt.dispatchedAt ? receipt.sentAt - receipt.dispatchedAt : null
       const settleMs = receipt.settledAt && receipt.handlingAt ? receipt.settledAt - receipt.handlingAt : null
+      latSection.dataset.times = JSON.stringify([workMs, totalMs, settleMs])
       const latDl = document.createElement('dl')
       latDl.append(
         makeRow('总耗时', formatDuration(totalMs)),
@@ -775,7 +764,58 @@ if (byId('dashboard')) {
       latSection.append(empty)
     }
     container.append(latSection)
+    organizeDashboard(container, opened)
   }
+
+  // Use the same grouping for the first server render and subsequent status snapshots.
+  function organizeDashboard(container, opened = new Set()) {
+    const latency = container.querySelector('#latency-card')
+    const [work, total, settlement] = JSON.parse(latency?.dataset.times || '[]')
+    if ([work, total, settlement].every(n => Number.isFinite(n) && n >= 0) &&
+        total > 0 && work + settlement <= total) {
+      const bar = document.createElement('div')
+      bar.className = 'latency-bar'
+      bar.setAttribute('aria-hidden', 'true')
+      for (const ms of [work, total - work - settlement, settlement]) {
+        const part = document.createElement('span')
+        part.style.flexGrow = String(ms)
+        bar.append(part)
+      }
+      const list = latency.querySelector('dl')
+      list.before(bar)
+      list.lastElementChild.before(makeRow('传递与等待', formatDuration(total - work - settlement)))
+      list.classList.add('latency-legend')
+    }
+    const incidents = container.querySelector('.incident-list')
+    if (incidents && incidents.children.length > 1) {
+      const more = document.createElement('details')
+      more.id = 'group-history'
+      more.className = 'dash-group'
+      more.open = opened.has(more.id)
+      const heading = document.createElement('summary')
+      heading.textContent = '更早的异常记录（' + (incidents.children.length - 1) + '）'
+      const history = document.createElement('ul')
+      history.className = 'incident-list'
+      history.append(...Array.from(incidents.children).slice(1))
+      more.append(heading, history)
+      incidents.after(more)
+    }
+    for (const id of ['runtime-card', 'scenes-card', 'identity-card']) {
+      const section = container.querySelector('#' + id)
+      if (!section) continue
+      const group = document.createElement('details')
+      group.className = 'card dash-group'
+      group.id = 'group-' + id
+      group.open = opened.has(group.id)
+      const summary = document.createElement('summary')
+      summary.textContent = section.querySelector('h3').textContent
+      group.append(summary)
+      section.className = 'group-body'
+      container.append(group)
+      group.append(section)
+    }
+  }
+  if (authenticated) organizeDashboard(byId('dashboard-details'))
 
   const refreshStatus = async (manual = false) => {
     if (!authenticated || (document.hidden && !manual)) return
@@ -784,8 +824,13 @@ if (byId('dashboard')) {
     try {
       const response = await fetch('/api/status')
       if (response.status === 401) return location.reload()
-      if (response.ok) renderDetails(await response.json())
-    } catch {}
+      if (!response.ok) throw Error()
+      renderDetails(await response.json())
+    } catch {
+      const time = byId('checked-time')
+      if (time) time.textContent = '更新失败，当前显示上次的状态'
+      if (manual && byId('banner-sub')) byId('banner-sub').textContent = '刷新失败，请稍后重试'
+    }
     finally { if (manual && label) label.textContent = '刷新' }
   }
 
@@ -903,11 +948,7 @@ if (byId('compose')) {
 
   let resendText = null
   let dismissFailedItem = null
-  const getLatestUserItem = () => {
-    const allMe = list.querySelectorAll('li.msg.me')
-    return allMe.length ? allMe[allMe.length - 1] : null
-  }
-  const isActionableFailed = item => Boolean(item && item.classList.contains('me') && item.dataset.status === 'failed' && item === getLatestUserItem())
+  const isActionableFailed = item => Boolean(item?.classList.contains('me') && item.dataset.status === 'failed')
 
   const positionMsgMenu = anchor => {
     const rect = anchor.getBoundingClientRect()
@@ -1012,7 +1053,7 @@ if (byId('compose')) {
     if (!item || !item.classList.contains('me')) return
     if (status) item.dataset.status = status
     const failed = item.dataset.status === 'failed'
-    const actionable = failed && item === getLatestUserItem()
+    const actionable = failed
     item.classList.toggle('is-failed', failed)
     item.classList.toggle('is-failed-actionable', actionable)
 
@@ -1032,6 +1073,12 @@ if (byId('compose')) {
       } else {
         if (unhandled) unhandled.remove()
         if (!tick) meta.insertAdjacentHTML('beforeend', CHECK_SVG)
+        const check = meta.querySelector('.tick-icon')
+        const processing = ['queued', 'processing'].includes(item.dataset.status)
+        check.classList.toggle('in-progress', processing)
+        check.setAttribute('aria-label', processing ? '已接收，处理中' : '已接收')
+        check.removeAttribute('aria-hidden')
+        check.setAttribute('role', 'img')
       }
     }
 
@@ -1062,7 +1109,7 @@ if (byId('compose')) {
       if (!oldHint) {
         const hint = document.createElement('div')
         hint.className = 'msg-fail-hint'
-        hint.textContent = '未发出 · 点 ! 重试或删除'
+        hint.textContent = '处理失败 · 点红色按钮重试或删除'
         item.append(hint)
       }
     } else {
@@ -1072,12 +1119,6 @@ if (byId('compose')) {
         oldRow.parentNode.insertBefore(bubble, oldRow)
         oldRow.remove()
       }
-    }
-  }
-
-  const refreshLatestUserFailureControls = () => {
-    for (const item of list.querySelectorAll('li.msg.me')) {
-      syncUserFailureUi(item)
     }
   }
 
@@ -1222,7 +1263,7 @@ if (byId('compose')) {
       const tag = document.createElement('button')
       tag.type = 'button'
       tag.className = 'msg-failover-tag'
-      tag.textContent = '备用通道'
+      tag.textContent = '已切换线路'
       tag.onclick = e => {
         e.stopPropagation()
         const from = meta.fromModel ? `主通道 ${meta.fromModel} 异常，` : ''
@@ -1288,7 +1329,7 @@ if (byId('compose')) {
         attachUserCopyHandler(item, bubble)
       }
     }
-    refreshLatestUserFailureControls()
+    for (const item of list.querySelectorAll('li.msg.me')) syncUserFailureUi(item)
   }
 
   const append = (role, id, content, created = Date.now(), forceScroll = false, extra = {}) => {
@@ -1296,7 +1337,6 @@ if (byId('compose')) {
     if (seen.has(key)) {
       if (role === 'me' && extra.status) {
         syncUserFailureUi(itemsByKey.get(key), extra.status)
-        refreshLatestUserFailureControls()
       }
       return false
     }
@@ -1349,7 +1389,6 @@ if (byId('compose')) {
 
     if(extra.meta?.sticker)renderSticker(node,extra.meta.sticker)
     list.append(node)
-    if (role === 'me') refreshLatestUserFailureControls()
     if (shouldStick) scrollToBottom(false)
     else if (jumpBtn) {
       jumpBtn.hidden = false
@@ -1366,6 +1405,12 @@ if (byId('compose')) {
     chip.onclick = () => {
       const prompt = chip.dataset.prompt || ''
       if (!prompt) return
+      if (input.disabled) return
+      if (input.value.trim()) {
+        showToast('已保留草稿，清空后可使用快捷开场')
+        input.focus()
+        return
+      }
       input.value = prompt
       autoResize()
       input.focus()
@@ -1533,8 +1578,8 @@ if (byId('compose')) {
     const active = allTasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
     const recent = allTasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status)).slice(0, 3)
     taskDrawerTitle.textContent = active.length
-      ? `当前有 ${active.length} 个后台任务挂起`
-      : '当前后台空闲（0 个挂起任务）'
+      ? `进行中的任务 · ${active.length}`
+      : '后台任务'
 
     const appendTaskItems = (items, heading) => {
       if (!items.length) return
@@ -1553,8 +1598,7 @@ if (byId('compose')) {
         head.className = 'task-head'
         const title = document.createElement('span')
         title.className = 'task-title'
-        const laneTag = String(task.id || '').startsWith('codex-') ? '[Codex] ' : String(task.id || '').startsWith('fast-') ? '[快查] ' : ''
-        title.textContent = laneTag + String(task.instruction || task.id || '').slice(0, 80)
+        title.textContent = cleanTaskTitle(task.instruction, task.id)
         const badge = document.createElement('span')
         badge.className = 'badge badge-' + task.status
         badge.textContent = TASK_STATUS_LABELS[task.status] || task.status
@@ -1569,11 +1613,23 @@ if (byId('compose')) {
         }
         const meta = document.createElement('div')
         meta.className = 'task-meta'
-        const rev = document.createElement('span')
-        rev.textContent = `v${Number(task.revision) || 0}`
         const tm = document.createElement('span')
         tm.textContent = task.updatedAt ? formatClock(task.updatedAt) : ''
-        meta.append(rev, tm)
+        meta.append(tm)
+        if (task.status === 'waiting_confirmation') {
+          const reply = document.createElement('button')
+          reply.type = 'button'
+          reply.className = 'task-reply'
+          reply.textContent = '去回复 ↗'
+          reply.onclick = () => {
+            if (input.disabled) return
+            if (quotedText) return showToast('请先完成当前引用，或取消引用后再回复任务')
+            toggleTaskDrawer()
+            setQuote('任务：' + title.textContent.slice(0, 54) + (sum ? ' · ' + sum : ''))
+            showToast('已引用任务，输入你的选择后发送')
+          }
+          meta.append(reply)
+        }
         if (['completed', 'failed', 'cancelled'].includes(task.status)) {
           const reBtn = document.createElement('button')
           reBtn.type = 'button'
@@ -1606,7 +1662,7 @@ if (byId('compose')) {
     if (!active.length) {
       const p = document.createElement('p')
       p.className = 'task-drawer-empty'
-      p.textContent = '当前没有挂起或执行中的任务，后台处于空闲状态。'
+      p.textContent = '目前没有进行中的任务。'
       taskDrawerBody.append(p)
     } else {
       appendTaskItems(active, '')
@@ -1647,25 +1703,18 @@ if (byId('compose')) {
             processingNow = true
             stateKind = 'busy'
           } else {
-            const inc = isOwner ? data.incidents : null
-            const onBackup = Boolean(isOwner && rt?.onBackup)
-            const unreadInc = Number(inc?.unreadCount) || 0
-            if (onBackup) {
-              subtitle = `备用通道 · ${formatModelBadge(rt?.activeModel) || '已切换'}`
+            subtitle = activeTasks.some(t => t.status === 'waiting_confirmation')
+              ? '等你回复' : (activeTasks.length ? '正在处理任务' : '在线')
+            if (isOwner && rt?.onBackup) {
+              subtitle = '已切换线路，可以继续聊'
               stateKind = 'degraded'
-            } else if (unreadInc > 0) {
-              subtitle = `${formatModelBadge(rt?.activeModel) || '在线'} · ${unreadInc} 条异常`
-              stateKind = 'degraded'
-            } else {
-              const modelBadge = formatModelBadge(rt?.activeModel)
-              subtitle = modelBadge || '在线'
             }
           }
           if (activeTasks.length && stateKind === 'online') stateKind = 'busy'
           if (ownerAlert && ownerAlertText) {
             const alertMsg = isOwner && data.incidents?.alertActive ? data.incidents.alertMessage : ''
             if (alertMsg && alertMsg !== dismissedAlertMessage) {
-              ownerAlertText.textContent = alertMsg
+              ownerAlertText.textContent = '服务有异常，部分回复可能延迟'
               ownerAlert.hidden = false
             } else {
               ownerAlert.hidden = true
@@ -1700,10 +1749,10 @@ if (byId('compose')) {
           } else if (activeTasks.length) {
             const waiting = activeTasks.filter(t => t.status === 'waiting_confirmation').length
             taskPill.className = 'task-pill ' + (waiting ? 'warn' : 'busy')
-            taskPillText.textContent = waiting ? `待确认 ${waiting}` : `挂起 ${activeTasks.length} 项`
+            taskPillText.textContent = waiting ? `待回复 ${waiting}` : `进行中 ${activeTasks.length}`
           } else {
             taskPill.className = 'task-pill idle'
-            taskPillText.textContent = '后台空闲'
+            taskPillText.textContent = '任务'
           }
         }
         renderTaskDrawer(data.agentOnline, data.tasks)
@@ -1713,19 +1762,29 @@ if (byId('compose')) {
       activityTimer = setTimeout(pollActivity, busy ? 1800 : 6000)
     }
   }
-  pollActivity()
+  if (location.hash === '#tasks') {
+    history.replaceState(null, '', location.pathname + location.search)
+    toggleTaskDrawer(true)
+  } else pollActivity()
 
   const draft = pendingMessageStore(list.dataset.userId)
   let pending = draft.read()
   if (pending && seen.has('me/' + pending.id)) { pending = null; draft.clear() }
-  if (pending) { input.value = pending.text; autoResize() }
+  if (pending) {
+    const attachments = pending.attachments || []
+    const generated = '[发来 ' + attachments.length + ' 张图片]'
+    input.value = attachments.length && pending.text === generated ? '' : pending.text
+    for (const attachment of attachments) {
+      addPhoto({ url: '/api/media/' + encodeURIComponent(attachment.mediaId), attachment, restoring: true })
+    }
+    autoResize()
+  }
 
   const removeUserItem = item => {
     if (!item) return
     const id = item.dataset.id
     if (id) itemsByKey.delete('me/' + id)
     item.remove()
-    refreshLatestUserFailureControls()
   }
 
   const sendPayload = async (payload, failedSourceItem = null) => {
@@ -1817,35 +1876,54 @@ if (byId('compose')) {
     for(const file of picker.files){
       if(!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)){showToast('请选择 JPEG、PNG、WebP 或 GIF');continue}
       if(picked.length>=Number(picker.dataset.limit) || file.size>Number(picker.dataset.bytes)){showToast('已超过图片数量或大小限制');break}
-      const p={file,url:URL.createObjectURL(file),attachment:null}
-      picked.push(p)
-      const tile = document.createElement('div')
-      tile.className = 'picked-photo'
-      const preview = document.createElement('button')
-      preview.type = 'button'
-      preview.setAttribute('aria-label', '预览图片')
-      const image = new Image()
-      image.src = p.url
-      preview.append(image)
-      preview.onclick = () => openPhoto(p.url)
-      const remove = document.createElement('button')
-      remove.type = 'button'
-      remove.className = 'remove-photo'
-      remove.setAttribute('aria-label', '移除图片')
-      remove.textContent = '×'
-      remove.onclick = () => {
-        if (button.disabled) return
-        picked.splice(picked.indexOf(p), 1)
-        if (pending?.attachments) { delete pending.attachments; draft.write(pending) }
-        URL.revokeObjectURL(p.url)
-        tile.remove()
-        syncSendButton()
-      }
-      tile.append(preview, remove)
-      byId('image-tray').append(tile)
+      if (!button.disabled) addPhoto({ file, url: URL.createObjectURL(file) })
     }
     syncSendButton()
-    picker.value=''
+    picker.value = ''
+  }
+
+  function addPhoto(p) {
+    picked.push(p)
+    const tile = document.createElement('div')
+    tile.className = 'picked-photo'
+    const preview = document.createElement('button')
+    preview.type = 'button'
+    preview.setAttribute('aria-label', '预览图片')
+    const image = new Image()
+    image.alt = '待发送图片'
+    if (p.restoring) {
+      preview.disabled = true
+      image.onload = () => { p.restoring = false; preview.disabled = false }
+      image.onerror = () => {
+        preview.textContent = '预览失败，请移除后重选'
+        preview.setAttribute('aria-label', preview.textContent)
+      }
+    }
+    image.src = p.url + (p.restoring ? '?thumb=1' : '')
+    preview.append(image)
+    preview.onclick = () => openPhoto(p.url)
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'remove-photo'
+    remove.setAttribute('aria-label', '移除图片')
+    remove.textContent = '×'
+    remove.onclick = () => {
+      if (button.disabled) return
+      picked.splice(picked.indexOf(p), 1)
+      if (pending) {
+        pending = null
+        draft.clear()
+        if (picked.length && picked.every(photo => photo.attachment)) {
+          pending = buildPayload()
+          draft.write(pending)
+        }
+      }
+      if (p.file) URL.revokeObjectURL(p.url)
+      tile.remove()
+      syncSendButton()
+    }
+    tile.append(preview, remove)
+    byId('image-tray').append(tile)
   }
   function openPhoto(url) {
     const dialog = document.createElement('dialog')
@@ -1971,13 +2049,21 @@ if (byId('compose')) {
     }
     item.querySelector('.bubble')?.append(grid)
   }
+  function buildPayload() {
+    const raw = input.value.trim()
+    const text = !raw ? '[发来 ' + picked.length + ' 张图片]' : quotedText ? `「${quotedText}」\n${raw}` : raw
+    const attachments = picked.map(p => p.attachment)
+    const same = pending?.text === text && (pending.attachments?.length || 0) === picked.length &&
+      attachments.every((a, i) => a.mediaId === pending.attachments[i].mediaId)
+    return { id: same ? pending.id : crypto.randomUUID(), text, ...(attachments.length ? { attachments } : {}) }
+  }
   byId('compose').onsubmit = async event => {
     event.preventDefault()
-    const raw = input.value.trim()
-    if ((!raw && !picked.length && !pending?.attachments?.length) || button.disabled) return
-    const text = !raw ? '[发来 '+(picked.length||pending?.attachments?.length||0)+' 张图片]' : quotedText ? `「${quotedText}」\n${raw}` : raw
-    if (!pending || pending.text !== text) pending = { id: crypto.randomUUID(), text }
-    draft.write(pending)
+    if ((!input.value.trim() && !picked.length) || button.disabled) return
+    if (picked.some(p => p.restoring)) {
+      showToast('请等待图片恢复，或移除无法预览的图片')
+      return
+    }
     button.disabled = input.disabled = true
     try {
       if (picked.length) statusText('正在上传图片…')
@@ -1987,10 +2073,11 @@ if (byId('compose')) {
         if(!r.ok) throw Error('图片上传失败')
         p.attachment=await r.json()
       }
-      if(picked.length) { pending.attachments=picked.map(p=>p.attachment);draft.write(pending) }
+      pending = buildPayload()
+      draft.write(pending)
       const ok = await sendPayload(pending)
       if (!ok) return
-      for(const p of picked) URL.revokeObjectURL(p.url)
+      for (const p of picked) if (p.file) URL.revokeObjectURL(p.url)
       picked.length=0;byId('image-tray').replaceChildren();input.required=true
       void syncMissed()
       draft.clear()
@@ -1998,7 +2085,10 @@ if (byId('compose')) {
       pending = null
       input.value = ''
       autoResize()
-    } catch { statusText('发送失败，可重试') }
+    } catch {
+      statusText('未发出')
+      showToast('发送失败，请检查网络后重新发送')
+    }
     finally { button.disabled = input.disabled = false }
   }
 }

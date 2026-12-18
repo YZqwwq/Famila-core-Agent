@@ -18,6 +18,6 @@
     "baseUrl": ".",
     "paths": { "@share/*": ["src/share/*"] }
   },
-  "include": ["src/**/*.ts", "src/runtime/hdsi/tenant-schema.cjs"],
+  "include": ["src/**/*.ts"],
   "exclude": ["src/main/services/aiservice/testarea/**"]
 }

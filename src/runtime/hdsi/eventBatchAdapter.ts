@@ -51,7 +51,7 @@ export class HdsiEventBatchAdapter {
       const previous = await this.app.database.get('interlude_script_entry', { storyId: story.id, kind: 'script', 'metadata.eventBatchId': batch.id })
       if (previous.length) {
         if (!previous[0].metadata?.eventBatchSettled) throw new Error('Event group has an incomplete native commit; it was not replayed.')
-        this.finish()
+        this.finish(previous[0])
         return
       }
       let superseded: any[] = []
@@ -129,13 +129,13 @@ export class HdsiEventBatchAdapter {
       const fresh = (await this.app.database.get('interlude_script_entry', { id: rows[0].id }))[0]
       await this.app.database.set('interlude_script_entry', { id: fresh.id }, { metadata: { ...fresh.metadata, eventBatchSettled: true } })
     })
-    this.finish()
+    this.finish(rows[0])
   }
 
-  private finish() {
+  private finish(script: { id: number; content: string }) {
     const batchId = this.active!.batch.id
     this.active = undefined
-    this.publish({ type: 'famila-batch-result', sentAt: Date.now(), batchId })
+    this.publish({ type: 'famila-batch-result', sentAt: Date.now(), batchId, scriptEntryId: script.id, scriptContent: script.content })
   }
 
   reject(error: unknown) {

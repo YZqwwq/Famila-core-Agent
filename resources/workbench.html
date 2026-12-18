@@ -307,6 +307,57 @@ dialog::backdrop{background:rgba(24,26,48,.35);backdrop-filter:blur(2px)}
   .page-head{align-items:flex-start}
   .form-bar{bottom:10px;padding:12px 14px}
 }
+.duration-bar,.duration-legend{display:flex;margin-bottom:12px}
+.duration-bar{height:12px;background:var(--line);border-radius:8px;overflow:hidden}
+.duration-legend{gap:8px 20px;flex-wrap:wrap;color:var(--ink-2);font-size:13px}
+.duration-legend span:before{content:'';display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:50%}
+.duration-bar span:first-child,.duration-legend span:first-child:before{background:#6279ed}
+.duration-bar span:nth-child(2),.duration-legend span:nth-child(2):before{background:#eaa33b}
+.duration-bar span:last-child,.duration-legend span:last-child:before{background:#18aa91}
+.activity-filters,.task-row-meta,.card-title{flex-wrap:wrap;gap:6px;overflow-wrap:anywhere}
+.activity-filters{display:flex}
+.memory-meter{margin:12px 0 8px}
+.explore-topic{border:1px solid var(--line);border-radius:12px;padding:14px;overflow-wrap:anywhere}
+.explore-topic summary{cursor:pointer;color:var(--ink);font-weight:600}
+.explore-topic .badge{margin-left:8px}
+.explore-meter{display:grid;grid-template-columns:minmax(64px,auto) minmax(32px,1fr) auto;align-items:center;gap:10px;font-size:12px;color:var(--ink-2);margin:12px 0}
+.explore-meter .duration-bar{margin:0;height:7px}
+.explore-meter strong{font-variant-numeric:tabular-nums}
+.explore-time{border-left:2px solid var(--accent-border);margin:14px 4px 4px;padding-left:16px}
+.explore-step{position:relative;padding:2px 0 14px}
+.explore-step:before{position:absolute;content:"";left:-22px;top:7px;background:var(--accent);width:10px;height:10px;border-radius:50%}
+.explore-link{display:block;overflow-wrap:anywhere;color:var(--accent);margin:5px 0;font-size:12px}
+.memory-entry summary{cursor:pointer;overflow-wrap:anywhere}
+.memory-entry .badge{margin:2px 4px}
+.memory-entry .task-row-summary{white-space:pre-wrap;overflow-wrap:anywhere}
+.memory-entry blockquote{margin:8px 0;padding:4px 10px;border-left:3px solid var(--line);color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
+.reply-trace{border-top:1px solid var(--line);padding-top:10px;font-size:13px;overflow-wrap:anywhere}
+.reply-trace summary,.trace-copy{cursor:pointer;color:var(--accent)}
+.trace-steps{list-style:none;margin:18px 6px;padding:0;border-left:2px solid var(--line)}
+.trace-steps li{position:relative;padding:0 0 16px 20px}
+.trace-steps li:last-child{padding-bottom:0}
+.trace-steps li:before{content:'';position:absolute;left:-6px;top:5px;width:10px;height:10px;background:var(--accent);border-radius:50%}
+.trace-steps .trace-alert:before{background:var(--warn)}
+.trace-steps time{color:var(--ink-3);font-size:12px;margin-right:12px}
+.trace-steps pre{white-space:pre-wrap;background:var(--bg);padding:10px;max-height:320px;overflow:auto}
+.trace-copy{font:12px monospace;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:6px;margin:0 5px 5px 0;max-width:100%;white-space:normal;overflow-wrap:anywhere;user-select:text}
+.incident-link{display:block;padding:9px 12px;background:var(--warn-bg,#fff7e8);color:var(--warn);border-radius:9px;font-weight:600;margin-bottom:12px}
+.ops progress{width:100%;height:10px;accent-color:var(--accent);margin:5px 0}
+.ops details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-subtle)}
+.ops summary{cursor:pointer;font-size:13px;color:var(--ink-2)}
+.ops details details{padding-left:12px}
+.ops .kv-row{flex-wrap:wrap;gap:6px;margin-top:8px}
+.ops .task-row{margin-top:8px}
+.ops .badge{white-space:normal;overflow-wrap:anywhere}
+.gw-metrics{display:grid;grid-template-columns:1fr 1fr 1.55fr 1fr;gap:8px}
+.gw-metrics>div{padding:12px;border-radius:var(--r-md);background:var(--surface-subtle);min-width:0}
+.gw-metrics span,.gw-column span{font-size:12px;color:var(--ink-2)}
+.gw-metrics strong{display:block;margin-top:5px;font-size:clamp(15px,1.6vw,21px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.gw-chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:6px;padding:18px 0 10px}
+.gw-column{display:grid;justify-items:center;gap:4px;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.gw-bar{background:var(--accent);border-radius:4px 4px 0 0;width:min(70%,54px)}
+.gateway p{margin:6px 0 0}
+@media(max-width:800px){.gw-metrics{grid-template-columns:1fr 1fr}.gw-column span{font-size:10px}.gw-chart{gap:2px}}
 </style>
 </head>
 <body>
@@ -381,9 +432,12 @@ dialog::backdrop{background:rgba(24,26,48,.35);backdrop-filter:blur(2px)}
 const pages = {
   overview: { label: '概览', desc: '角色档案、近期剧本与 HDSI 运行态势一览' },
   story: { label: '当前故事', desc: '编辑主角档案、世界观与叙事控制参数，保存后立即写入当前故事' },
-  actions: { label: '通信动作', desc: '按时间倒序查看已送达给用户的回复气泡' },
+  journal: { label: '成长与留痕', desc: '白昼独处自唤醒台账、自我人设修订回滚，以及近期行为与思考留痕' },
+  cognition: { label: '知识与档案', desc: '查看她如何理解外界，展开条目核对来源和修订原因' },
+  exploration: { label: '自主探索', desc: '观察兴趣变化，沿时间线查看每个疑问的进展与来源' },
+  actions: { label: '通信动作', desc: '最近 40 条发件箱记录，按回复追踪请求与批次。写入发件箱后，客户端接收状态仍待确认。' },
   desk: { label: '考据案头', desc: '查看 HDSI 在当前故事中收集到的网页观察摘要' },
-  runtime: { label: '运行配置', desc: '当前服务生效的引擎、剧情节奏与上下文预算参数', badge: '只读' }
+  runtime: { label: '运行配置', desc: '查看费用、服务健康与引擎参数，调整每日额度' }
 }
 const routeAliases = { settings: 'runtime', budget: 'runtime' }
 
@@ -429,6 +483,7 @@ let autoRefresh = false
 let autoTimer = null
 let noticeTimer = null
 let searchQuery = ''
+let pendingBatch = ''
 let pendingLeaveAction = null
 
 function resolvePage(rawHash) {
@@ -677,6 +732,41 @@ function renderOverview({ stickers,status, setting, scenes = [], replies = [], r
   }
   left.append(identity)
 
+  const receipt = status.eventPool?.lastReceipt
+  if (receipt) {
+    const timing = makeCard('最近批次耗时', '追踪回复 →', '#actions')
+    const stamps = [receipt.dispatchedAt, receipt.sentAt, receipt.handlingAt, receipt.settledAt]
+    if (stamps.every((value, i) => Number.isFinite(value) && value > 0 && (!i || value >= stamps[i - 1]))) {
+      const total = stamps[3] - stamps[0]
+      const cost = ms => ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'
+      timing.querySelector('.card-title').append(el('span', cost(total), 'badge badge-accent'))
+      const bar = el('div', undefined, 'duration-bar')
+      bar.setAttribute('aria-hidden', 'true')
+      const legend = el('div', undefined, 'duration-legend')
+      for (const [index, label] of ['思考与处理', '传递与等待', '落库结算'].entries()) {
+        const ms = stamps[index + 1] - stamps[index]
+        const segment = el('span')
+        segment.style.flexGrow = String(ms)
+        bar.append(segment)
+        legend.append(el('span', label + '  ' + cost(ms)))
+      }
+      if (total) timing.append(bar)
+      timing.append(legend)
+    } else {
+      timing.append(el('p', '阶段时间尚不完整，暂不计算占比。', 'page-desc'))
+    }
+    if (receipt.batchId) {
+      const batch = el('button', '筛选此批次的回复 →', 'text-toggle')
+      batch.type = 'button'
+      batch.onclick = () => {
+        location.hash = '#actions'
+        pendingBatch = receipt.batchId
+      }
+      timing.append(batch)
+    }
+    left.append(timing)
+  }
+
   // 2. Scenes Card (all recent scenes, latest highlighted + earlier collapsible)
   const sceneCard = makeCard('近期剧本')
   if (scenes.length) {
@@ -708,6 +798,7 @@ function renderOverview({ stickers,status, setting, scenes = [], replies = [], r
       hist.append(el('div', `更早剧本（${scenes.length - 1} 幕）`, 'scene-history-label'))
       for (const s of scenes.slice(1)) {
         const d = el('details', undefined, 'scene-item')
+        d.dataset.key = 'scene-' + (s.id ?? s.created)
         const sum = el('summary')
         const oneLine = (s.content || '').replace(/\s+/g, ' ').trim()
         sum.append(el('time', formatTime(s.created), 'scene-time'), el('span', oneLine, 'scene-snippet'), el('span', '›', 'scene-chevron'))
@@ -731,6 +822,12 @@ function renderOverview({ stickers,status, setting, scenes = [], replies = [], r
   banner.append(dot, sigText)
   rt.append(banner)
 
+  const incidents = snapshot.incidents || status.incidents
+  if (incidents?.unreadCount || incidents?.alertActive) {
+    const link = el('a', '查看运行异常 · ' + (incidents.unreadCount || 0) + ' 条未读 →', 'incident-link')
+    link.href = '#runtime'
+    rt.append(link)
+  }
   const kpis = el('div', undefined, 'kpi-grid')
   for (const [label, val] of [
     ['待处理请求', status.pendingRequests ?? 0],
@@ -746,7 +843,7 @@ function renderOverview({ stickers,status, setting, scenes = [], replies = [], r
   const kv = el('div', undefined, 'kv-list')
   const poolInfo = status.modelPool
   const activeEntry = poolInfo?.providers?.find(p => p.id === poolInfo.activeProviderId) || poolInfo?.providers?.[0]
-  const activeModelText = activeEntry ? `${activeEntry.label} · ${activeEntry.model}` : (model || '—')
+  const activeModelText = activeEntry ? `${activeEntry.label} · ${activeEntry.model}` : (poolInfo?.activeModel || model || '—')
   for (const [k, v, mono] of [
     ['执行引擎', [status.engine?.toUpperCase(), status.executionMode].filter(Boolean).join(' · ') || '—', false],
     ['当前生效通道', activeModelText, true],
@@ -943,7 +1040,7 @@ function renderOverview({ stickers,status, setting, scenes = [], replies = [], r
   const act = makeCard('活动概览')
   const tiles = el('div', undefined, 'quick-links')
   for (const [num, label, href] of [
-    [replies.length, '近期送达气泡', '#actions'],
+    [replies.length, '近期发件箱记录', '#actions'],
     [research.length, '网页观察记录', '#desk']
   ]) {
     const t = el('a', undefined, 'quick-tile')
@@ -1088,7 +1185,10 @@ function renderStory({ setting, storyId }) {
 
   form.onsubmit = async e => {
     e.preventDefault()
-    if (busy) return
+    if (busy) {
+      showNotice('同步尚未结束，已保留修改，请稍后再保存。', 'info', 3500)
+      return
+    }
     let firstInvalid = null
     for (const f of allFields) {
       if (!updateFieldMeta(f) && !firstInvalid) firstInvalid = inputs.get(f.key)
@@ -1186,7 +1286,7 @@ function renderFeed(items, { emptyTitle, emptyDesc, searchPlaceholder, renderIte
   const paint = () => {
     const q = searchQuery.trim().toLowerCase()
     const filtered = q
-      ? items.filter(it => `${it.title || ''} ${it.content || ''}`.toLowerCase().includes(q))
+      ? items.filter(it => `${it.title || ''} ${it.content || ''} ${it.requestId || ''} ${it.batchId || ''}`.toLowerCase().includes(q))
       : items
     countBadge.textContent = q ? `匹配 ${filtered.length} / ${items.length} 条` : `共 ${items.length} 条`
     list.replaceChildren()
@@ -1204,16 +1304,70 @@ function renderFeed(items, { emptyTitle, emptyDesc, searchPlaceholder, renderIte
   $('#panels').append(shell)
 }
 
+function renderReplyTrace(reply) {
+  const trace = el('details', undefined, 'reply-trace')
+  trace.dataset.key = 'reply-' + (reply.replyId ?? reply.created)
+  const logs = (snapshot.activityLogs || []).filter(row => reply.batchId && row.batchId
+    ? row.batchId === reply.batchId
+    : reply.requestId && row.requestId === reply.requestId)
+  const requests = new Set([reply.requestId].filter(Boolean))
+  for (const row of logs) {
+    if (row.requestId) requests.add(row.requestId)
+    if (row.kind === 'scene_commit' && Array.isArray(row.detail?.eventIds)) {
+      for (const id of row.detail.eventIds) if (typeof id === 'string') requests.add(id)
+    }
+  }
+  const tasks = (snapshot.tasks || []).filter(t => requests.has(t.requestId))
+  const related = new Set([...requests, ...tasks.map(t => t.id), reply.batchId].filter(Boolean))
+  const incidents = (snapshot.incidents?.recent || []).filter(i => related.has(i.relatedId))
+  trace.append(el('summary', '查看处理过程 · ' + logs.length + ' 条留痕' + (incidents.length ? ' · ' + incidents.length + ' 条异常' : '')))
+  const steps = el('ol', undefined, 'trace-steps')
+  const events = []
+  if (reply.requestedAt) events.push([reply.requestedAt, '接收请求'])
+  for (const t of tasks) events.push([t.updatedAt, '关联任务最近更新 · ' + (t.instruction || t.id)])
+  for (const row of logs) events.push([row.createdAt, row.summary || row.kind, row.detail])
+  for (const i of incidents) events.push([i.created, i.title, i.detail, true])
+  events.push([reply.created, '写入发件箱'])
+  for (const [time, label, detail, warning] of events.sort((a,b) => (a[0] || Infinity) - (b[0] || Infinity))) {
+    const step = el('li', undefined, warning ? 'trace-alert' : '')
+    step.append(el('time', formatTime(time) || '时间未知'), el('span', label))
+    if (detail && Object.keys(detail).length) {
+      const extra = el('details')
+      extra.dataset.key = trace.dataset.key + '-' + time + '-' + label
+      extra.append(el('summary', '展开详情'), el('pre', typeof detail === 'string' ? detail : JSON.stringify(detail, null, 2)))
+      step.append(extra)
+    }
+    steps.append(step)
+  }
+  trace.append(steps)
+  for (const [label,id] of [['批次',reply.batchId], ...Array.from(requests, id => ['请求', id])]) {
+    if (!id) continue
+    const copy = el('button', label + ' · ' + id + ' ⧉', 'trace-copy')
+    copy.type = 'button'
+    copy.title = '复制' + label + '标识'
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(id)
+        showNotice('已复制' + label + '标识', 'success', 1800)
+      } catch { showNotice('请手动复制标识 ' + id, 'info') }
+    }
+    trace.append(copy)
+  }
+  trace.append(el('p', '仅匹配近期记录中的相同标识。一个批次可包含多条消息，部分步骤可能未记录。', 'page-desc'))
+  return trace
+}
+
 function renderActions({ replies = [] }) {
   renderFeed(replies, {
-    emptyTitle: '尚无已送达的气泡',
-    emptyDesc: '角色发出可见回复后，系统会在这里按最新优先记录每一条送达内容。',
-    searchPlaceholder: '筛选回复气泡内容…',
+    emptyTitle: '发件箱暂无记录',
+    emptyDesc: '产生回复后，可以在这里查看发件箱记录及关联的处理步骤。',
+    searchPlaceholder: '搜索回复、请求或批次…',
     renderItem: (item, idx) => {
       const card = el('article', undefined, 'bubble-item')
       const head = el('div', undefined, 'bubble-head')
       head.append(el('span', `#${idx + 1}`, 'bubble-index'), el('time', formatTime(item.created)))
       card.append(head, el('p', item.content || '', 'bubble-text'))
+      card.append(renderReplyTrace(item))
       return card
     }
   })
@@ -1246,7 +1400,174 @@ function renderDesk({ research = [] }) {
   })
 }
 
-function renderRuntime({ status: s, config: c, model, modelPool, incidents }) {
+async function updateControls(change, button) {
+  button.disabled=true
+  try {
+    const headers={'Content-Type':'application/json'}
+    if(token) headers.Authorization='Bearer '+token
+    const res=await fetch('/workbench/controls',{method:'PATCH',headers,body:JSON.stringify(change),cache:'no-store'})
+    if(!res.ok)throw Error('运行配置保存失败（HTTP '+res.status+'）')
+    const controls=await res.json()
+    if(snapshot?.operations) snapshot.operations.controls=controls
+    showNotice('已保存，将在下次发起操作时生效。','success',3500)
+    await load(undefined,{silent:true})
+  } catch(err){showNotice(err.message,'error')}
+  finally {button.disabled=false}
+}
+function renderGateway(){
+  const card=makeCard('Cloudflare · 网关流量')
+  card.classList.add('gateway','ops')
+  const heading=card.querySelector('.card-head')
+  const state=el('span','正在同步','badge')
+  heading.append(state)
+  const body=el('div')
+  card.append(body)
+  $('#panels').append(card)
+  const owner=token
+  const current=()=>card.isConnected&&!authRequired&&owner===token
+  const info=text=>body.append(el('p',text,'task-row-summary'))
+  const when=ms=>new Date(ms).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
+  const usd=n=>'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6})
+  const count=n=>n.toLocaleString('zh-CN')
+  const header=el('details')
+  header.dataset.key='gateway-models'
+  header.append(el('summary','按模型与状态码查看'))
+  const logs=el('details')
+  logs.dataset.key='gateway-log'
+  logs.append(el('summary','最近请求'))
+  header.hidden=logs.hidden=true
+  card.append(header,logs)
+  const error=(kind,label)=>info(kind==='denied'?'缺少 '+label+' 只读权限。':'暂时无法读取'+label+'，请稍后刷新。')
+  fetch('/workbench/gateway',{headers:owner?{Authorization:'Bearer '+owner}:{},cache:'no-store'})
+    .then(res=>{if(!res.ok)throw Error();return res.json()})
+    .then(g=>{
+      if(!current())return
+      if(!g.enabled){card.remove();return}
+      state.textContent='北京时间 · '+when(g.asOf)
+      const a=g.analytics
+      if(!a)error(g.analyticsError,'Account Analytics')
+      else {
+        const t=a.total
+        const metrics=el('div',undefined,'gw-metrics')
+        for(const [title,value] of [
+          ['近 7 天请求',count(t.requests)],['HTTP 异常',count(t.errors)],
+          ['输入 / 输出 Token',count(t.input)+' / '+count(t.output)],['估算费用 · USD',usd(t.usd)]
+        ]){
+          const item=el('div')
+          item.append(el('span',title),el('strong',value))
+          metrics.append(item)
+        }
+        body.append(metrics)
+        const chart=el('div',undefined,'gw-chart')
+        chart.setAttribute('aria-label','最近七天网关请求次数')
+        const peak=Math.max(1,...a.days.map(d=>d.requests))
+        for(const d of a.days){
+          const col=el('div',undefined,'gw-column')
+          const bar=el('div',undefined,'gw-bar')
+          bar.style.height=(d.requests?Math.max(5,d.requests/peak*70):2)+'px'
+          if(d.requests===0)bar.style.background='var(--line)'
+          col.title=d.date+' · '+d.requests+' 次 · '+d.errors+' 次异常 · '+usd(d.usd)
+          col.append(el('strong',count(d.requests)),bar,el('span',d.date.slice(5).replace('-','/')))
+          chart.append(col)
+        }
+        body.append(chart)
+        const today=a.days.at(-1)
+        if(g.recent?.todaySeen>today.requests){
+          body.append(el('div','今日请求日志已见至少 '+count(g.recent.todaySeen)+' 次，采样汇总暂计 '+count(today.requests)+' 次。汇总可能延迟。','task-row-summary gw-delay'))
+        }else info('今日汇总 '+count(today.requests)+' 次 · '+usd(today.usd))
+        info('近 7 天输入含缓存读取 '+count(t.cacheRead)+' Token'+(t.cacheWrite?'、写入 '+count(t.cacheWrite)+' Token':'')+' · 网关响应缓存命中 '+count(t.cached)+' 次')
+        info('全网关采样统计，包含今天。费用按美元估算，独立于本地账本，不重复扣减预算。')
+        header.hidden=false
+        header.append(el('div',a.statuses.map(r=>'HTTP '+r.status+' × '+r.count).join('　')||'近 7 天暂无请求','task-row-summary'))
+        for(const m of a.models){
+          const row=el('div',undefined,'task-row')
+          const top=el('div',undefined,'task-row-head')
+          top.append(el('strong',m.model,'task-row-title'),el('span',m.errors?'异常 '+m.errors+' 次':'正常',m.errors?'badge badge-warn':'badge badge-ok'))
+          row.append(top,el('div',m.provider+' · '+count(m.requests)+' 次 · 输入 '+count(m.input)+'（含缓存读取 '+count(m.cacheRead)+'） · 输出 '+count(m.output)+' · '+usd(m.usd),'task-row-summary'))
+          header.append(row)
+        }
+      }
+      if(!g.recent)error(g.logsError,'AI Gateway Metadata')
+      else if(g.recent.list.length){
+        const {list,p95}=g.recent
+        info('最近请求 '+when(list[0].at)+' · 最近 '+list.length+' 次 P95 耗时 '+(p95/1000).toFixed(2)+' 秒')
+        logs.hidden=false
+        for(const r of list){
+          const row=el('div',undefined,'task-row')
+          row.append(el('div',r.model,'task-row-title'),
+            el('div',when(r.at)+' · HTTP '+r.status+' · '+r.duration+' ms','task-row-summary'))
+          logs.append(row)
+        }
+      }else info('没有可用的请求日志。')
+    })
+    .catch(()=>{if(current()){state.textContent='暂未同步';info('网关数据暂不可用，本地账本仍可单独查看。')}})
+}
+
+function renderOperations(o){
+  const c=o.controls
+  const card=makeCard('今日消耗与运行健康')
+  card.classList.add('ops')
+  const money=x=>'¥'+(+x).toFixed(6).replace(/0{1,4}$/,'')
+  const info=t=>el('div',t,'task-row-summary')
+  const line=(title,value,warn=false)=>{
+    const row=el('div',undefined,'kv-row')
+    row.append(el('span',title,'kv-key'),typeof value==='string'?el('span',value,warn?'badge badge-warn':'badge badge-ok'):value)
+    return row
+  }
+  const fold=(key,label)=>{
+    const details=el('details')
+    details.dataset.key=key
+    details.append(el('summary',label))
+    return details
+  }
+  const meter=el('progress')
+  meter.max=c.dailyCny||1
+  meter.value=c.dailyCny?o.charged:1
+  meter.setAttribute('aria-label','今日费用额度占用')
+  card.append(line('已占用 / 每日额度',money(o.charged)+' / '+money(c.dailyCny),o.exhausted),meter,
+    info(o.day+' · 北京时间每日零点重置 · 估算 '+money(o.estimate)+' · 待结算或无法计价 '+o.reserved+' 次，预留 '+money(o.charged-o.estimate)),
+    info('输入 '+o.inputs.toLocaleString()+'（含已报缓存 '+o.cached.toLocaleString()+'） · 输出 '+o.outputs.toLocaleString()+' Token'))
+  if(o.ledgerError||o.exhausted||c.pausedExploration)card.append(info((o.ledgerError?'记账异常':o.exhausted?'已达费用上限':'已手动暂停')+'，自主活动已暂停。普通聊天仍可用。'))
+  card.append(line('模型与检索 · '+o.calls+' 次',o.failures?'异常 '+o.failures+' 次':'无异常',!!o.failures),
+    line('数据库往返',o.latency+' ms',o.latency>1000),
+    line('待处理与执行中','消息 '+o.inbox+' · 后台 '+o.tasks+' · 探索 '+o.research,o.oldestMs>300000||o.taskAgeMs>900000))
+  if(o.taskAgeMs>900000)card.append(info('有后台任务超过 '+Math.floor(o.taskAgeMs/60000)+' 分钟未更新。'))
+  if(o.oldestMs>300000)card.append(info('最早一条消息已等待 '+Math.floor(o.oldestMs/60000)+' 分钟，请检查工作进程。'))
+  const calls=fold('ops-calls','调用明细 · 今日最近 '+o.recent.length+' 次')
+  calls.append(info('按输入、输出、缓存列示。缺失值显示为 —，缓存未上报时按普通输入估算。费用仅含模型 Token。'))
+  const scopes={awakening:'独处',dialogue:'对话',engine:'引擎',exploration:'自主检索',lookup:'后台检索',embeddings:'向量化',document:'文档',portrait:'画像',idle_portrait:'空闲画像'}
+  for(const r of o.recent){
+    const row=el('div',undefined,'task-row')
+    const state={ok:'完成',pending:'进行中',error:'异常',interrupted:'中断'}[r.state]
+    row.append(el('div',formatClock(new Date(+r.created))+' · '+(scopes[r.scope]||r.scope)+' · '+r.model+' · '+state,'task-row-title'),
+      info([r.input_tokens,r.output_tokens,r.cached_tokens].map(n=>n??'—').join(' / ')+' · '+(r.estimate_micro==null?'预留':money(r.estimate_micro/1e6))+' · '+(r.elapsed_ms??'—')+' ms · '+r.provider))
+    calls.append(row)
+  }
+  const settings=fold('ops-settings','高级运行设置')
+  const edit=el('button','修改每日额度','btn btn-sm')
+  edit.onclick=()=>{
+    const raw=prompt('每日费用上限（人民币元）。设为 0 时保留正常聊天，暂停自主活动。',String(c.dailyCny))
+    if(raw===null)return
+    if(!raw.trim()||!Number.isFinite(+raw)||+raw<0||+raw>100000)return showNotice('请填写 0 至 100000 之间的金额。','error')
+    updateControls({dailyCny:+raw},edit)
+  }
+  settings.append(line('当日所有调用合计',edit))
+  const maintenance=fold('ops-maintenance','维护选项')
+  maintenance.append(info('仅限制新操作。联网包括外部资料和委派任务，保留聊天模型连接。已发出的请求可能仍会完成。'))
+  for(const [key,title] of [['pausedExploration','自主探索'],['pausedNetwork','工具联网'],['pausedContact','主动联系']]){
+    const btn=el('button',c[key]?'恢复':'暂停','btn btn-sm')
+    btn.setAttribute('aria-label',btn.textContent+title)
+    btn.onclick=()=>updateControls({[key]:!c[key]},btn)
+    maintenance.append(line(title+(c[key]?' · 已暂停':''),btn))
+  }
+  settings.append(maintenance)
+  card.append(calls,settings)
+  $('#panels').append(card)
+}
+
+function renderRuntime({ status: s, config: c, model, modelPool, incidents, operations }) {
+  if(operations) renderOperations(operations)
+  renderGateway()
   const pool = modelPool || s.modelPool
   const incSummary = incidents || s.incidents
   const grid = el('div', undefined, 'config-grid')
@@ -1387,13 +1708,407 @@ function renderRuntime({ status: s, config: c, model, modelPool, incidents }) {
         if (item.modelFrom && item.modelTo) meta.append(el('span', `${item.modelFrom} → ${item.modelTo}`))
         else if (item.modelFrom) meta.append(el('span', item.modelFrom))
         meta.append(el('span', item.acknowledged ? '已阅' : '未读'))
-        if (item.created) meta.append(el('span', fmtTime(item.created)))
+        if (item.created) meta.append(el('span', formatTime(item.created)))
         row.append(meta)
         rows.append(row)
       }
       incCard.append(rows)
     }
     $('#panels').append(incCard)
+  }
+}
+
+let activityFilter = 'all'
+
+let explorationFilter = '全部'
+function renderExploration(data) {
+  const host = $('#panels')
+  const x = data.exploration
+  if (!x) { host.append(makeEmpty('当前实例未启用自主探索')); return }
+  const grid = el('div', undefined, 'dashboard')
+  const main = makeCard('探索中的问题')
+  const aside = el('div', undefined, 'col-stack')
+  grid.append(main, aside)
+  host.append(grid)
+  const meter = (label, value, max, color) => {
+    const row = el('div', undefined, 'explore-meter')
+    const track = el('div', undefined, 'duration-bar')
+    const fill = el('span')
+    fill.style.width = (max ? Math.min(100, value * 100 / max) : 0) + '%'
+    fill.style.background = color
+    track.append(fill)
+    row.append(el('span',label),track,el('strong',value + ' / ' + max))
+    return row
+  }
+  const usage = makeCard('今日独处用量','唤醒台账 →', '#journal')
+  const today = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
+  const auto = (data.awakenings || []).filter(a=>a.dayKey===today && !a.id.startsWith('awake-manual-'))
+  usage.append(meter('自动独处',auto.filter(a=>a.triggeredAt).length,auto.length || x.slots,'var(--accent)'),
+    meter('模型请求',x.usage.models,x.limits.models,'#6279ed'),
+    meter('公开查询',x.usage.queries,x.limits.queries,'#18aa91'),
+    meter('预算点数',x.usage.cost,x.limits.cost,'#d69521'),
+    el('div', (data.operations?.paused ? '独处暂缓' : data.operations?.controls?.pausedNetwork ? '联网查询暂缓' : x.enabled ? '只读查询已启用' : '只读查询未启用') + ' · ' +
+      (data.operations?.paused || data.operations?.controls?.pausedContact ? '主动联系暂缓' : x.contactDays ? '主动联系间隔至少 ' + x.contactDays + ' 天' : '主动联系已关闭'),'task-row-summary'))
+  aside.append(usage)
+  const jobs = makeCard('后台查询')
+  const results = el('div',undefined,'task-row-list')
+  const names = {queued:'待处理',running:'查阅中',completed:'已回流',failed:'未完成'}
+  for (const job of x.jobs) {
+    const d = el('details',undefined,'memory-entry task-row')
+    d.dataset.key='query-'+job.id
+    const s = el('summary',job.query_text,'task-row-title')
+    s.append(el('span',names[job.status] || job.status,job.status==='completed'?'badge badge-ok':'badge badge-warn'))
+    d.append(s,el('div',job.topic+' · '+formatTime(job.created),'task-row-summary'),
+      el('div',job.summary,'task-row-summary'))
+    for (const source of job.sources) {
+      if (!/^https?:\/\//i.test(source.url)) continue
+      const a=el('a',source.title || source.url,'explore-link')
+      a.href=source.url
+      a.target='_blank'
+      a.rel='noopener noreferrer'
+      d.append(a)
+    }
+    d.append(el('div',job.id,'task-row-meta'))
+    results.append(d)
+  }
+  jobs.append(x.jobs.length ? results : makeEmpty('还没有公开查询'))
+  aside.append(jobs)
+  const group = t => ['想通','搁置','失去兴趣'].includes(t.state) ? '已放下' :
+    ['待资料','等回答'].includes(t.state) ? '等待中' : '进行中'
+  const filters=el('div',undefined,'activity-filters')
+  for (const key of ['全部','进行中','等待中','已放下']) {
+    const n=x.topics.filter(t=>key==='全部'||group(t)===key).length
+    const btn=el('button',key+' '+n,'btn btn-sm'+(key===explorationFilter?' btn-primary':''))
+    btn.type='button'
+    btn.onclick=()=>{explorationFilter=key;render()}
+    filters.append(btn)
+  }
+  const list=el('div',undefined,'task-row-list')
+  main.append(filters,el('div','按最近 40 个主题筛选 · 兴趣随时间衰减，箭头表示最近两次自评的变化','task-row-summary'),list)
+  for (const t of x.topics) {
+    if (explorationFilter!=='全部' && group(t)!==explorationFilter) continue
+    const d=el('details',undefined,'explore-topic')
+    d.dataset.key='explore-'+t.topic
+    const s=el('summary',t.topic)
+    s.append(el('span',t.state,group(t)==='进行中'?'badge badge-accent':group(t)==='等待中'?'badge badge-warn':'badge'))
+    const trend=t.interest>t.previous?' ↑':t.interest<t.previous?' ↓':''
+    s.append(meter('兴趣'+trend,t.effective,100,'var(--accent)'),el('div',t.thought,'task-row-summary'))
+    d.append(s,meter('熟悉程度',t.familiarity,100,'#18aa91'),meter('疑惑程度',t.uncertainty,100,'#d69521'))
+    const object=data.cognition?.entries?.find(row=>row.id===t.object_id)
+    for (const [label,value] of [['感受',t.feeling],['下一步',t.plan],['已问',t.state==='等回答'&&t.question],
+      ['关联档案',object?.title || t.object_id],['可重访时间',t.resume_at && formatTime(t.resume_at)]]) {
+      if(value) d.append(el('div',label+' · '+value,'task-row-summary'))
+    }
+    d.append(el('div','记录 '+t.attempts+' 次 · 最近进展在前','task-row-meta'))
+    const history=el('div',undefined,'explore-time')
+    for(const item of t.history) {
+      const step=el('div',undefined,'explore-step')
+      step.append(el('strong',item.kind,'task-row-title'),el('div',item.detail,'task-row-summary'),
+        el('div',formatTime(item.created)+' · '+item.ref,'task-row-meta'))
+      history.append(step)
+    }
+    d.append(history)
+    list.append(d)
+  }
+  if(!list.children.length) list.append(makeEmpty('当前筛选范围内还没有探索记录'))
+}
+
+let memoryFilter = '全部'
+function renderCognition({ contextBudget, cognition }) {
+  const host = el('div', undefined, 'col-stack')
+  $('#panels').append(host)
+  const card = makeCard('每轮人格与记忆预算')
+  host.append(card)
+  const r = contextBudget?.last
+  if (r) {
+    const unit = r.unit === 'utf8' ? 'UTF-8 字节' : 'token · ' + r.unit
+    const label = r.blocked ? '超限，已拦截' : r.trimmed.length ? '已裁剪' : '预算内'
+    card.querySelector('h2').append(el('span', label, r.blocked || r.trimmed.length ? 'badge badge-warn' : 'badge badge-ok'))
+    const bar = el('div', undefined, 'duration-bar memory-meter')
+    const fill = el('span')
+    fill.style.width = Math.min(100, r.used / contextBudget.limit * 100) + '%'
+    if (r.blocked || r.trimmed.length) fill.style.background = r.blocked ? '#cc4848' : '#d69521'
+    bar.append(fill)
+    const meta = el('div', undefined, 'task-row-meta')
+    meta.append(el('span', r.model + ' · ' + formatTime(r.at)), el('span', '保留认知 ' + r.recalled + ' 条 · 不含本轮输入'))
+    card.append(el('strong', r.used + ' / ' + contextBudget.limit + ' ' + unit), bar, meta)
+    if (r.trimmed.length) card.append(el('div', '裁剪前 ' + r.before + ' · 涉及 ' + r.trimmed.join('、'), 'task-row-summary'))
+  } else card.append(makeEmpty('等待首次叙事请求', contextBudget ? '上限 ' + contextBudget.limit : '当前模式未提供预算统计'))
+  const library = makeCard('知识与档案')
+  host.append(library)
+  if (!cognition) { library.append(makeEmpty('当前实例未启用认知库')); return }
+  const group = k => k === '知识' || k === '关系' ? k : '对象'
+  const total = key => cognition.counts.reduce((n, row) => n + (key === '全部' || group(row.kind) === key ? Number(row.n) : 0), 0)
+  const filters = el('div', undefined, 'activity-filters')
+  for (const key of ['全部','知识','对象','关系','修订历史']) {
+    const btn = el('button', key === '修订历史' ? key : key + ' ' + total(key), 'btn btn-sm' + (memoryFilter === key ? ' btn-primary' : ''))
+    btn.type = 'button'
+    btn.onclick = () => { memoryFilter = key; render() }
+    filters.append(btn)
+  }
+  const history = memoryFilter === '修订历史'
+  const rows = history ? cognition.revisions : cognition.entries.filter(row => memoryFilter === '全部' || group(row.kind) === memoryFilter)
+  library.append(filters, el('div', history ? '最近 20 条旧版本及归档记录' : '计数涵盖所有未归档的可见条目，列表从最近 40 条中筛选', 'task-row-summary'))
+  if (!rows.length) { library.append(makeEmpty('此范围内暂无记录')); return }
+  const list = el('div', undefined, 'task-row-list')
+  for (const row of rows) {
+    const detail = el('details', undefined, 'task-row memory-entry')
+    detail.dataset.key = 'memory-' + row.id + '-' + row.version
+    const head = el('summary', undefined, 'task-row-title')
+    head.append(el('span', row.kind, 'badge badge-accent'))
+    if (row.originName && row.targetName) head.append(el('span', row.originName), el('span', ' → ' + row.title + ' → ', 'badge'), el('span', row.targetName))
+    else head.append(el('span', row.title))
+    head.append(el('span', row.basis, row.basis === '推测' ? 'badge badge-warn' : 'badge'), el('span', 'v' + row.version, 'badge'))
+    if (row.state !== '当前') head.append(el('span', row.state, 'badge badge-warn'))
+    detail.append(head, el('div', row.summary, 'task-row-summary'))
+    if (row.quote) detail.append(el('blockquote', row.quote))
+    if (row.reason) detail.append(el('div', '修订原因 · ' + row.reason, 'task-row-summary'))
+    const meta = el('div', undefined, 'task-row-meta')
+    meta.append(el('span', [row.id, row.source && '来源 ' + row.source, row.request && '请求 ' + row.request].filter(Boolean).join(' · ')), el('time', formatTime(row.updated)))
+    detail.append(meta)
+    list.append(detail)
+  }
+  library.append(list)
+}
+
+function renderJournal(data) {
+  const awakenings = Array.isArray(data.awakenings) ? data.awakenings : []
+  const revisions = Array.isArray(data.personaRevisions) ? data.personaRevisions : []
+  const logs = Array.isArray(data.activityLogs) ? data.activityLogs : []
+
+  // 1. Daytime self-awakening card
+  const awakeCard = makeCard('白昼独处自唤醒 · 默认静默沉淀')
+  const awakeTitle = awakeCard.querySelector('.card-title')
+  awakeTitle.append(el('span', `${awakenings.length} 条记录`, 'badge'))
+  const triggerBtn = el('button', '立即触发一次独处思考', 'btn btn-primary btn-sm')
+  triggerBtn.type = 'button'
+  triggerBtn.style.marginLeft = 'auto'
+  if(data.operations?.paused){
+    triggerBtn.disabled=true
+    triggerBtn.textContent=data.operations.exhausted?'今日费用已达上限':'独处暂缓'
+  }
+  triggerBtn.onclick = async () => {
+    triggerBtn.disabled = true
+    try {
+      const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }
+      const res = await fetch('/workbench/awakening/trigger', { method: 'POST', headers, body: '{}', cache: 'no-store' })
+      if (!res.ok) throw Error(`触发失败（HTTP ${res.status}）`)
+      showNotice('已入队一次独处自唤醒思考，稍后点击刷新查看静默沉淀结果', 'success', 4500)
+      await load(undefined, { silent: true })
+    } catch (err) {
+      showNotice(err.message || '触发独处自唤醒失败', 'error')
+    } finally {
+      triggerBtn.disabled = false
+    }
+  }
+  if (data.manualAwakeningEnabled) awakeTitle.append(triggerBtn)
+
+  if (!awakenings.length) {
+    awakeCard.append(el('div', '暂无自唤醒记录。启用后会在白昼窗口内随机安排独处时段。', 'empty-desc'))
+  } else {
+    const statusMap = {
+      scheduled: { text: '已预约', cls: 'badge badge-accent' },
+      triggered: { text: '思考中', cls: 'badge badge-warn' },
+      silent_done: { text: '静默沉淀', cls: 'badge badge-ok' },
+      skipped: { text: '已跳过', cls: 'badge' },
+      proactive_sent: { text: '主动开口', cls: 'badge badge-accent' },
+      failed: { text: '执行失败', cls: 'badge badge-err' }
+    }
+    const rows = el('div', undefined, 'task-row-list')
+    for (const item of awakenings) {
+      const row = el('div', undefined, 'task-row')
+      const head = el('div', undefined, 'task-row-head')
+      const st = statusMap[item.status] || { text: item.status, cls: 'badge' }
+      head.append(
+        el('span', `${item.dayKey} · 计划 ${item.scheduledForLocal || ''}`, 'task-row-title'),
+        el('span', st.text, st.cls)
+      )
+      row.append(head)
+      if (item.seedTopic) row.append(el('div', `思考引子：${item.seedTopic}`, 'task-row-summary'))
+      if (item.summary) row.append(el('div', `沉淀摘要：${item.summary}`, 'task-row-summary'))
+      const meta = el('div', undefined, 'task-row-meta')
+      if (item.triggeredAtLocal) meta.append(el('span', `触发于 ${item.triggeredAtLocal}`))
+      if (item.scriptEntryId != null) meta.append(el('span', `剧目 #${item.scriptEntryId}`))
+      if (item.status === 'silent_done' || item.replied) meta.append(el('span', item.replied ? '已主动发消息' : '静默写入内心'))
+      row.append(meta)
+      rows.append(row)
+    }
+    awakeCard.append(rows)
+  }
+  $('#panels').append(awakeCard)
+
+  if (data.pendingThoughts?.length) {
+    const thoughts = makeCard('尚未想通的事')
+    for (const item of data.pendingThoughts) {
+      const row = el('div', undefined, 'task-row')
+      row.append(el('strong', item.topic), el('div', item.thought, 'task-row-summary'))
+      thoughts.append(row)
+    }
+    $('#panels').append(thoughts)
+  }
+
+  // 2. Self-persona revision & rollback card
+  const revCard = makeCard('自我人设修订历史与回滚（视角层立即生效）')
+  revCard.style.marginTop = '18px'
+  revCard.querySelector('.card-title').append(el('span', `${revisions.length} 个版本`, 'badge'))
+  if (!revisions.length) {
+    revCard.append(el('div', '法弥拉尚未自主修订过视角认知。发生真实触动或独处领悟后，修订记录与一键回滚按钮会显示在此处。', 'empty-desc'))
+  } else {
+    const rows = el('div', undefined, 'task-row-list')
+    for (const rev of revisions) {
+      const row = el('div', undefined, 'task-row')
+      const head = el('div', undefined, 'task-row-head')
+      const isRollback = rev.actor === 'user_rollback'
+      head.append(
+        el('span', `v${rev.revision} · ${rev.reason || '无说明'}`, 'task-row-title'),
+        el('span', isRollback ? `人工回滚 ← v${rev.rolledBackFrom ?? '?'}` : '法弥拉自主修订', isRollback ? 'badge badge-warn' : 'badge badge-accent')
+      )
+      row.append(head)
+      const meta = el('div', undefined, 'task-row-meta')
+      meta.append(el('span', rev.createdAtLocal || formatTime(rev.createdAt)), el('span', `字段：${rev.field}`))
+      if (rev.triggerRef) meta.append(el('span', `触发：${rev.triggerRef}`))
+      row.append(meta)
+
+      const details = document.createElement('details')
+      details.dataset.key = 'revision-' + rev.revision
+      details.style.marginTop = '8px'
+      const sum = document.createElement('summary')
+      sum.textContent = '查看修订前后对比'
+      sum.style.cursor = 'pointer'
+      sum.style.fontSize = '12.5px'
+      sum.style.color = 'var(--ink-2)'
+      details.append(sum)
+      const diffBox = el('div', undefined, 'task-row-summary')
+      diffBox.style.whiteSpace = 'pre-wrap'
+      diffBox.style.marginTop = '6px'
+      diffBox.textContent = `【修订前】\n${rev.beforeText || '（空）'}\n\n【修订后】\n${rev.afterText || '（空）'}`
+      details.append(diffBox)
+      row.append(details)
+
+      const actRow = el('div', undefined, 'task-row-meta')
+      actRow.style.marginTop = '8px'
+      actRow.style.gap = '8px'
+      const undoBtn = el('button', '撤销此修订（回到修订前）', 'btn btn-sm')
+      undoBtn.type = 'button'
+      undoBtn.onclick = () => runPersonaRollback(rev.revision, 'before', undoBtn)
+      const restoreBtn = el('button', '恢复到此版本（采用修订后）', 'btn btn-ghost btn-sm')
+      restoreBtn.type = 'button'
+      restoreBtn.onclick = () => runPersonaRollback(rev.revision, 'after', restoreBtn)
+      actRow.append(undoBtn, restoreBtn)
+      row.append(actRow)
+      rows.append(row)
+    }
+    revCard.append(rows)
+  }
+  $('#panels').append(revCard)
+
+  // 3. Full activity & thought audit trail card
+  const logCard = makeCard('近期行为与思考')
+  logCard.style.marginTop = '18px'
+  const logTitle = logCard.querySelector('.card-title')
+  logTitle.append(el('span', `近期 ${logs.length} 条`, 'badge'))
+
+  const filterBar = el('div', undefined, 'activity-filters')
+  filterBar.style.marginBottom = '12px'
+  filterBar.style.gap = '6px'
+  const filters = [
+    { id: 'all', label: '全部' },
+    { id: 'awakening', label: '自唤醒' },
+    { id: 'persona', label: '人设修订' },
+    { id: 'tool_action', label: '工具行动' },
+    { id: 'scene_commit', label: '剧目思考' }
+  ]
+  for (const f of filters) {
+    const b = el('button', f.label, activityFilter === f.id ? 'btn btn-primary btn-sm' : 'btn btn-sm')
+    b.type = 'button'
+    b.onclick = () => { activityFilter = f.id; render() }
+    filterBar.append(b)
+  }
+  logCard.append(filterBar)
+
+  const filtered = logs.filter(item => {
+    if (activityFilter === 'all') return true
+    if (activityFilter === 'persona') return item.kind === 'persona_revision' || item.kind === 'persona_rollback'
+    return item.kind === activityFilter
+  })
+
+  if (!filtered.length) {
+    logCard.append(el('div', '当前筛选条件下暂无留痕记录。', 'empty-desc'))
+  } else {
+    const kindMap = {
+      awakening: { text: '自唤醒', cls: 'badge badge-accent' },
+      persona_revision: { text: '自主修订', cls: 'badge badge-accent' },
+      persona_rollback: { text: '人工回滚', cls: 'badge badge-warn' },
+      tool_action: { text: '工具行动', cls: 'badge badge-ok' },
+      scene_commit: { text: '剧目思考', cls: 'badge' }
+    }
+    const rows = el('div', undefined, 'task-row-list')
+    for (const item of filtered) {
+      const row = el('div', undefined, 'task-row')
+      const head = el('div', undefined, 'task-row-head')
+      const km = kindMap[item.kind] || { text: item.kind, cls: 'badge' }
+      head.append(
+        el('span', item.summary || item.kind, 'task-row-title'),
+        el('span', km.text, km.cls)
+      )
+      row.append(head)
+      const meta = el('div', undefined, 'task-row-meta')
+      meta.append(el('span', item.createdAtLocal || formatTime(item.createdAt)))
+      if (item.requestId) meta.append(el('span', `req:${item.requestId}`))
+      if (item.batchId) meta.append(el('span', `batch:${item.batchId}`))
+      row.append(meta)
+      if (item.detail && Object.keys(item.detail).length) {
+        const det = document.createElement('details')
+        det.dataset.key = 'activity-' + (item.id || [item.createdAt, item.kind, item.requestId].join('-'))
+        det.style.marginTop = '6px'
+        const s = document.createElement('summary')
+        s.textContent = '展开结构化留痕数据'
+        s.style.cursor = 'pointer'
+        s.style.fontSize = '12px'
+        s.style.color = 'var(--ink-2)'
+        det.append(s)
+        const pre = el('pre', JSON.stringify(item.detail, null, 2), 'mono')
+        pre.style.fontSize = '11.5px'
+        pre.style.whiteSpace = 'pre-wrap'
+        pre.style.wordBreak = 'break-all'
+        pre.style.marginTop = '6px'
+        pre.style.padding = '8px 10px'
+        pre.style.borderRadius = '8px'
+        pre.style.background = 'var(--bg-subtle, #f6f7fb)'
+        det.append(pre)
+        row.append(det)
+      }
+      rows.append(row)
+    }
+    logCard.append(rows)
+  }
+  $('#panels').append(logCard)
+}
+
+async function runPersonaRollback(revision, mode, btn) {
+  if (busy) return
+  btn.disabled = true
+  try {
+    const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }
+    const res = await fetch('/workbench/persona/rollback', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ revision, mode }),
+      cache: 'no-store'
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = await res.json(); detail = j.error || j.message || '' } catch {}
+      throw Error(detail || `回滚失败（HTTP ${res.status}）`)
+    }
+    const data = await res.json()
+    if (data.workbench) snapshot = data.workbench
+    showNotice(mode === 'after' ? `已恢复视角认知至 v${revision} 版本` : `已撤销 v${revision} 修订并立即生效`, 'success', 4000)
+    render()
+  } catch (err) {
+    showNotice(err.message || '回滚失败', 'error')
+  } finally {
+    btn.disabled = false
   }
 }
 
@@ -1415,12 +2130,36 @@ function render() {
   if (authRequired) return
   if (!snapshot) { renderSkeleton(); return }
 
-  $('#panels').replaceChildren()
+  const panels = $('#panels')
+  const expanded = new Map([...panels.querySelectorAll('details[open][data-key]')].map(node =>
+    [node.dataset.key, { top: node.getBoundingClientRect().top, focused: node.contains(document.activeElement) }]))
+  const search = panels.querySelector('input[type=search]:focus')
+  const selection = search && [search.selectionStart, search.selectionEnd]
+  panels.replaceChildren()
   if (page === 'overview') renderOverview(snapshot)
   else if (page === 'story') renderStory(snapshot)
+  else if (page === 'journal') renderJournal(snapshot)
+  else if (page === 'cognition') renderCognition(snapshot)
+  else if (page === 'exploration') renderExploration(snapshot)
   else if (page === 'actions') renderActions(snapshot)
   else if (page === 'desk') renderDesk(snapshot)
   else renderRuntime(snapshot)
+  let anchored = false
+  for (const node of panels.querySelectorAll('details[data-key]')) {
+    const previous = expanded.get(node.dataset.key)
+    if (!previous) continue
+    node.open = true
+    if (previous.focused) node.querySelector('summary')?.focus({ preventScroll: true })
+    if (!anchored && previous.top < innerHeight && node.getBoundingClientRect().height + previous.top > 0) {
+      window.scrollBy(0, node.getBoundingClientRect().top - previous.top)
+      anchored = true
+    }
+  }
+  if (selection) {
+    const input = panels.querySelector('input[type=search]')
+    input?.focus({ preventScroll: true })
+    input?.setSelectionRange(...selection)
+  }
 }
 
 async function runPortraitAction(kind) {
@@ -1456,6 +2195,7 @@ async function runPortraitAction(kind) {
 async function load(patch, { silent = false } = {}) {
   if (busy) return
   busy = true
+  const requestToken = token
   const refreshBtn = $('#refresh')
   refreshBtn.disabled = true
   if (!silent) {
@@ -1480,9 +2220,19 @@ async function load(patch, { silent = false } = {}) {
     if (!res.ok) {
       let detail = ''
       try { const j = await res.json(); detail = j.error || j.message || '' } catch {}
+      if(detail==='Database unavailable')throw Error('数据库连接中断，当前数据可能已过期。等待服务恢复后刷新。')
       throw Error(detail ? `请求失败（HTTP ${res.status}）：${detail}` : `请求失败（HTTP ${res.status}）`)
     }
-    snapshot = await res.json()
+    const next = await res.json()
+    if (requestToken !== token) return
+    // A refresh can finish after editing began. Never replace a live draft.
+    if (dirty && !patch) {
+      // After reauthentication the unsaved form is still mounted, but hidden.
+      if (authRequired) { setAuthMode(false); showAuthError('') }
+      showNotice('已保留编辑中的内容，暂停刷新。保存或重置后可继续同步。', 'info', 4500)
+      return
+    }
+    snapshot = next
     lastSynced = new Date()
     $('#sync-time').textContent = `更新于 ${formatClock(lastSynced)}`
     dirty = false
@@ -1567,7 +2317,8 @@ window.onhashchange = () => {
     return
   }
   showNotice('')
-  searchQuery = ''
+  searchQuery = next === 'actions' ? pendingBatch : ''
+  pendingBatch = ''
   render()
 }
 

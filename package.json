@@ -46,8 +46,16 @@
     "node": ">=20.19.5"
   },
   "scripts": {
+    "db:backup:checked": "node scripts/state-backup.cjs checked",
+    "db:backup": "node scripts/state-backup.cjs backup",
+    "db:verify": "node scripts/state-backup.cjs verify",
+    "db:restore": "node scripts/state-backup.cjs restore",
+    "pg:tunnel": "node scripts/pg-tunnel.cjs",
     "test:companion": "node scripts/companion-eval.cjs",
     "test:search": "node scripts/delayed-search-live.cjs",
+    "test:ui": "node scripts/ui-regression.cjs",
+    "test:cognition:pg": "node scripts/cognition-postgres.cjs",
+    "test:exploration:pg": "node scripts/cognition-postgres.cjs --exploration",
     "test:events": "node scripts/event-batch-postgres-smoke.cjs",
     "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json && node scripts/build-hdsi.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -56,7 +64,8 @@
     "test:smoke": "npm run build && node --test tests/*.test.cjs",
     "start": "node dist/bin/server.js",
     "chat": "node dist/bin/chat.js",
-    "mobile:web": "node apps/mobile-web/server.cjs"
+    "mobile:web": "node apps/mobile-web/server.cjs",
+    "mobile:sim": "node scripts/mobile-sim.cjs"
   },
   "dependencies": {
     "@langchain/anthropic": "1.1.1",
@@ -69,6 +78,7 @@
     "better-sqlite3": "12.4.1",
     "fastify": "5.12.8",
     "ipaddr.js": "2.5.0",
+    "js-tiktoken": "1.0.21",
     "koishi": "4.18.7",
     "pg": "8.23.1",
     "qface": "1.4.1",
@@ -82,6 +92,7 @@
   "devDependencies": {
     "@types/node": "22.19.0",
     "esbuild": "0.25.12",
+    "playwright-core": "1.66.0",
     "sql.js": "1.13.0",
     "tsc-alias": "1.8.16",
     "typescript": "5.9.3"

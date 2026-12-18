@@ -25,6 +25,8 @@ export async function startAgentRuntime(options: FamilaCoreOptions, engine = pro
               toolsets: marketEnabled ? [createMarketToolset()] : []
             },
             marketWatchlist: marketEnabled,
+            selfPersona: process.env.FAMILA_SELF_PERSONA !== '0',
+            selfAwakening: process.env.FAMILA_SELF_AWAKENING !== '0',
             // All external lookups and complex tasks route through the unified BackgroundWorkManager.
             backgroundWork: {
               searchKey: livingOpts.searchKey,

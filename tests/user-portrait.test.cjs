@@ -133,14 +133,16 @@ async function run() {
     await reloaded.updatePortrait({ summary: '', chatPreferences: [], livingHabits: [], interestsAndFocus: [], boundariesAndTaboos: [] })
     assert.equal(reloaded.promptSection(), undefined)
 
-    // 7. SceneGateway injects user portrait softly into user-message scene turns.
+    // 7. SceneGateway injects user portrait into the structured user data channel (never into system instructions).
     await reloaded.updatePortrait({ chatPreferences: ['说话简短直接'], livingHabits: ['习惯深夜复盘'] })
     const seenSystems = []
+    const seenUsers = []
     const mockSrv = http.createServer(async (req, res) => {
       let raw = ''
       for await (const c of req) raw += c
       const body = JSON.parse(raw)
       seenSystems.push(body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n'))
+      seenUsers.push(body.messages.filter(m => m.role === 'user').map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n'))
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({
         choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ script: '自然回了一句', interaction: { seen: true, reply: { mode: 'immediate', content: '好' } }, alter: 0 }) } }]
@@ -165,8 +167,9 @@ async function run() {
         })
       })
       assert.equal(res.status, 200)
-      assert.ok(seenSystems[0].includes('说话简短直接'))
-      assert.ok(seenSystems[0].includes('习惯深夜复盘'))
+      assert.equal(seenSystems[0].includes('说话简短直接'), false)
+      assert.ok(seenUsers[0].includes('说话简短直接'))
+      assert.ok(seenUsers[0].includes('习惯深夜复盘'))
     } finally {
       await gw.close()
       await new Promise(resolve => { mockSrv.closeAllConnections(); mockSrv.close(resolve) })
