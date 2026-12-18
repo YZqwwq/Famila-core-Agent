@@ -1747,3 +1747,17 @@ dialog img {max-width:90vw;max-height:85vh}
   overflow: hidden;
 }
 .task-item.compact .task-meta { margin-top: .28rem; font-size: .74rem; }
+
+#memory-page { overflow-wrap: anywhere; padding-bottom: calc(36px + env(safe-area-inset-bottom)) }
+#memory-page .card { margin: 0 0 12px; line-height: 1.65 }
+#memory-page summary { cursor: pointer; font-weight: 600; padding: 8px 0 }
+#memory-page p { margin: 8px 0; color: var(--text-secondary); white-space: pre-wrap }
+#memory-page small { display: block; color: var(--text-muted) }
+#memory-page button { color: var(--accent); background: var(--accent-soft); border-radius: 12px; padding: 9px 13px; margin: 8px 6px 4px 0 }
+#memory-page button:disabled { opacity: .6 }
+#memory-page button:has(img) { padding: 0; overflow: hidden }
+#memory-page img { display: block; object-fit: cover }
+#memory-page textarea { width: 100%; border: 1px solid var(--border); border-radius: 10px; padding: 10px; font-size: 16px; color: inherit; background: var(--surface-soft) }
+.page-dashboard dialog { color: var(--text); background: var(--surface-elevated); border: 0; border-radius: 14px }
+.page-dashboard dialog::backdrop { background: #0009 }
+.page-dashboard dialog img { display: block; margin-bottom: 12px }

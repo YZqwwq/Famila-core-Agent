@@ -547,7 +547,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <section class="card" aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
       <div><dt>移动服务</dt><dd class="online" id="mobile-state"><span class="state-dot"></span>在线</dd></div>
       <div><dt>Agent</dt><dd class="${status.agentOnline ? 'online' : 'offline'}" id="agent-state"><span class="state-dot"></span>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
-      </dl></section><div id="dashboard-details">${details}</div><section class="card" aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
+      </dl></section>${authenticated?'<section class="card"><a href="/memory">关键记忆 · 档案与参考图 →</a></section>':''}<div id="dashboard-details">${details}</div><section class="card" aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
       <div><dt>Android 最新构建</dt><dd id="android-build">${status.androidBuild !== null ? status.androidBuild : '暂无版本信息'}</dd></div>
       </dl><div class="actions-row">${manualUpdate ? '<a class="action-link" href="/updates/check">检查更新</a>' : ''}${logoutControl}</div></section><p class="checked" id="checked-time">北京时间 ${time} 更新</p></main>`
     return res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-dashboard'))
@@ -580,6 +580,26 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const r=await upstream('/media/upload',{method:'POST',headers:{'content-type':'application/octet-stream'},body:req.body},req.identity)
     return res.code(r.status).type('application/json').send(await r.text())
   })
+  app.get('/memory',async(req,res)=>res.type('text/html').send(layout(
+    '<header class="top-bar dash-bar"><a href="/dashboard" class="back-btn">返回</a><h1>记忆</h1><a href="/memory">刷新</a></header><main class="dashboard" id="memory-page"></main>',
+    '<script src="/memory.js" defer></script>','page-dashboard')))
+  app.get('/memory.js',async(_,res)=>res.type('application/javascript').send(await readFile(join(__dirname,'memory.js'))))
+  async function memoryProxy(req,res) {
+    const {id}=req.params
+    const image=req.routeOptions.url==='/api/memory/images/:id'
+    if(id && !(image?/^memimg_[a-f0-9]{32}$/:/^c_[a-f0-9]{20}$/).test(id))return res.code(404).send()
+    const write=req.method==='POST'
+    if(write && req.identity.role!=='owner')return res.code(403).send()
+    const path='/api/memory'+(image?'/images/'+id+(req.query.thumb==='1'?'?thumb=1':''):id?'/'+id:'')
+    const r=await upstream(path,write?{method:'POST',body:JSON.stringify(req.body)}:{},req.identity)
+    res.code(r.status).header('Cache-Control','private, no-store')
+    if(image && r.ok)return res.type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+    return res.type('application/json').send(await r.text())
+  }
+  app.get('/api/memory',memoryProxy)
+  app.post('/api/memory',memoryProxy)
+  app.get('/api/memory/:id',memoryProxy)
+  app.get('/api/memory/images/:id',memoryProxy)
   app.get('/api/documents/:id', async(req,res)=>{
     if (!/^doc_[a-f0-9]{32}$/.test(req.params.id)) return res.code(404).send()
     const response = await upstream('/api/documents/'+req.params.id, {}, req.identity)

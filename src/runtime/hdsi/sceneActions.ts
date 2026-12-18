@@ -356,7 +356,7 @@ export class SceneActionStore {
         type: 'function' as const,
         function: {
           name: t.toolId,
-          description: `【${t.name}】${t.brief}`,
+          description: `【${t.name}】${t.toolId === 'save_cognition' ? t.description : t.brief}`,
           parameters: {
             type: 'object',
             properties: Object.fromEntries(allFields.map(f => [

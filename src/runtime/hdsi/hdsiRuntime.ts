@@ -37,6 +37,8 @@ export { ActivityLog, type ActivityEntry, type ActivityInput, type ActivityKind 
 import { ActivityLog, type ActivityKind } from './activityLog'
 export { SelfPersonaEvolution, type PersonaRevision, type SelfPersonaEvolutionOptions } from './selfPersonaEvolution'
 import { SelfPersonaEvolution } from './selfPersonaEvolution'
+import { MemoryAssets } from './memoryAssets'
+import { MemoryOrganizer } from './memoryOrganizer'
 import { CognitionStore } from './cognition'
 import { ExplorationStore } from './exploration'
 import { ExplorationResearch } from './explorationResearch'
@@ -139,6 +141,7 @@ export class HdsiRuntime implements AgentRuntime {
   private activity?: ActivityLog
   private selfPersona?: SelfPersonaEvolution
   private cognition?: CognitionStore
+  memory?: MemoryOrganizer
   private exploration?: ExplorationStore
   private research?: ExplorationResearch
   private operations!:RuntimeOperations
@@ -352,7 +355,12 @@ export class HdsiRuntime implements AgentRuntime {
         let actions = this.execution.sceneActions
         let publicLookup:FastLookupFn|undefined
         if (this.pool && process.env.FAMILA_COGNITION !== '0') {
-          this.cognition = new CognitionStore(this.db)
+          const tenant = this.execution.mediaUserId ?? 'yz'
+          const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (this.execution.databaseStage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
+          const assets = new MemoryAssets(this.db,this.media!,resolve(root,'memories',tenant),tenant==='yz')
+          this.cognition = new CognitionStore(this.db,assets,this.documents?.search.services.embed)
+          this.memory = new MemoryOrganizer(this.cognition,this.modelPool,()=>this.accepting && !this.stopping && !this.childError
+            && !this.pending.size && !this.activeBatch && !this.state.pendingTurns && !this.state.backgroundTails,this.incidents,this.operations)
           await this.cognition.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.cognition.tools()] }
         }
@@ -459,10 +467,10 @@ export class HdsiRuntime implements AgentRuntime {
             if (!this.activeBatch || this.activeBatch.id !== batchId) return []
             const ids=this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId)
             const parts=await this.media!.parts(ids)
-            if(this.stickers){
+            if(this.stickers || this.cognition){
               const images=await this.media!.images(ids)
               if(images.length) parts.push({type:'text',text:'本轮聊天图片的收藏引用：'+images.map(i=>i.mediaId).join('、')})
-              parts.push(...await this.stickers.parts(ids))
+              if(this.stickers)parts.push(...await this.stickers.parts(ids))
             }
             return parts
           }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations)
@@ -562,9 +570,11 @@ export class HdsiRuntime implements AgentRuntime {
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
+      const startupLimit = this.execution.evaluation && this.execution.databaseStage === 'test'
+        && process.env.FAMILA_TEST_PG_SLOW_LINK === '1' ? 180000 : 20000
       while (!this.state.ready) {
         if (this.childError) throw this.childError
-        if (Date.now() - started > 20000) throw new Error('HDSI worker start timeout.')
+        if (Date.now() - started > startupLimit) throw new Error('HDSI worker start timeout.')
         await delay(20)
       }
       await this.db.run("UPDATE inbox SET status='completed' WHERE status='delivered'")
@@ -579,13 +589,14 @@ export class HdsiRuntime implements AgentRuntime {
       this.research?.start()
       this.codex?.start()
       this.portrait?.start()
+      await this.memory?.start()
       if (this.awakening) {
         const [last] = await this.db.all("SELECT max(created) AS latest FROM inbox WHERE kind='user_message'")
         this.lastUserActivityAt = Number(last?.latest ?? 0)
         this.awakening.start()
       }
       return this
-    } catch (error) { this.stopping = true; worker.kill(); await this.awakening?.close(); await this.research?.close(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
+    } catch (error) { this.stopping = true; worker.kill(); await this.memory?.close(); await this.awakening?.close(); await this.research?.close(); await this.portrait?.close(); await this.gateway?.close(); await this.modelProxy?.close(); await this.release(); throw error }
   }
 
   getModelPool(): ModelProviderPool | undefined {
@@ -701,6 +712,7 @@ export class HdsiRuntime implements AgentRuntime {
     }
     if (events.some(event => event.type === 'user_message')) {
       this.lastUserActivityAt = Date.now()
+      this.memory?.interrupt()
       this.portrait?.noteUserActivity()
     }
     return new Promise<void>((resolve, reject) => {
@@ -1163,6 +1175,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      await this.memory?.close()
       this.media?.close()
       await this.awakening?.close()
       await this.research?.close()

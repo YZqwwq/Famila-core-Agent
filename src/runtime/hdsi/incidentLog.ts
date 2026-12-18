@@ -10,7 +10,7 @@ export type IncidentCategory =
 
 export type IncidentOutcome = 'retrying' | 'recovered' | 'failed'
 export type IncidentSeverity = 'warn' | 'error'
-export type IncidentScope = 'primary_model' | 'subagent_receipt' | 'subagent_task' | 'user_portrait' | 'runtime'
+export type IncidentScope = 'primary_model' | 'subagent_receipt' | 'subagent_task' | 'user_portrait' | 'memory' | 'runtime'
 
 export type RuntimeIncident = {
   id: string
@@ -92,7 +92,7 @@ function fromRow(row: any): RuntimeIncident {
   const source = String(row.source)
   const outcome = normalizeOutcome(row.outcome, row.recovered)
   const scope: IncidentScope = (row.scope === 'primary_model' || row.scope === 'subagent_receipt'
-    || row.scope === 'subagent_task' || row.scope === 'user_portrait' || row.scope === 'runtime')
+    || row.scope === 'subagent_task' || row.scope === 'user_portrait' || row.scope === 'memory' || row.scope === 'runtime')
     ? row.scope
     : inferScope(category, source)
   return {
@@ -382,6 +382,7 @@ export class IncidentLog {
         subagent_receipt: '后台任务回执消化',
         subagent_task: '后台子代理任务',
         user_portrait: '空闲用户画像整理',
+        memory: '长期记忆整理',
         runtime: '运行时模块',
       }
       const latestForScope = unread.find(i => i.scope === unackedHighScope!.scope) ?? this.recentCache.find(i => i.scope === unackedHighScope!.scope)

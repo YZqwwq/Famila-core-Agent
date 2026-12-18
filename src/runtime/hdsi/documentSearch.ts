@@ -12,7 +12,7 @@ type Services = {
 }
 type Params = {docId?:string; intent?:string; query?:string; mode?:'catalog'|'search'|'deep'; section?:string; offset?:number}
 let segmenter: Jieba
-function tokens(text:string) {
+export function tokens(text:string) {
   segmenter ??= Jieba.withDict(dict)
   const out:string[] = []
   for (const [word] of text.toLowerCase().matchAll(/[\p{Script=Han}]+|[a-z0-9]+(?:[-_.][a-z0-9]+)*/gu)) {
@@ -101,8 +101,8 @@ export function splitDocument(markdown:string) {
 }
 
 export function documentReader(provider:ModelPoolProvider, quickModel?:string, operations?:import('./runtimeOperations').RuntimeOperations):Services {
-  async function post(endpoint:string,body:unknown,timeout:number){
-    const end=await operations?.begin((body as {model:string}).model,provider.id,endpoint==='embeddings'?'embeddings':'document')
+  async function post(endpoint:string,body:{model:string;input?:string[];[key:string]:unknown},timeout:number){
+    const end=await operations?.begin(body.model,provider.id,endpoint==='embeddings'?'embeddings':'document',body.input)
     let data:any
     try {
     const response=await fetch(provider.baseURL+'/'+endpoint,{method:'POST',redirect:'error',
@@ -143,7 +143,7 @@ function sectionSelector(raw:string) {
   return 'S'+(total+last)
 }
 
-function normalize(values:number[]){
+export function normalize(values:number[]){
   if(!Array.isArray(values)||values.length!==768||!values.every(Number.isFinite))throw Error('Invalid embedding')
   const norm=Math.hypot(...values)
   if(!norm)throw Error('Empty embedding')

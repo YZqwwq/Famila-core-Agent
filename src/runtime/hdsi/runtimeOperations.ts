@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { estimateTextTokens } from './contextBudget'
 import type { HdsiDatabase, Query } from './hdsiDatabase'
 import type { FastLookupFn } from '../tasks/backgroundWork'
 
@@ -24,7 +25,7 @@ const count = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 export function receipt(u: any, embedding = false) {
   const input = count(
-    u?.prompt_tokens ?? u?.input_tokens ?? u?.promptTokenCount ?? (embedding ? u?.total_tokens : null)
+    u?.prompt_tokens ?? u?.input_tokens ?? u?.promptTokenCount ?? (embedding ? u?.total_tokens ?? u?.totalTokenCount : null)
   )
   const output = embedding
     ? 0
@@ -127,7 +128,13 @@ export class RuntimeOperations {
     if (model === 'qwen-plus' && input <= 256000) return [2.4, 0.48, thinking ? 24 : 20]
     return undefined
   }
-  async begin(model: string, provider: string, scope: string) {
+  async begin(model: string, provider: string, scope: string, texts?: readonly string[]) {
+    const embedding = scope === 'embeddings'
+    // Round each independent input. Never report estimates as provider token counts.
+    const fallback = embedding && texts
+      ? Math.max(1, texts.reduce((sum, text) => sum + estimateTextTokens(text), 0))
+      : null
+    const reserve = embedding ? 1000 : this.reserve // 0.001 CNY while awaiting the embedding receipt
     const id = randomUUID(),
       start = this.now(),
       day = dayOf(start)
@@ -145,26 +152,27 @@ export class RuntimeOperations {
         scope,
         provider,
         model,
-        this.reserve
+        reserve
       )
       await this.sync(q, day)
     })
     return async (usage: unknown, ok: boolean) => {
-      const { input, output, cached } = receipt(usage, scope === 'embeddings')
+      const { input, output, cached } = receipt(usage, embedding)
+      const billable = input ?? fallback
       const rate =
-        input === null
+        billable === null
           ? undefined
           : this.price(
               model,
-              input,
+              billable,
               !!(
                 (usage as any)?.output_tokens_details?.reasoning_tokens ||
                 (usage as any)?.completion_tokens_details?.reasoning_tokens
               )
             )
       const estimate =
-        rate && input !== null && output !== null
-          ? Math.ceil((input - (cached ?? 0)) * rate[0] + (cached ?? 0) * rate[1] + output * rate[2])
+        rate && billable !== null && output !== null
+          ? Math.ceil((billable - (cached ?? 0)) * rate[0] + (cached ?? 0) * rate[1] + output * rate[2])
           : null
       try {
         await this.db.transaction(async (q) => {
@@ -175,7 +183,7 @@ export class RuntimeOperations {
             output,
             cached,
             estimate,
-            estimate ?? this.reserve,
+            estimate ?? reserve,
             this.now() - start,
             id
           )

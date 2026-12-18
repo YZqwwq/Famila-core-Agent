@@ -35,6 +35,7 @@
   "files": [
     "dist",
     "resources",
+    "apps/mobile-web/memory.js",
     "README.md",
     "docs",
     "examples",
@@ -54,6 +55,7 @@
     "test:companion": "node scripts/companion-eval.cjs",
     "test:search": "node scripts/delayed-search-live.cjs",
     "test:ui": "node scripts/ui-regression.cjs",
+    "test:memory:pg": "node scripts/memory-postgres-smoke.cjs",
     "test:cognition:pg": "node scripts/cognition-postgres.cjs",
     "test:exploration:pg": "node scripts/cognition-postgres.cjs --exploration",
     "test:events": "node scripts/event-batch-postgres-smoke.cjs",

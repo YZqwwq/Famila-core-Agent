@@ -1,14 +1,19 @@
 import type { Tiktoken } from 'js-tiktoken'
 
-type Encoding = 'cl100k_base' | 'o200k_base' | 'utf8'
+type Encoding = 'cl100k_base' | 'o200k_base' | 'estimate'
 const encoders = new Map<Encoding, Tiktoken>()
 function encoding(model: string): Encoding {
   if (/^(gpt-4o|gpt-4\.1|gpt-5|o[134])(?:-|$)/i.test(model)) return 'o200k_base'
   if (/^(gpt-4|gpt-3\.5-turbo)(?:-|$)/i.test(model)) return 'cl100k_base'
-  return 'utf8'
+  return 'estimate'
+}
+export function estimateTextTokens(text: string) {
+  let quarters = 0
+  for (const ch of text) quarters += ch.charCodeAt(0) < 128 ? 1 : 4
+  return Math.ceil(quarters / 4)
 }
 function counter(unit: Encoding) {
-  if (unit === 'utf8') return (text: string) => Buffer.byteLength(text, 'utf8')
+  if (unit === 'estimate') return estimateTextTokens
   let encoder = encoders.get(unit)
   if (!encoder) {
     encoder = (require('js-tiktoken') as typeof import('js-tiktoken')).getEncoding(unit)
@@ -67,8 +72,16 @@ export class ContextBudget {
     let other = extras()
     const measure = () => count(JSON.stringify({ ...context, incomingEvent: incoming })) + other
     const before = measure()
-    let used = before
+    // Keep the cognition slot until all other optional material has been trimmed.
     const trimmed = new Set<string>()
+    if (Array.isArray(episodes?.cognition)) {
+      const slot = Math.min(800, Math.floor(this.limit / 2))
+      while (episodes.cognition.length && count(JSON.stringify(episodes.cognition)) > slot) {
+        episodes.cognition.pop()
+        trimmed.add('cognition')
+      }
+    }
+    let used = measure()
     const drop = (obj: Body | undefined, key: string) => {
       if (used <= this.limit || !obj?.[key]) return
       const old = obj[key]
@@ -158,8 +171,9 @@ export class ContextBudget {
       for (const k of ['memories','durableFacts']) drop(episodes, k)
       for (const k of ['perspectives','supplementaryFacts','supportingCast']) drop(setting, k)
       for (const k of ['relationshipNotes','openThreads','relationshipOverlay','profile']) drop(threads?.currentParticipant, k)
-      for (const k of ['userPortrait','recentScript','cognition','explorations']) drop(episodes, k)
+      for (const k of ['userPortrait','recentScript','explorations']) drop(episodes, k)
       if (used > this.limit && latest && count(String(latest.content)) > 80) omit(latest)
+      drop(episodes, 'cognition')
     }
     this.last = { model, unit, before, used, limit: this.limit, trimmed: [...trimmed],
       blocked: used > this.limit, at: Date.now(), recalled: episodes?.cognition?.length ?? 0 }

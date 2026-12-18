@@ -76,6 +76,33 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     await (await stickerStore(req)).remove('owner',req.params.id)
     return res.code(204).send()
   })
+  const memoryFor = async (req:Parameters<typeof runtimeFor>[0],write=false)=>{
+    if(!hasIdentityHeaders(req.headers))throw Object.assign(Error('Explicit identity required'),{statusCode:400})
+    const {identity,target}=await runtimeFor(req)
+    if(write && identity.role!=='owner')throw Object.assign(Error('Owner only'),{statusCode:403})
+    if(!target.memory || target.memory.store.assets?.owner!==(identity.role==='owner'))
+      throw Object.assign(Error('Memory unavailable'),{statusCode:503})
+    return target.memory
+  }
+  app.get('/api/memory',async(req,res)=>{
+    res.header('Cache-Control','private, no-store')
+    return (await memoryFor(req)).overview()
+  })
+  app.get<{Params:{id:string}}>('/api/memory/:id',async(req,res)=>{
+    res.header('Cache-Control','private, no-store')
+    return (await memoryFor(req)).store.get(req.params.id)
+  })
+  app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/api/memory/images/:id',async(req,res)=>{
+    const memory=await memoryFor(req)
+    return res.type('image/webp').header('Cache-Control','private, no-store').send(await memory.store.assets!.read(req.params.id,req.query.thumb==='1'))
+  })
+  app.post<{Body:{action:string;id:string;version:number;value:string}}>('/api/memory',async(req,res)=>{
+    const memory=await memoryFor(req,true)
+    const {action,id,version,value}=req.body??{}
+    res.header('Cache-Control','private, no-store')
+    if(action==='reflect')return memory.run(true)
+    return memory.store.manage(action,id,version,value)
+  })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})
     const {target}=await runtimeFor(req)
@@ -163,7 +190,8 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     }
     app.get('/workbench', async (_, reply) => reply.type('text/html; charset=utf-8')
       .header('Referrer-Policy', 'no-referrer')
-      .send(await readFile(resolve(__dirname, '../resources/workbench.html'), 'utf8')))
+      .send((await readFile(resolve(__dirname, '../resources/workbench.html'), 'utf8'))
+        .replace('/* memory-ui */',await readFile(resolve(__dirname,'../apps/mobile-web/memory.js'),'utf8'))))
     if(runtime.setRuntimeControls){
       app.patch<{Body:Partial<import('./runtime/hdsi/runtimeOperations').RuntimeControls>}>('/workbench/controls',{
         schema:{body:{type:'object',minProperties:1,additionalProperties:false,properties:{

@@ -58,6 +58,10 @@ test('signed mobile session survives server restart, supports logout, and serves
       }))
       return
     }
+    if(req.url==='/api/memory'){
+      res.end(JSON.stringify({user:req.headers['x-famila-user'],role:req.headers['x-famila-role'],proxy:req.headers['x-famila-proxy']}))
+      return
+    }
     if (req.url === '/tasks') {
       res.end(JSON.stringify({ tasks: [{ id: 'task-1', requestId: 'req-1', instruction: '搜索周末展览', revision: 1, status: 'running', summary: '后台搜索已开始', updatedAt: Date.now() }] }))
       return
@@ -83,6 +87,11 @@ test('signed mobile session survives server restart, supports logout, and serves
 
     // Simulate mobile server restart with the same passphrase.
     app2 = mobileServer({ origin, passphrase, agentUrl, agentToken: 'fixture', releaseDir: dir })
+    assert.equal((await app2.inject('/memory')).statusCode,401)
+    assert.equal((await app2.inject('/api/memory')).statusCode,401)
+    assert.match((await app2.inject({url:'/memory',headers:{cookie}})).body,/memory-page/)
+    assert.deepEqual((await app2.inject({url:'/api/memory',headers:{cookie,'x-famila-user':'other'}})).json(),
+      {user:'yz',role:'owner',proxy:'mobile-multiuser'})
     const statusRes = await app2.inject({ url: '/api/status', headers: { cookie } })
     assert.equal(statusRes.statusCode, 200)
     const status = statusRes.json()

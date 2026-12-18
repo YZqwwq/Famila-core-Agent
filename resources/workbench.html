@@ -433,7 +433,7 @@ const pages = {
   overview: { label: '概览', desc: '角色档案、近期剧本与 HDSI 运行态势一览' },
   story: { label: '当前故事', desc: '编辑主角档案、世界观与叙事控制参数，保存后立即写入当前故事' },
   journal: { label: '成长与留痕', desc: '白昼独处自唤醒台账、自我人设修订回滚，以及近期行为与思考留痕' },
-  cognition: { label: '知识与档案', desc: '查看她如何理解外界，展开条目核对来源和修订原因' },
+  cognition: { label: '记忆与档案', desc: '查看她如何理解外界，展开条目核对来源和修订原因' },
   exploration: { label: '自主探索', desc: '观察兴趣变化，沿时间线查看每个疑问的进展与来源' },
   actions: { label: '通信动作', desc: '最近 40 条发件箱记录，按回复追踪请求与批次。写入发件箱后，客户端接收状态仍待确认。' },
   desk: { label: '考据案头', desc: '查看 HDSI 在当前故事中收集到的网页观察摘要' },
@@ -1834,6 +1834,12 @@ function renderCognition({ contextBudget, cognition }) {
     card.append(el('strong', r.used + ' / ' + contextBudget.limit + ' ' + unit), bar, meta)
     if (r.trimmed.length) card.append(el('div', '裁剪前 ' + r.before + ' · 涉及 ' + r.trimmed.join('、'), 'task-row-summary'))
   } else card.append(makeEmpty('等待首次叙事请求', contextBudget ? '上限 ' + contextBudget.limit : '当前模式未提供预算统计'))
+  const manage = makeCard('长期记忆')
+  const root = el('div')
+  const show = el('button','管理记忆与永久参考图','btn btn-sm')
+  show.onclick = () => mountMemory(root,{'x-famila-user':'yz','x-famila-role':'owner',...(token?{Authorization:'Bearer '+token}:{})})
+  manage.append(show,root)
+  host.append(manage)
   const library = makeCard('知识与档案')
   host.append(library)
   if (!cognition) { library.append(makeEmpty('当前实例未启用认知库')); return }
@@ -2331,6 +2337,7 @@ window.onkeydown = e => {
 
 render()
 load()
+/* memory-ui */
 </script>
 </body>
 </html>

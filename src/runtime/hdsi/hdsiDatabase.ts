@@ -6,7 +6,7 @@ export type Query = (sql: string, ...values: any[]) => Promise<Result>
 /** All work on a connection, including a whole transaction, runs in submission order. */
 export class HdsiDatabase {
   private tail: Promise<unknown> = Promise.resolve()
-  private constructor(private readonly query: Query, private readonly disconnect: () => Promise<void>) {}
+  private constructor(private readonly query: Query, private readonly disconnect: () => Promise<void>, readonly isPostgres = false) {}
 
   static sqlite(file: string) {
     const db = new (require('better-sqlite3'))(file)
@@ -51,7 +51,7 @@ export class HdsiDatabase {
       closed = true
       if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
       try { await client.end() } catch {}
-    })
+    }, true)
     const intervalMs = options?.heartbeatMs ?? 45000
     if (intervalMs > 0) {
       let probing = false
