@@ -8,6 +8,7 @@ import type { AgentRuntime, DeliveredBubble } from '../agentRuntime'
 import type { StreamChunk } from '../../share/cache/render/aiagent/aiContent'
 import { databaseStage, validateSchemaName } from './postgres'
 import type { familaStoryDefaults } from './persona'
+import { dashboardMetrics } from './dashboard'
 import { HdsiDatabase } from './hdsiDatabase'
 import { SceneGateway } from './sceneGateway'
 import { ModelProviderPool, ModelPoolProxy, resolveModelPoolProviders, type ModelPoolProvider } from './modelPool'
@@ -613,6 +614,14 @@ export class HdsiRuntime implements AgentRuntime {
         lastReceipt: this.lastReceipt ? { ...this.lastReceipt } : null,
         activeBatchId: this.activeBatch?.id ?? null, progress: this.progress ? { ...this.progress } : null, windowMs: this.pool.windowMs } : undefined,
       ...this.state }
+  }
+
+  async dashboardMetrics(identity: import('../agentRuntime').RuntimeIdentity) {
+    if (!this.pool || identity.userId !== (this.execution.mediaUserId ?? 'yz')) {
+      throw Object.assign(Error('Dashboard unavailable'), { statusCode: 503 })
+    }
+    const owner = identity.role === 'owner' && identity.userId === 'yz'
+    return dashboardMetrics(this.db, !!this.cognition, owner ? this.operations.dailyCny : undefined)
   }
 
   async listIncidents(limit = 30) {

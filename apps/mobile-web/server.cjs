@@ -35,7 +35,7 @@ function normalizeIdentityList(entries) {
   return { list, byId }
 }
 const asset = name => readFileSync(join(__dirname, name), 'utf8')
-const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css"></head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
+const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css">' + (pageClass === 'page-overview' ? '<link rel="stylesheet" href="/dashboard.css">' : '') + '</head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
 // Shared inline marks keep WebView controls available without additional network requests.
 const AVATAR = `<svg class="famila-mark" viewBox="0 0 64 64" aria-hidden="true">
@@ -55,8 +55,6 @@ const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none"
 const ICON_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>'
 const ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>'
 const ICON_CHECK = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.2 8.7 5.3 11.8 11.4 4.8M7.5 11.8 13.8 4.8"/></svg>'
-const ICON_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>'
-const ICON_BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M15 18l-6-6 6-6"/></svg>'
 const ICON_CHEVRON = '<svg class="chevron-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 18l6-6-6-6"/></svg>'
 
 const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
@@ -139,7 +137,7 @@ function pickDashboardTasks(tasks) {
   if (!Array.isArray(tasks)) return []
   const active = tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
   const done = tasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status))
-  return [...active, ...done.slice(0, Math.max(1, 4 - active.length))].slice(0, 5)
+  return [...active, ...done.slice(0, 8)]
 }
 
 const INCIDENT_CATEGORY_LABELS = {
@@ -150,11 +148,28 @@ const INCIDENT_CATEGORY_LABELS = {
   background_task: '后台维护',
 }
 
+function dashboardState(status) {
+  const { identity, checkedAt, agentOnline, runtime, androidBuild, tasks, incidents, scenes, message } = status
+  const running = tasks?.filter(t => ['queued', 'running'].includes(t.status)).length
+  const waiting = tasks?.filter(t => t.status === 'waiting_confirmation').length
+  const last = tasks?.find(t => ['completed', 'failed', 'cancelled'].includes(t.status))
+  return {
+    identity, checkedAt, agentOnline, androidBuild, message,
+    model: runtime?.activeModel, onBackup: runtime?.onBackup, phase: runtime?.phase,
+    tasks: tasks && { running, waiting, latest: last?.updatedAt, status: last?.status },
+    ...(identity.role === 'owner' ? {
+      lastScene: scenes?.[0]?.occurredAt ?? null,
+      incidents: incidents && { unread: incidents.unreadCount, failed: incidents.unresolvedCount,
+        retrying: incidents.retryingCount, alert: incidents.alertActive, persistenceError: !!incidents.persistenceError }
+    } : {})
+  }
+}
+
 function renderDashboardDetails(status) {
   const rt = status.runtime
   const isOwner = status.identity?.role === 'owner'
   const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (status.agentOnline ? '在线' : '离线')
-  const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '待命中'
+  const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : (status.agentOnline ? '待命中' : '—')
   const stageElapsed = rt?.progress?.stageStartedAt ? formatDuration(Math.max(0, status.checkedAt - rt.progress.stageStartedAt)) : ''
   const receipt = rt?.lastReceipt
   const totalMs = receipt?.settledAt && receipt?.dispatchedAt ? receipt.settledAt - receipt.dispatchedAt : null
@@ -166,7 +181,7 @@ function renderDashboardDetails(status) {
       <div><dt>总耗时</dt><dd>${escape(formatDuration(totalMs))}</dd></div>
       <div><dt>思考与处理</dt><dd>${escape(formatDuration(workMs))}</dd></div>
       <div><dt>落库结算</dt><dd>${escape(formatDuration(settleMs))}</dd></div>
-    </dl>` : '<p class="empty">当前进程尚无已结算的回复记录。</p>'
+    </dl>` : '<p class="empty">暂无耗时记录</p>'
   }</section>`
 
   let incidentsSection = ''
@@ -175,13 +190,13 @@ function renderDashboardDetails(status) {
     const list = Array.isArray(inc.recent) ? inc.recent : []
     const ackBtn = inc.unreadCount > 0 ? '<button type="button" class="mini-btn" id="ack-incidents-btn">全部已阅</button>' : ''
     const persistWarn = inc.persistenceError
-      ? `<p class="task-summary" style="color:var(--danger)">${escape(inc.persistenceError)}</p>`
+      ? `<p class="task-summary">${escape(inc.persistenceError)}</p>`
       : ''
     const incBody = !list.length
-      ? '<p class="empty">近期没有模型切换或异常记录，系统运行稳定。</p>'
+      ? '<p class="empty">暂无异常</p>'
       : '<ul class="incident-list">' + list.slice(0, 12).map(item => {
           const cat = INCIDENT_CATEGORY_LABELS[item.category] || item.category
-          const time = item.created ? formatClockFull(item.created) : ''
+          const time = item.created ? formatSceneTime(item.created) : ''
           const outcome = item.outcome || (item.recovered ? 'recovered' : 'failed')
           const stateBadge = outcome === 'recovered'
             ? '<span class="badge badge-completed">已恢复</span>'
@@ -195,14 +210,14 @@ function renderDashboardDetails(status) {
             <div class="task-meta">${routeInfo ? `<span>${escape(routeInfo)}</span>` : ''}${time ? `<span>${escape(time)}</span>` : ''}</div>
           </li>`
         }).join('') + '</ul>'
-    incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${persistWarn}${incBody}</section>`
+    incidentsSection = `<section class="card" aria-labelledby="incidents" id="incidents-card"><div class="card-head-row"><h3 id="incidents">最近异常与切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}</h3>${ackBtn}</div>${persistWarn}${incBody}</section>`
   }
 
   let scenesSection = ''
   if (isOwner && Array.isArray(status.scenes)) {
     const labels = ['最新一幕', '上一幕', '更早一幕']
     const scenesHtml = !status.scenes.length
-      ? '<p class="empty">暂无已落库的剧幕记录。</p>'
+      ? '<p class="empty">暂无剧幕</p>'
       : '<div class="scene-list">' + status.scenes.slice(0, 3).map((scene, idx) => {
           const time = scene.occurredAt ? formatSceneTime(scene.occurredAt) : ''
           const preview = String(scene.content || '').replace(/\s+/g, ' ').trim().slice(0, 52)
@@ -212,17 +227,18 @@ function renderDashboardDetails(status) {
     scenesSection = `<section class="card" aria-labelledby="recent-scenes" id="scenes-card"><h3 id="recent-scenes">近三幕剧幕</h3>${scenesHtml}</section>`
   }
 
+  if (isOwner && !scenesSection) scenesSection = '<section id="scenes-card" class="card"><p class="empty">剧幕暂不可用</p></section>'
   const tasks = status.tasks
-  let tasksHtml = '<p class="empty">当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。</p>'
+  let tasksHtml = '<p class="empty">任务暂不可用</p>'
   if (Array.isArray(tasks)) {
     const shown = pickDashboardTasks(tasks)
-    if (!shown.length) tasksHtml = '<p class="empty">当前暂无后台任务。</p>'
+    if (!shown.length) tasksHtml = '<p class="empty">暂无任务</p>'
     else {
       let showedDoneReannounce = false
       tasksHtml = '<ul class="task-list compact-task-list">' + shown.map(task => {
         const badge = TASK_STATUS_LABELS[task.status] || task.status
         const detail = summarizeTaskKey(task)
-        const time = task.updatedAt ? formatClock(task.updatedAt) : ''
+        const time = task.updatedAt ? formatSceneTime(task.updatedAt) : ''
         const isTerminal = ['completed', 'failed', 'cancelled'].includes(task.status)
         const canReannounce = isTerminal && (task.status !== 'completed' || !showedDoneReannounce)
         if (task.status === 'completed' && canReannounce) showedDoneReannounce = true
@@ -237,9 +253,9 @@ function renderDashboardDetails(status) {
 
   return `<section class="card" aria-labelledby="tasks" id="tasks-card"><h3 id="tasks">后台任务</h3>${tasksHtml}</section>${incidentsSection}${receiptSection}
   <section class="card" aria-labelledby="runtime" id="runtime-card"><h3 id="runtime">运行状态</h3><dl>
-    ${rt?.activeModel ? '<div><dt>当前生效通道</dt><dd>' + escape([rt.activeProviderLabel, rt.activeModel].filter(Boolean).join(' · ')) + '</dd></div>' : ''}
-    <div><dt>当前工作态</dt><dd>${escape(phaseText)}</dd></div>
-    <div><dt>排队消息</dt><dd>${Number(rt?.pendingRequests) || 0} 条</dd></div>
+    ${rt?.activeModel ? '<div><dt>当前通道</dt><dd>' + escape([rt.activeProviderLabel, rt.activeModel].filter(Boolean).join(' · ')) + '</dd></div>' : ''}
+    <div><dt>工作状态</dt><dd>${escape(phaseText)}</dd></div>
+    <div><dt>排队消息</dt><dd>${rt ? (Number(rt.pendingRequests) || 0) + ' 条' : '—'}</dd></div>
     <div><dt>当前阶段</dt><dd>${escape(stageText + (stageElapsed ? ' · ' + stageElapsed : ''))}</dd></div>
   </dl></section>${scenesSection}`
 }
@@ -336,6 +352,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     req.sessionNonce = session.nonce
     req.identity = session.identity
     const route = req.routeOptions.url
+    // A stale tab cannot perform dashboard actions using a newly switched session.
+    const expected = req.headers['x-dashboard-user']
+    if (expected && expected !== req.identity?.userId) return res.code(401).send()
     if ((route === '/' || route === '/chat') && !req.identity) {
       const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">${AVATAR}</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
       return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-login'))
@@ -344,6 +363,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
+  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js')
+  app.get('/dashboard.css', (_, res) => res.type('text/css').send(boardCss))
+  app.get('/dashboard.js', (_, res) => res.type('application/javascript').send(boardJs))
   app.get('/chat.css', (_, res) => res.type('text/css').send(styles))
   app.get('/chat.js', (_, res) => res.type('application/javascript').send(client))
 
@@ -474,6 +496,29 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     try { return await loadSnapshot(req.identity) }
     catch { return res.code(503).send({ error: 'Agent history unavailable' }) }
   })
+  app.get('/api/dashboard', async req => {
+    const status = await collectStatus(true, req.identity)
+    return { state: dashboardState(status), details: renderDashboardDetails(status) }
+  })
+  app.get('/api/dashboard/metrics', async (req, res) => {
+    if (legacy) return res.code(503).send()
+    try {
+      const upstreamResult = await upstream('/dashboard/metrics', { signal: AbortSignal.timeout(8000) }, req.identity)
+      if (!upstreamResult.ok) {
+        await upstreamResult.body?.cancel()
+        return res.code(upstreamResult.status).send()
+      }
+      const metrics = await upstreamResult.json()
+      if (req.identity.role !== 'owner') {
+        delete metrics.budgetMicro
+        for (const period of [metrics.today, metrics.week]) {
+          delete period.cost
+          delete period.scopes
+        }
+      }
+      return metrics
+    } catch { return res.code(503).send() }
+  })
   app.get('/api/status', async req => collectStatus(true, req.identity))
   app.post('/api/incidents/ack', async (req, res) => {
     if (req.identity?.role !== 'owner') return res.code(403).send({ error: 'Forbidden' })
@@ -522,7 +567,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const emptyState = !unavailable && !snapshot.messages.length
       ? `<li class="empty-stage" id="empty-state"><div class="empty-orb" aria-hidden="true">${AVATAR}</div><h2 id="empty-greeting">你好，今天想聊点什么？</h2><p class="empty-sub">想聊点什么？也可以发张照片，或让我帮你查资料。</p><div class="empty-chips"><button type="button" class="starter-chip" data-prompt="今天有什么值得关注的动向？">聊聊今日动向</button><button type="button" class="starter-chip" data-prompt="帮我查一下最近一个值得深挖的话题，整理要点给我。">派后台查资料</button><button type="button" class="starter-chip" data-prompt="我最近想理一理手头的计划，陪我一起梳理一下？">一起梳理计划</button></div></li>`
       : ''
-    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">${AVATAR}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '任务'}</span></button></div></header><div id="owner-alert" class="owner-alert" hidden role="status"><span id="owner-alert-text"></span><a class="owner-alert-link" href="/dashboard">查看</a><button type="button" id="owner-alert-close" class="owner-alert-close" aria-label="关闭提醒">×</button></div><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">后台任务</strong><a class="task-drawer-link" href="/dashboard">仪表盘 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">目前没有进行中的任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" data-role="${escape(req.identity.role)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="msg-menu-backdrop" class="msg-menu-backdrop" hidden></div><div id="msg-menu" class="msg-menu" hidden role="menu" aria-label="消息操作"></div><div id="select-modal" class="select-modal" hidden role="dialog" aria-modal="true" aria-label="自由选词"><div class="select-sheet"><div class="select-head"><strong>自由选词</strong><button type="button" id="select-close" class="select-close" aria-label="关闭">完成</button></div><div id="select-body" class="select-body selectable-text"></div></div></div>${isOwner?'<section id="sticker-drawer" hidden><header><strong id="sticker-count">我的表情包</strong><button id="sticker-upload" type="button">上传</button><button id="sticker-manage" type="button">管理</button></header><div id="sticker-grid"></div><input id="sticker-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></section>':''}<div id="image-tray"></div><input id="image-picker" data-limit="${Number(process.env.FAMILA_MEDIA_PER_MESSAGE)||4}" data-bytes="${Number(process.env.FAMILA_MEDIA_UPLOAD_BYTES)||10485760}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>${QUICK_MENU}<form id="compose" class="composer"><div id="quote-bar" class="quote-bar" hidden><span id="quote-text" class="quote-text"></span><button type="button" id="quote-clear" class="quote-clear" aria-label="取消引用">×</button></div><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button>${isOwner?'<button type="button" id="sticker-open" class="plus-btn sticker-open-btn" aria-label="我的表情包" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg></button>':''}<textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
+    const body = `<header class="top-bar chat-header"><a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">${AVATAR}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '任务'}</span></button></div></header><div id="owner-alert" class="owner-alert" hidden role="status"><span id="owner-alert-text"></span><a class="owner-alert-link" href="/dashboard#system">查看</a><button type="button" id="owner-alert-close" class="owner-alert-close" aria-label="关闭提醒">×</button></div><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">后台任务</strong><a class="task-drawer-link" href="/dashboard#tasks">任务与交付 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">目前没有进行中的任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" data-role="${escape(req.identity.role)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="msg-menu-backdrop" class="msg-menu-backdrop" hidden></div><div id="msg-menu" class="msg-menu" hidden role="menu" aria-label="消息操作"></div><div id="select-modal" class="select-modal" hidden role="dialog" aria-modal="true" aria-label="自由选词"><div class="select-sheet"><div class="select-head"><strong>自由选词</strong><button type="button" id="select-close" class="select-close" aria-label="关闭">完成</button></div><div id="select-body" class="select-body selectable-text"></div></div></div>${isOwner?'<section id="sticker-drawer" hidden><header><strong id="sticker-count">我的表情包</strong><button id="sticker-upload" type="button">上传</button><button id="sticker-manage" type="button">管理</button></header><div id="sticker-grid"></div><input id="sticker-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></section>':''}<div id="image-tray"></div><input id="image-picker" data-limit="${Number(process.env.FAMILA_MEDIA_PER_MESSAGE)||4}" data-bytes="${Number(process.env.FAMILA_MEDIA_UPLOAD_BYTES)||10485760}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>${QUICK_MENU}<form id="compose" class="composer"><div id="quote-bar" class="quote-bar" hidden><span id="quote-text" class="quote-text"></span><button type="button" id="quote-clear" class="quote-clear" aria-label="取消引用">×</button></div><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button>${isOwner?'<button type="button" id="sticker-open" class="plus-btn sticker-open-btn" aria-label="我的表情包" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg></button>':''}<textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form>`
     return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
   }
 
@@ -534,23 +579,23 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const status = await collectStatus(authenticated, req.identity)
     const time = formatClockFull(status.checkedAt)
     const manualUpdate = (req.headers['user-agent'] || '').split(' ').includes('FamilaAndroid/ManualUpdate')
-    const identitySection = authenticated && req.identity
-      ? `<section class="card" id="identity-card" aria-labelledby="identity"><h3 id="identity">当前设备身份</h3><dl><div><dt>身份标记</dt><dd id="identity-label">${escape(req.identity.label)}</dd></div><div><dt>角色类型</dt><dd id="identity-role">${req.identity.role === 'owner' ? '主人（独立主库）' : (status.message || '测试用户')}</dd></div></dl></section>`
-      : ''
-    const details = authenticated
-      ? renderDashboardDetails(status) + identitySection
-      : '<section class="card unlock-card"><p>前往对话输入身份码或测试码后，这里将实时显示你的独立身份、处理阶段与后台任务。</p><a class="btn-link" href="/">进入对话</a></section>'
-    const logoutControl = authenticated ? '<button type="button" class="btn-secondary" id="logout-btn">切换身份 / 退出</button>' : ''
-    const body = `<header class="top-bar dash-bar"><a href="/" class="back-btn" aria-label="返回对话">${ICON_BACK}<span>对话</span></a><h1>仪表盘</h1><a href="/dashboard" id="refresh-status" class="icon-btn" aria-label="刷新">${ICON_REFRESH}<span>刷新</span></a></header>
-      <main class="dashboard" id="dashboard" data-user-id="${escape(req.identity?.userId || '')}" data-auth="${authenticated ? '1' : '0'}">
-      <div class="profile-banner"><div class="avatar avatar-md" aria-hidden="true">${AVATAR}<span class="presence-dot ${status.agentOnline ? 'online' : 'offline'}" id="banner-dot"></span></div><div class="profile-info"><strong>Famila</strong><span id="banner-sub">${status.agentOnline ? '在线 · 随时可聊' : '暂不可用'}</span></div><a class="pill-cta" href="/">去聊天</a></div>
-      <section class="card" aria-labelledby="services"><h3 id="services">服务状态</h3><dl>
-      <div><dt>移动服务</dt><dd class="online" id="mobile-state"><span class="state-dot"></span>在线</dd></div>
-      <div><dt>Agent</dt><dd class="${status.agentOnline ? 'online' : 'offline'}" id="agent-state"><span class="state-dot"></span>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
-      </dl></section>${authenticated?'<section class="card"><a href="/memory">关键记忆 · 档案与参考图 →</a></section>':''}<div id="dashboard-details">${details}</div><section class="card" aria-labelledby="release"><h3 id="release">客户端发布</h3><dl>
-      <div><dt>Android 最新构建</dt><dd id="android-build">${status.androidBuild !== null ? status.androidBuild : '暂无版本信息'}</dd></div>
-      </dl><div class="actions-row">${manualUpdate ? '<a class="action-link" href="/updates/check">检查更新</a>' : ''}${logoutControl}</div></section><p class="checked" id="checked-time">北京时间 ${time} 更新</p></main>`
-    return res.type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-dashboard'))
+    const update = manualUpdate ? '<a class="action-link" href="/updates/check">检查更新</a>' : ''
+    if (!authenticated) {
+      const body = `<header class="top-bar dash-bar"><a href="/" class="back-btn">对话</a><h1>服务状态</h1><a href="/dashboard">刷新</a></header>
+        <main class="dashboard"><section class="card"><dl>
+          <div><dt>移动服务</dt><dd>在线</dd></div><div><dt>Famila</dt><dd>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
+          <div><dt>Android 最新构建</dt><dd>${status.androidBuild ?? '—'}</dd></div>
+        </dl>${update}</section><a class="btn-link" href="/">登录</a><p class="checked">北京时间 ${time} 更新</p></main>`
+      return res.type('text/html').send(layout(body, '', 'page-dashboard'))
+    }
+    const body = `<main id="dashboard" data-user-id="${escape(req.identity.userId)}" data-state="${escape(JSON.stringify(dashboardState(status)))}">
+      <div id="board-screen"><nav class="fm-nav"><a href="/">对话</a><b>仪表盘</b><a href="/dashboard">刷新</a></nav></div>
+      <template id="board-details">${renderDashboardDetails(status)}</template>
+      <template id="board-update">${update}</template>
+      <div id="toast" class="toast" role="status" hidden></div>
+    </main>`
+    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/dashboard.js" defer></script>'
+    return res.type('text/html').send(layout(body, scripts, 'page-overview'))
   })
 
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))

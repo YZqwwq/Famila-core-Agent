@@ -121,7 +121,13 @@ async function mountMemory(host, headers = {}, mobile = false) {
     body.replaceChildren(overview)
     for (const row of entries.sort((a, b) => b.pinned - a.pinned)) {
       const card = node('details', null, 'card')
-      card.append(node('summary', (row.pinned ? '置顶 · ' : '') + row.kind + '　' + row.title), node('p', row.summary))
+      const title = node('summary', (row.pinned ? '置顶 · ' : '') + row.kind + '　' + row.title)
+      if (mobile && row.updated) {
+        title.append(node('time', new Date(row.updated).toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+        })))
+      }
+      card.append(title, node('p', row.summary))
       body.append(card)
       card.ontoggle = async () => {
         if (!card.open || card.dataset.loaded) return

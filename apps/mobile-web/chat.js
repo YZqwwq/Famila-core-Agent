@@ -6,22 +6,6 @@ const CHECK_SVG = '<svg class="tick-icon" viewBox="0 0 16 16" aria-hidden="true"
 const COPY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
 const COPIED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>'
 
-const PHASE_LABELS = { idle: '空闲', collecting: '正在收集消息', processing: '处理中' }
-const STAGE_LABELS = {
-  dispatching: '派发批次中',
-  preparing: '准备场景上下文',
-  scene_received: '进入情景网关',
-  model_request: '请求模型中',
-  model_wait: '等待模型思考',
-  model_headers: '模型开始响应',
-  model_body_complete: '接收模型响应',
-  action_start: '执行外部动作中',
-  action_end: '外部动作已完成',
-  scene_complete: '场景剧本完成',
-  processing: '整理回复中',
-  checking_commit: '核验提交状态',
-  settling: '落库结算中',
-}
 const ACTIVITY_LABELS = {
   dispatching: '正在准备…',
   preparing: '正在准备…',
@@ -45,14 +29,6 @@ const TASK_STATUS_LABELS = {
   failed: '已失败',
   cancelled: '已取消',
 }
-const INCIDENT_CATEGORY_LABELS = {
-  model_failover: '容灾切换',
-  mind_failure: '主心智失败',
-  subagent_failure: '子代理失败',
-  subagent_receipt_retry: '回执重试',
-  background_task: '后台维护',
-}
-
 // Suppress native Android WebView text selection & system context menu everywhere
 // except inside explicit editable inputs and the opt-in partial-selection sheet.
 const isSelectableTarget = target => Boolean(target && target.closest && target.closest('input, textarea, .selectable-text'))
@@ -66,10 +42,6 @@ document.addEventListener('selectstart', event => {
 function formatClock(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
-}
-
-function formatClockFull(ms) {
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(ms))
 }
 
 function formatDayKey(ms) {
@@ -92,11 +64,6 @@ function formatDuration(ms) {
   return (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' 秒'
 }
 
-function formatSceneTime(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return ''
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
-}
-
 function cleanTaskTitle(instruction, fallbackId) {
   const raw = String(instruction || fallbackId || '')
     .replace(/\s*【管家交付约定】[\s\S]*$/u, '')
@@ -104,35 +71,6 @@ function cleanTaskTitle(instruction, fallbackId) {
     .trim()
   if (!raw) return String(fallbackId || '后台任务')
   return raw.length > 46 ? raw.slice(0, 46) + '…' : raw
-}
-
-function summarizeTaskKey(task) {
-  const text = String(task?.summary || '').trim()
-  if (!text) return ''
-  try {
-    const parsed = JSON.parse(text)
-    if (parsed && typeof parsed === 'object') {
-      if (Array.isArray(parsed.documents) && parsed.documents.length) {
-        const docs = parsed.documents.filter(d => d && typeof d.title === 'string' && d.title.trim())
-        if (docs.length) {
-          return `产物：《${docs[0].title.trim().slice(0, 32)}》${docs.length > 1 ? ` 等 ${docs.length} 份` : ''}`
-        }
-      }
-      if (task.status !== 'completed' && typeof parsed.summary === 'string' && parsed.summary.trim()) {
-        return parsed.summary.trim().slice(0, 64)
-      }
-      return ''
-    }
-  } catch {}
-  if (task.status === 'completed') return ''
-  return text.replace(/\s+/g, ' ').slice(0, 64)
-}
-
-function pickDashboardTasks(tasks) {
-  if (!Array.isArray(tasks)) return []
-  const active = tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status))
-  const done = tasks.filter(t => !['queued', 'running', 'waiting_confirmation'].includes(t.status))
-  return [...active, ...done.slice(0, Math.max(1, 4 - active.length))].slice(0, 5)
 }
 
 function summarizeTask(summary) {
@@ -423,7 +361,10 @@ if (byId('login')) byId('login').onsubmit = async event => {
   event.preventDefault()
   try {
     const response = await post('/session', { password: byId('password').value })
-    if (response.ok) return location.reload()
+    if (response.ok) {
+      try { localStorage.setItem('famila-session-change',String(Date.now())) } catch {}
+      return location.reload()
+    }
     statusText(response.status === 429 ? '尝试次数过多，请稍后再试。' : '口令验证失败。')
   } catch { statusText('网络未连接，请重试。') }
 }
@@ -441,434 +382,76 @@ function pendingMessageStore(userId) {
   }
 }
 
-if (byId('logout-btn')) {
-  byId('logout-btn').onclick = async () => {
-    pendingMessageStore(byId('dashboard').dataset.userId).clear()
-    try { await post('/logout') } catch {}
-    location.reload()
-  }
+const isAndroidShell = typeof navigator !== 'undefined' && /FamilaAndroid\//.test(navigator.userAgent || '')
+let browserDialogDepth = 0
+let closingFromPopstate = false
+if (typeof window !== 'undefined' && !isAndroidShell) {
+  window.addEventListener('popstate', () => {
+    if (browserDialogDepth <= 0) return
+    browserDialogDepth--
+    const topDialog = document.querySelector('dialog.photo-lightbox[open]') || document.querySelector('dialog.document-reader[open]')
+    if (topDialog) {
+      closingFromPopstate = true
+      try { topDialog.close() } finally { closingFromPopstate = false }
+    }
+  })
+}
+const trackDialogHistory = dialog => {
+  if (isAndroidShell) return
+  browserDialogDepth++
+  history.pushState({ familaDialog: browserDialogDepth }, '')
+  dialog.addEventListener('close', () => {
+    if (!closingFromPopstate && browserDialogDepth > 0) {
+      browserDialogDepth--
+      history.back()
+    }
+  }, { once: true })
 }
 
-if (byId('dashboard')) {
-  const board = byId('dashboard')
-  const authenticated = board.dataset.auth === '1'
-  const refreshLink = byId('refresh-status')
-
-  const makeRow = (label, value, cls) => {
-    const div = document.createElement('div')
-    const dt = document.createElement('dt')
-    dt.textContent = label
-    const dd = document.createElement('dd')
-    dd.textContent = value
-    if (cls) dd.className = cls
-    div.append(dt, dd)
-    return div
-  }
-
-  const renderDetails = data => {
-    const agentEl = byId('agent-state')
-    if (agentEl) {
-      agentEl.textContent = ''
-      const dot = document.createElement('span')
-      dot.className = 'state-dot'
-      agentEl.append(dot, document.createTextNode(data.agentOnline ? '在线' : '暂不可用'))
-      agentEl.className = data.agentOnline ? 'online' : 'offline'
-    }
-    const bannerDot = byId('banner-dot')
-    const bannerSub = byId('banner-sub')
-    const activeTasks = Array.isArray(data.tasks) ? data.tasks.filter(t => ['queued', 'running', 'waiting_confirmation'].includes(t.status)) : []
-    if (bannerDot) {
-      bannerDot.className = 'presence-dot ' + (!data.agentOnline ? 'offline' : (data.runtime?.phase === 'processing' ? 'busy' : 'online'))
-    }
-    if (bannerSub) {
-      if (!data.agentOnline) bannerSub.textContent = data.message || '暂不可用'
-      else if (data.runtime?.phase === 'processing') bannerSub.textContent = '正在处理消息…'
-      else if (activeTasks.length) bannerSub.textContent = `${activeTasks.length} 个后台任务进行中`
-      else bannerSub.textContent = '在线 · 随时可聊'
-    }
-    const buildEl = byId('android-build')
-    if (buildEl) buildEl.textContent = data.androidBuild !== null ? String(data.androidBuild) : '暂无版本信息'
-    const timeEl = byId('checked-time')
-    if (timeEl) timeEl.textContent = `北京时间 ${formatClockFull(data.checkedAt || Date.now())} 更新`
-
-    const container = byId('dashboard-details')
-    if (!container || !data.authenticated) return
-    const opened = new Set([...container.querySelectorAll('.dash-group[open]')].map(node => node.id))
-    const existingScenes = [...container.querySelectorAll('details.scene-item[data-scene-id]')]
-    const openSceneIds = existingScenes.length
-      ? new Set(existingScenes.filter(el => el.open).map(el => el.dataset.sceneId))
-      : null
-    container.textContent = ''
-
-    if (data.identity) {
-      const idSection = document.createElement('section')
-      idSection.className = 'card'
-      idSection.id = 'identity-card'
-      const idTitle = document.createElement('h3')
-      idTitle.textContent = '当前设备身份'
-      const idDl = document.createElement('dl')
-      idDl.append(
-        makeRow('身份标记', data.identity.label || data.identity.userId),
-        makeRow('角色类型', data.identity.role === 'owner' ? '主人（独立主库）' : (data.message || '测试用户（完全隔离空间）'))
-      )
-      idSection.append(idTitle, idDl)
-      container.append(idSection)
-    }
-
-    const rt = data.runtime
-    const phaseText = rt?.phase ? (PHASE_LABELS[rt.phase] || rt.phase) : (data.agentOnline ? '在线' : '离线')
-    const stageText = rt?.progress?.stage ? (STAGE_LABELS[rt.progress.stage] || rt.progress.stage) : '待命中'
-    const stageElapsed = rt?.progress?.stageStartedAt ? formatDuration(Math.max(0, (data.checkedAt || Date.now()) - rt.progress.stageStartedAt)) : ''
-
-    const rtSection = document.createElement('section')
-    rtSection.className = 'card'
-    rtSection.id = 'runtime-card'
-    const rtTitle = document.createElement('h3')
-    rtTitle.textContent = '运行状态'
-    const rtDl = document.createElement('dl')
-    if (rt?.activeModel) {
-      rtDl.append(makeRow('当前生效通道', `${rt.activeProviderLabel ? rt.activeProviderLabel + ' · ' : ''}${rt.activeModel}`))
-    }
-    rtDl.append(
-      makeRow('当前工作态', phaseText),
-      makeRow('排队消息', `${Number(rt?.pendingRequests) || 0} 条`),
-      makeRow('当前阶段', stageText + (stageElapsed ? ' · ' + stageElapsed : ''))
-    )
-    rtSection.append(rtTitle, rtDl)
-    container.append(rtSection)
-
-    if (data.identity?.role === 'owner' && Array.isArray(data.scenes)) {
-      const scSection = document.createElement('section')
-      scSection.className = 'card'
-      scSection.id = 'scenes-card'
-      const scTitle = document.createElement('h3')
-      scTitle.textContent = '近三幕剧幕'
-      scSection.append(scTitle)
-      if (!data.scenes.length) {
-        const empty = document.createElement('p')
-        empty.className = 'empty'
-        empty.textContent = '暂无已落库的剧幕记录。'
-        scSection.append(empty)
-      } else {
-        const wrap = document.createElement('div')
-        wrap.className = 'scene-list'
-        const labels = ['最新一幕', '上一幕', '更早一幕']
-        data.scenes.slice(0, 3).forEach((scene, idx) => {
-          const details = document.createElement('details')
-          details.className = 'scene-item'
-          const sid = String(scene.id ?? idx)
-          details.dataset.sceneId = sid
-          if (openSceneIds ? openSceneIds.has(sid) : idx === 0) details.open = true
-          const sum = document.createElement('summary')
-          sum.className = 'scene-summary'
-          const lbl = document.createElement('span')
-          lbl.className = 'scene-label'
-          lbl.textContent = labels[idx] || `第 ${idx + 1} 幕`
-          sum.append(lbl)
-          if (scene.occurredAt) {
-            const tm = document.createElement('time')
-            tm.className = 'scene-time'
-            tm.textContent = formatSceneTime(scene.occurredAt)
-            sum.append(tm)
-          }
-          const bodyText = String(scene.content || '').trim()
-          const prev = document.createElement('span')
-          prev.className = 'scene-preview'
-          const compact = bodyText.replace(/\s+/g, ' ')
-          prev.textContent = compact.slice(0, 52) + (compact.length > 52 ? '…' : '')
-          sum.append(prev)
-          const body = document.createElement('div')
-          body.className = 'scene-body'
-          body.textContent = bodyText
-          details.append(sum, body)
-          wrap.append(details)
-        })
-        scSection.append(wrap)
-      }
-      container.append(scSection)
-    }
-
-    const taskSection = document.createElement('section')
-    taskSection.className = 'card'
-    const taskTitle = document.createElement('h3')
-    taskTitle.textContent = '后台任务'
-    taskSection.append(taskTitle)
-    if (!Array.isArray(data.tasks)) {
-      const empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '当前线上 Agent 为兼容模式，升级内核后将自动展示后台任务。'
-      taskSection.append(empty)
-    } else {
-      const shown = pickDashboardTasks(data.tasks)
-      if (!shown.length) {
-        const empty = document.createElement('p')
-        empty.className = 'empty'
-        empty.textContent = '当前暂无后台任务。'
-        taskSection.append(empty)
-      } else {
-        const ul = document.createElement('ul')
-        ul.className = 'task-list compact-task-list'
-        let showedDoneReannounce = false
-        for (const task of shown) {
-          const li = document.createElement('li')
-          li.className = `task-item compact task-${task.status}`
-          const head = document.createElement('div')
-          head.className = 'task-head'
-          const title = document.createElement('span')
-          title.className = 'task-title'
-          title.textContent = cleanTaskTitle(task.instruction, task.id)
-          const badge = document.createElement('span')
-          badge.className = `badge badge-${task.status}`
-          badge.textContent = TASK_STATUS_LABELS[task.status] || task.status
-          head.append(title, badge)
-          li.append(head)
-          const detail = summarizeTaskKey(task)
-          if (detail) {
-            const p = document.createElement('p')
-            p.className = 'task-summary'
-            p.textContent = detail
-            li.append(p)
-          }
-          const meta = document.createElement('div')
-          meta.className = 'task-meta'
-          if (task.updatedAt) {
-            const t = document.createElement('span')
-            t.textContent = formatClock(task.updatedAt)
-            meta.append(t)
-          }
-          if (task.status === 'waiting_confirmation') {
-            const reply = document.createElement('a')
-            reply.className = 'mini-link-btn'
-            reply.href = '/#tasks'
-            reply.textContent = '去对话回复'
-            meta.append(reply)
-          }
-          const isTerminal = ['completed', 'failed', 'cancelled'].includes(task.status)
-          const canReannounce = isTerminal && (task.status !== 'completed' || !showedDoneReannounce)
-          if (task.status === 'completed' && canReannounce) showedDoneReannounce = true
-          if (canReannounce) {
-            const reBtn = document.createElement('button')
-            reBtn.type = 'button'
-            reBtn.className = 'mini-link-btn'
-            reBtn.textContent = '重新汇报'
-            reBtn.dataset.reannounceTask = task.id
-            meta.append(reBtn)
-          }
-          if (meta.childNodes.length) li.append(meta)
-          ul.append(li)
-        }
-        taskSection.append(ul)
-      }
-    }
-    container.append(taskSection)
-
-    if (data.identity?.role === 'owner' && data.incidents) {
-      const inc = data.incidents
-      const incSection = document.createElement('section')
-      incSection.className = 'card'
-      const headRow = document.createElement('div')
-      headRow.className = 'card-head-row'
-      const incTitle = document.createElement('h3')
-      incTitle.textContent = `最近异常与容灾切换${inc.unreadCount > 0 ? `（${inc.unreadCount} 条未读）` : ''}`
-      headRow.append(incTitle)
-      if (inc.unreadCount > 0) {
-        const ackBtn = document.createElement('button')
-        ackBtn.type = 'button'
-        ackBtn.className = 'mini-btn'
-        ackBtn.textContent = '全部已阅'
-        ackBtn.id = 'ack-incidents-btn'
-        headRow.append(ackBtn)
-      }
-      incSection.append(headRow)
-      if (inc.persistenceError) {
-        const warn = document.createElement('p')
-        warn.className = 'task-summary'
-        warn.style.color = 'var(--danger)'
-        warn.textContent = inc.persistenceError
-        incSection.append(warn)
-      }
-      const list = Array.isArray(inc.recent) ? inc.recent : []
-      if (!list.length) {
-        const empty = document.createElement('p')
-        empty.className = 'empty'
-        empty.textContent = '近期没有模型切换或异常记录，系统运行稳定。'
-        incSection.append(empty)
-      } else {
-        const ul = document.createElement('ul')
-        ul.className = 'incident-list'
-        for (const item of list.slice(0, 12)) {
-          const li = document.createElement('li')
-          li.className = `incident-item ${item.acknowledged ? 'acked' : 'unread'} severity-${item.severity || 'warn'}`
-          const head = document.createElement('div')
-          head.className = 'task-head'
-          const title = document.createElement('span')
-          title.className = 'task-title'
-          title.textContent = `[${INCIDENT_CATEGORY_LABELS[item.category] || item.category}] ${item.title}`
-          const outcome = item.outcome || (item.recovered ? 'recovered' : 'failed')
-          const badge = document.createElement('span')
-          badge.className = `badge ${outcome === 'recovered' ? 'badge-completed' : (outcome === 'retrying' ? 'badge-waiting_confirmation' : 'badge-failed')}`
-          badge.textContent = outcome === 'recovered' ? '已恢复' : (outcome === 'retrying' ? '待重试' : '最终失败')
-          head.append(title, badge)
-          li.append(head)
-          const p = document.createElement('p')
-          p.className = 'task-summary'
-          p.textContent = item.detail || ''
-          li.append(p)
-          const meta = document.createElement('div')
-          meta.className = 'task-meta'
-          if (item.modelFrom && item.modelTo) {
-            const route = document.createElement('span')
-            route.textContent = `${item.modelFrom} → ${item.modelTo}`
-            meta.append(route)
-          } else if (item.modelFrom) {
-            const route = document.createElement('span')
-            route.textContent = item.modelFrom
-            meta.append(route)
-          }
-          if (item.created) {
-            const t = document.createElement('span')
-            t.textContent = formatClockFull(item.created)
-            meta.append(t)
-          }
-          li.append(meta)
-          ul.append(li)
-        }
-        incSection.append(ul)
-      }
-      container.append(incSection)
-    }
-
-    const latSection = document.createElement('section')
-    latSection.className = 'card'
-    latSection.id = 'latency-card'
-    const latTitle = document.createElement('h3')
-    latTitle.textContent = '最近一次回复耗时'
-    latSection.append(latTitle)
-    const receipt = rt?.lastReceipt
-    if (receipt) {
-      const totalMs = receipt.settledAt && receipt.dispatchedAt ? receipt.settledAt - receipt.dispatchedAt : null
-      const workMs = receipt.sentAt && receipt.dispatchedAt ? receipt.sentAt - receipt.dispatchedAt : null
-      const settleMs = receipt.settledAt && receipt.handlingAt ? receipt.settledAt - receipt.handlingAt : null
-      latSection.dataset.times = JSON.stringify([workMs, totalMs, settleMs])
-      const latDl = document.createElement('dl')
-      latDl.append(
-        makeRow('总耗时', formatDuration(totalMs)),
-        makeRow('思考与处理', formatDuration(workMs)),
-        makeRow('落库结算', formatDuration(settleMs))
-      )
-      latSection.append(latDl)
-    } else {
-      const empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '当前进程尚无已结算的回复记录。'
-      latSection.append(empty)
-    }
-    container.append(latSection)
-    organizeDashboard(container, opened)
-  }
-
-  // Use the same grouping for the first server render and subsequent status snapshots.
-  function organizeDashboard(container, opened = new Set()) {
-    const latency = container.querySelector('#latency-card')
-    const [work, total, settlement] = JSON.parse(latency?.dataset.times || '[]')
-    if ([work, total, settlement].every(n => Number.isFinite(n) && n >= 0) &&
-        total > 0 && work + settlement <= total) {
-      const bar = document.createElement('div')
-      bar.className = 'latency-bar'
-      bar.setAttribute('aria-hidden', 'true')
-      for (const ms of [work, total - work - settlement, settlement]) {
-        const part = document.createElement('span')
-        part.style.flexGrow = String(ms)
-        bar.append(part)
-      }
-      const list = latency.querySelector('dl')
-      list.before(bar)
-      list.lastElementChild.before(makeRow('传递与等待', formatDuration(total - work - settlement)))
-      list.classList.add('latency-legend')
-    }
-    const incidents = container.querySelector('.incident-list')
-    if (incidents && incidents.children.length > 1) {
-      const more = document.createElement('details')
-      more.id = 'group-history'
-      more.className = 'dash-group'
-      more.open = opened.has(more.id)
-      const heading = document.createElement('summary')
-      heading.textContent = '更早的异常记录（' + (incidents.children.length - 1) + '）'
-      const history = document.createElement('ul')
-      history.className = 'incident-list'
-      history.append(...Array.from(incidents.children).slice(1))
-      more.append(heading, history)
-      incidents.after(more)
-    }
-    for (const id of ['runtime-card', 'scenes-card', 'identity-card']) {
-      const section = container.querySelector('#' + id)
-      if (!section) continue
-      const group = document.createElement('details')
-      group.className = 'card dash-group'
-      group.id = 'group-' + id
-      group.open = opened.has(group.id)
-      const summary = document.createElement('summary')
-      summary.textContent = section.querySelector('h3').textContent
-      group.append(summary)
-      section.className = 'group-body'
-      container.append(group)
-      group.append(section)
-    }
-  }
-  if (authenticated) organizeDashboard(byId('dashboard-details'))
-
-  const refreshStatus = async (manual = false) => {
-    if (!authenticated || (document.hidden && !manual)) return
-    const label = refreshLink?.querySelector('span')
-    if (manual && label) label.textContent = '刷新中…'
-    try {
-      const response = await fetch('/api/status')
-      if (response.status === 401) return location.reload()
-      if (!response.ok) throw Error()
-      renderDetails(await response.json())
-    } catch {
-      const time = byId('checked-time')
-      if (time) time.textContent = '更新失败，当前显示上次的状态'
-      if (manual && byId('banner-sub')) byId('banner-sub').textContent = '刷新失败，请稍后重试'
-    }
-    finally { if (manual && label) label.textContent = '刷新' }
-  }
-
-  if (authenticated && refreshLink) {
-    refreshLink.onclick = event => {
-      event.preventDefault()
-      refreshStatus(true)
-    }
-    const dashContainer = byId('dashboard-details')
-    if (dashContainer) {
-      dashContainer.addEventListener('click', async event => {
-        const ackBtn = event.target.closest && event.target.closest('#ack-incidents-btn')
-        if (ackBtn) {
-          ackBtn.disabled = true
-          try {
-            const r = await post('/api/incidents/ack', {})
-            if (r.ok) refreshStatus(true)
-            else ackBtn.textContent = '写入失败，重试'
-          } catch { ackBtn.textContent = '写入失败，重试' }
-          finally { ackBtn.disabled = false }
-          return
-        }
-        const reBtn = event.target.closest && event.target.closest('[data-reannounce-task]')
-        if (reBtn) {
-          const taskId = reBtn.dataset.reannounceTask
-          if (!taskId) return
-          reBtn.disabled = true
-          reBtn.textContent = '已触发…'
-          try {
-            const r = await post('/api/tasks/' + encodeURIComponent(taskId) + '/reannounce', {})
-            reBtn.textContent = r.ok ? '已交给 Famila' : '触发失败'
-          } catch { reBtn.textContent = '触发失败' }
-        }
-      })
-    }
-    setInterval(() => refreshStatus(false), 5000)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(false) })
-  }
+async function openDocument(card, headers = {}) {
+  const dialog = document.createElement('dialog')
+  dialog.className = 'document-reader'
+  dialog.setAttribute('aria-label', card.title)
+  const toolbar = document.createElement('header')
+  const heading = document.createElement('span')
+  heading.className = 'document-reader-title'
+  heading.textContent = card.title || '文档'
+  const actions = document.createElement('div')
+  actions.className = 'document-reader-actions'
+  const close = document.createElement('button')
+  close.type = 'button'
+  close.className = 'reader-btn'
+  close.textContent = '关闭'
+  close.onclick = () => dialog.close()
+  actions.append(close)
+  toolbar.append(heading, actions)
+  const article = document.createElement('article')
+  article.textContent = '正在打开…'
+  dialog.append(toolbar, article)
+  document.body.append(dialog)
+  const controller = new AbortController()
+  dialog.addEventListener('close', () => { controller.abort(); dialog.remove() }, { once: true })
+  trackDialogHistory(dialog)
+  dialog.showModal()
+  try {
+    const url = '/api/documents/' + encodeURIComponent(card.id)
+    const response = await fetch(url, {headers, signal:controller.signal})
+    if (!response.ok) throw Error()
+    const doc = await response.json()
+    heading.textContent = doc.title || card.title || '文档'
+    renderRichText(article, doc.markdown)
+    const copy = document.createElement('button')
+    copy.type = 'button'
+    copy.className = 'reader-btn'
+    copy.textContent = '复制全文'
+    copy.onclick = () => copyText(doc.markdown, '已复制文档全文')
+    const download = document.createElement('a')
+    download.className = 'reader-btn primary'
+    download.textContent = '下载 .md'
+    download.href = url + '?download=1'
+    download.download = doc.title + '.md'
+    actions.prepend(copy, download)
+  } catch { article.textContent = '文档暂时无法打开，请稍后重试。' }
 }
 
 if (byId('compose')) {
@@ -1149,78 +732,6 @@ if (byId('compose')) {
     if (!thinkingBar) return
     thinkingBar.hidden = !visible
     if (visible && thinkingText && text) thinkingText.textContent = text
-  }
-
-  const isAndroidShell = /FamilaAndroid\//.test(navigator.userAgent || '')
-  let browserDialogDepth = 0
-  let closingFromPopstate = false
-  if (!isAndroidShell) {
-    window.addEventListener('popstate', () => {
-      if (browserDialogDepth <= 0) return
-      browserDialogDepth--
-      const topDialog = document.querySelector('dialog.photo-lightbox[open]') || document.querySelector('dialog.document-reader[open]')
-      if (topDialog) {
-        closingFromPopstate = true
-        try { topDialog.close() } finally { closingFromPopstate = false }
-      }
-    })
-  }
-  const trackDialogHistory = dialog => {
-    if (isAndroidShell) return
-    browserDialogDepth++
-    history.pushState({ familaDialog: browserDialogDepth }, '')
-    dialog.addEventListener('close', () => {
-      if (!closingFromPopstate && browserDialogDepth > 0) {
-        browserDialogDepth--
-        history.back()
-      }
-    }, { once: true })
-  }
-
-  async function openDocument(card) {
-    const dialog = document.createElement('dialog')
-    dialog.className = 'document-reader'
-    dialog.setAttribute('aria-label', card.title)
-    const toolbar = document.createElement('header')
-    const heading = document.createElement('span')
-    heading.className = 'document-reader-title'
-    heading.textContent = card.title || '文档'
-    const actions = document.createElement('div')
-    actions.className = 'document-reader-actions'
-    const close = document.createElement('button')
-    close.type = 'button'
-    close.className = 'reader-btn'
-    close.textContent = '关闭'
-    close.onclick = () => dialog.close()
-    actions.append(close)
-    toolbar.append(heading, actions)
-    const article = document.createElement('article')
-    article.textContent = '正在打开…'
-    dialog.append(toolbar, article)
-    document.body.append(dialog)
-    const controller = new AbortController()
-    dialog.addEventListener('close', () => { controller.abort(); dialog.remove() }, { once: true })
-    trackDialogHistory(dialog)
-    dialog.showModal()
-    try {
-      const url = '/api/documents/' + encodeURIComponent(card.id)
-      const response = await fetch(url, {signal:controller.signal})
-      if (!response.ok) throw Error()
-      const doc = await response.json()
-      heading.textContent = doc.title || card.title || '文档'
-      renderRichText(article, doc.markdown)
-      const copy = document.createElement('button')
-      copy.type = 'button'
-      copy.className = 'reader-btn'
-      copy.textContent = '复制全文'
-      copy.onclick = () => copyText(doc.markdown, '已复制文档全文')
-      const download = document.createElement('a')
-      download.className = 'reader-btn primary'
-      download.textContent = '下载 .md'
-      download.href = url + '?download=1'
-      download.download = doc.title + '.md'
-      actions.prepend(copy, download)
-    } catch { article.textContent = '文档暂时无法打开，请稍后重试。' }
   }
 
   const buildFamilaActions = (item, created, meta) => {
@@ -1761,6 +1272,16 @@ if (byId('compose')) {
     finally {
       activityTimer = setTimeout(pollActivity, busy ? 1800 : 6000)
     }
+  }
+  if (location.hash === '#retry') {
+    history.replaceState(null, '', location.pathname + location.search)
+    requestAnimationFrame(() => {
+      const last = Array.from(list.querySelectorAll('.me')).at(-1)
+      if (isActionableFailed(last)) {
+        last.scrollIntoView({ block: 'center' })
+        openFailedActionMenu(last, last)
+      }
+    })
   }
   if (location.hash === '#tasks') {
     history.replaceState(null, '', location.pathname + location.search)

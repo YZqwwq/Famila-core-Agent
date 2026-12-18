@@ -94,6 +94,7 @@ export class RuntimeOperations {
     this.day = day
     this.used = Number(r.used)
   }
+  get dailyCny() { return this.config.dailyCny }
   get exhausted() {
     return (dayOf(this.now()) === this.day ? this.used : 0) >= Math.round(this.config.dailyCny * unit)
   }

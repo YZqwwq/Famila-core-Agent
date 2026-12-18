@@ -170,6 +170,12 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       return target.resolveFailedUserMessage(req.params.id, req.body?.resolution ?? 'dismissed')
     }
   )
+  app.get('/dashboard/metrics', async (req, reply) => {
+    if (!hasIdentityHeaders(req.headers)) return reply.code(400).send({ error: 'Explicit identity required' })
+    const { target, identity } = await runtimeFor(req)
+    if (!target.dashboardMetrics) return reply.code(503).send({ error: 'Dashboard unavailable' })
+    return reply.header('Cache-Control', 'no-store').send(await target.dashboardMetrics(identity))
+  })
   app.get('/health', async req => {
     if (req.headers['x-famila-health-scope'] === 'public' &&
         !hasIdentityHeaders(req.headers)) return { accepting: runtime.getStatus().accepting }

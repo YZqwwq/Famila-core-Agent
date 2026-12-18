@@ -1,0 +1,559 @@
+/* global byId, formatClock, formatDayKey, formatDuration, mountMemory, openDocument, pendingMessageStore */
+;(() => {
+  const board = byId('dashboard')
+  const screen = byId('board-screen')
+  const details = byId('board-details')
+  const userId = board.dataset.userId
+  const headers = { 'x-dashboard-user': userId }
+  let state = JSON.parse(board.dataset.state)
+  const owner = state.identity.role === 'owner'
+  const metricNames = { talk: '对话轮次', latency: '回复耗时', ...(owner ? { cost: '模型费用' } : {}) }
+  const titles = {
+    ...metricNames,
+    tasks: '任务与交付',
+    memory: '关键记忆',
+    system: owner ? '运行与异常' : '运行状态',
+    ...(owner ? { scene: '近期剧幕' } : {}),
+    settings: '设置'
+  }
+  const day = 86400000
+  const arrow = '<i class="fm-ar" aria-hidden="true"></i>'
+  const escape = (value) =>
+    String(value).replace(
+      /[&<>"']/g,
+      (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]
+    )
+  const btn = (action, body, cls = '', extra = '') =>
+    `<button type="button" class="${cls}" data-do="${action}" ${extra}>${body}</button>`
+  const link = (key, tail = '') =>
+    `<a href="#${key}" class="fm-pair fm-li"><span>${titles[key]}</span><span class="fm-tail">${tail}${arrow}</span></a>`
+  const row = (name, value) => `<div class="fm-rule fm-pair"><span>${name}</span><span>${value}</span></div>`
+  const section = (name, body) =>
+    (name ? `<h2 class="fm-group">${name}</h2>` : '') + `<div class="fm-sect">${body}</div>`
+  const sum = (list) => list.reduce((a, b) => a + b, 0)
+  const shortDate = (ms) => {
+    const [, month, day] = formatDayKey(ms).split('-')
+    return Number(month) + '月' + Number(day) + '日'
+  }
+  const stamp = (ms) =>
+    ms ? (formatDayKey(ms) === formatDayKey(state.checkedAt) ? '' : shortDate(ms) + ' ') + formatClock(ms) : ''
+  const money = (micro, precise = false) =>
+    '¥' +
+    (micro / 1e6)
+      .toFixed(micro && (micro < 10000 || (precise && micro % 10000)) ? 6 : 2)
+      .replace(/(\.\d{2}\d*?)0+$/, '$1')
+  const amount = (k, v) => {
+    if (v == null) return '—'
+    if (k === 'cost') return '<span class="fm-currency">¥</span>' + (v && v < 10000 ? '&lt;0.01' : money(v).slice(1))
+    return (
+      (k === 'latency' ? (v / 1000).toFixed(1) : v) +
+      '<span class="fm-unit">' +
+      (k === 'latency' ? '秒' : '轮') +
+      '</span>'
+    )
+  }
+  let page,
+    metrics,
+    refreshing,
+    reading,
+    stale = false,
+    metricsError = false,
+    acting = false
+  let week = false
+  const current = () => (week ? metrics?.week : metrics?.today)
+  const total = (k) => (!current() ? null : k === 'latency' ? current().medianMs : sum(current()[k]))
+  const themeKey = 'famila-dashboard-theme:' + userId
+  let theme = 'auto'
+  try {
+    theme = localStorage.getItem(themeKey) || theme
+  } catch {}
+  const applyTheme = () => {
+    document.documentElement.dataset.theme = theme
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+      meta.content = getComputedStyle(document.documentElement).getPropertyValue('--base').trim()
+    }
+  }
+  applyTheme()
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme)
+
+  function period() {
+    const end = metrics?.today.start ?? state.checkedAt
+    const date = week
+      ? shortDate(end - 6 * day) + ' – ' + shortDate(end)
+      : shortDate(end) +
+        '　' +
+        new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', weekday: 'short' }).format(end)
+    return `<div class="fm-period fm-pair"><span>${date}</span><div class="fm-switch" role="group" aria-label="统计范围">
+      ${btn('day', '今天', '', `aria-pressed="${!week}"`)}${btn('week', '近 7 天', '', `aria-pressed="${week}"`)}</div></div>`
+  }
+
+  // Missing reply times are gaps. Never turn empty days into instantaneous replies.
+  function wave(k, large = false) {
+    const values = current()?.[k] ?? []
+    const numeric = values.filter(Number.isFinite)
+    if (!numeric.length) return '<span></span>'
+    const top = Math.max(...numeric)
+    const bottom = k === 'latency' ? Math.min(...numeric) : 0
+    const w = large ? 346 : 115,
+      h = large ? 130 : 34,
+      pad = large ? 7 : 4
+    const points = values.map((v, i) => {
+      if (v == null) return null
+      const x = values.length === 1 ? w / 2 : (i / (values.length - 1)) * (w - 2 * pad) + pad
+      const y = top === bottom ? h / 2 : h - pad - ((v - bottom) / (top - bottom)) * (h - 2 * pad)
+      return x.toFixed(2) + ',' + y.toFixed(2)
+    })
+    const gradient = 'area-' + k
+    const runs = points
+      .join(' ')
+      .trim()
+      .split(/  +/)
+      .map((run) => run.split(' '))
+    const paths = runs
+      .map((run) => {
+        const x0 = run[0].split(',')[0],
+          x1 = run.at(-1).split(',')[0]
+        if (run.length === 1) return `<circle cx="${x0}" cy="${run[0].split(',')[1]}" r="2" fill="currentColor"/>`
+        const d = 'M' + run.join(' L')
+        return `<path fill="url(#${gradient})" d="${d} L${x1},${h} L${x0},${h} Z"/>
+        <path d="${d}" stroke="currentColor" stroke-width="${large ? 2 : 1.6}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`
+      })
+      .join('')
+    const [x, y] = runs.at(-1).at(-1).split(',')
+    return `<svg class="${large ? 'fm-bigchart' : 'fm-wave'}" role="img" aria-label="${metricNames[k]}趋势" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <defs><linearGradient id="${gradient}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".18"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+      ${paths}<circle class="cursor" cx="${x}" cy="${y}" r="${large ? 3.8 : 2.4}" fill="currentColor"/></svg>`
+  }
+  function taskSummary() {
+    const t = state.tasks
+    if (!t) return '暂不可用'
+    if (t.waiting) return `<strong class="fm-amber">${t.waiting} 项待确认</strong>`
+    if (t.running) return t.running + ' 项进行中'
+    if (t.latest)
+      return { completed: '最近完成 ', failed: '最近失败 ', cancelled: '已取消 ' }[t.status] + stamp(t.latest)
+    return metrics?.documents.length ? '最近交付 ' + stamp(metrics.documents[0].created) : '暂无任务'
+  }
+  function runtimeSummary() {
+    if (stale) return '更新失败'
+    if (!state.agentOnline) return '暂不可用'
+    const inc = state.incidents
+    if (inc?.persistenceError) return '<strong class="fm-red">异常记录写入失败</strong>'
+    if (inc?.failed) return `<strong class="fm-red">${inc.failed} 项未解决</strong>`
+    if (inc?.retrying) return `<strong class="fm-amber">${inc.retrying} 项待重试</strong>`
+    if (inc?.alert) return '<strong class="fm-amber">持续异常</strong>'
+    if (inc?.unread) return inc.unread + ' 次已恢复'
+    return { idle: '空闲', processing: '处理中', collecting: '接收中' }[state.phase] || '在线'
+  }
+  function failure() {
+    return metrics?.failedAt
+      ? `<a href="/#retry" class="fm-fault fm-pair"><span>${stamp(metrics.failedAt)}　上一条消息未回复</span><span>去重试</span></a>`
+      : ''
+  }
+  function home() {
+    const memory = current()?.memory
+    const summary = memory
+      ? memory.added || memory.updated
+        ? `新增 ${memory.added}　更新 ${memory.updated}`
+        : '无变动'
+      : '—'
+    const [tone, label] = stale
+      ? ['amber', '状态未知']
+      : !state.agentOnline
+        ? ['red', '暂不可用']
+        : state.onBackup
+          ? ['amber', '备用通道']
+          : ['green', '在线']
+    const model = state.model === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : state.model
+    const stocks = Object.keys(metricNames)
+      .map(
+        (k) =>
+          `<a href="#${k}" class="fm-stock"><span>${metricNames[k]}</span>${wave(k)}<span class="fm-value">${amount(k, total(k))}</span></a>`
+      )
+      .join('')
+    return `<a href="#system" class="fm-hero fm-pair"><span><span class="fm-brand">Famila</span>
+      <span class="fm-model">${escape(state.message || model || '')}</span></span>
+      <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
+      ${failure()}${period()}<div>${stocks}</div>
+      <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
+      ${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
+      <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>`
+  }
+
+  function tick(k, index, short = false) {
+    if (week) {
+      const when = current().start + day * index
+      return short ? formatDayKey(when).slice(5).replace('-', '/') : shortDate(when)
+    }
+    return k === 'latency' ? '第 ' + (index + 1) + ' 轮' : String(index).padStart(2, '0') + ':00'
+  }
+  function chartText(k, i) {
+    const v = current()[k][i]
+    return (
+      tick(k, i) +
+      '　' +
+      (v == null ? '无回复' : k === 'cost' ? money(v, true) : k === 'talk' ? v + ' 轮' : formatDuration(v))
+    )
+  }
+  function chart(k) {
+    const values = current()[k]
+    if (!values.some(Number.isFinite)) return '<p class="fm-sub">暂无回复记录</p>'
+    const end = values.length - 1
+    let index = end
+    while (values[index] == null) index--
+    const ticks = week ? values.map((_, i) => i) : [...new Set([0, Math.round(end / 2), end])]
+    const slice = week ? '按天' : k === 'latency' ? '按轮次' : '按小时'
+    const control = end
+      ? `<input aria-label="查看${titles[k]}数据点" aria-valuetext="${chartText(k, index)}" type="range" min="0" max="${end}" value="${index}" step="1">`
+      : ''
+    return `<div class="fm-pair"><span class="fm-sub">${slice}</span><span class="fm-datum">${chartText(k, index)}</span></div>
+      <div class="fm-chartwrap">${wave(k, true)}${control}</div>
+      <div class="fm-scale">${ticks.map((i) => '<span>' + tick(k, i, true) + '</span>').join('')}</div>`
+  }
+  screen.addEventListener('input', (event) => {
+    const control = event.target
+    if (!control.matches('.fm-chartwrap input')) return
+    const point = screen.querySelector('.cursor')
+    const index = control.valueAsNumber
+    const series = current()[page]
+    const numeric = series.filter(Number.isFinite)
+    const high = Math.max(...numeric),
+      low = page === 'latency' ? Math.min(...numeric) : 0
+    point.setAttribute('cx', 7 + (332 * index) / (series.length - 1))
+    point.setAttribute('cy', high === low ? 65 : 123 - (116 * (series[index] - low)) / (high - low))
+    point.setAttribute('visibility', series[index] == null ? 'hidden' : 'visible')
+    const text = chartText(page, index)
+    screen.querySelector('.fm-datum').textContent = text
+    control.setAttribute('aria-valuetext', text)
+  })
+  function breakdown(k) {
+    const p = current()
+    if (k === 'talk') {
+      const peak = Math.max(...p.talk)
+      const index = p.talk.indexOf(peak)
+      return (
+        (week ? row('日均对话', (sum(p.talk) / 7).toFixed(1) + ' 轮') : '') +
+        row('上次回复', stamp(p.lastReply) || '—') +
+        (peak
+          ? row(
+              week ? '对话最多' : '最活跃时段',
+              tick(k, index) + (week ? '' : ' – ' + String(index + 1).padStart(2, '0') + ':00') + ' · ' + peak + ' 轮'
+            )
+          : '')
+      )
+    }
+    if (k === 'latency') {
+      const samples = p.latency.filter(Number.isFinite)
+      if (!samples.length) return ''
+      return (
+        row(week ? '今天的中位数' : '最近一次', formatDuration(week ? metrics.today.medianMs : samples.at(-1))) +
+        row(week ? '最低日中位数' : '最快', formatDuration(Math.min(...samples))) +
+        row(week ? '最高日中位数' : '最慢', formatDuration(Math.max(...samples)))
+      )
+    }
+    const scopes = {
+      dialogue: '对话',
+      engine: '内部处理',
+      embeddings: '向量检索',
+      memory: '记忆整理',
+      document: '文档阅读',
+      awakening: '自主唤醒',
+      exploration: '自主探索',
+      lookup: '联网查询',
+      portrait: '画像整理',
+      idle_portrait: '后台画像整理'
+    }
+    const items = Object.entries(p.scopes)
+      .sort((a, b) => b[1] - a[1])
+      .map(([key, v]) => row(scopes[key] || escape(key), money(v, true)))
+      .join('')
+    const left = metrics.budgetMicro - sum(metrics.today.cost)
+    return (
+      (week ? row('日均费用', money(Math.round(sum(p.cost) / 7))) : '') +
+      items +
+      row('今日预算', money(metrics.budgetMicro)) +
+      row(left < 0 ? '今日超出预算' : '今日剩余额度', money(Math.abs(left)))
+    )
+  }
+  function stats(k) {
+    if (!metrics)
+      return metricsError ? btn('refresh', '统计暂不可用 · 重试', 'fm-link') : '<p class="fm-sub">正在读取…</p>'
+    const caption = k === 'latency' ? '回复中位数' : week ? '7 天合计' : '今日合计'
+    const side =
+      k === 'talk' && owner
+        ? link('scene', stamp(state.lastScene))
+        : k === 'latency'
+          ? link('system', runtimeSummary())
+          : ''
+    return (
+      period() +
+      `<div class="fm-pair fm-numhead"><div class="fm-detail-value">${amount(k, total(k))}</div><span class="fm-sub">${caption}</span></div>` +
+      chart(k) +
+      section('', breakdown(k)) +
+      side
+    )
+  }
+  function settings() {
+    const options = [
+      ['auto', '跟随系统'],
+      ['light', '浅色'],
+      ['dark', '深色']
+    ]
+    return (
+      section('当前身份', row('账号', escape(state.identity.label)) + row('角色', owner ? '主人' : '测试用户')) +
+      section(
+        '外观',
+        options
+          .map(([id, name]) =>
+            btn(
+              'theme-' + id,
+              `<span>${name}</span>` + (theme === id ? '<span class="fm-accent">已选</span>' : ''),
+              'fm-li fm-pair',
+              `aria-pressed="${theme === id}"`
+            )
+          )
+          .join('')
+      ) +
+      section(
+        '客户端',
+        row('Android 最新构建', state.androidBuild !== null ? 'Build ' + state.androidBuild : '—') +
+          byId('board-update').innerHTML
+      ) +
+      btn('logout', '切换身份 / 退出', 'fm-link', 'id="logout-btn"')
+    )
+  }
+  function card(id) {
+    return details.content.getElementById(id + '-card')?.outerHTML || ''
+  }
+  function tasks() {
+    const docs = metrics?.documents || []
+    return (
+      card('tasks') +
+      (docs.length
+        ? section(
+            '最近交付',
+            docs
+              .map((doc, i) =>
+                btn(
+                  'document',
+                  `<span>${escape(doc.title)}</span><span class="fm-tail">${stamp(doc.created)}${arrow}</span>`,
+                  'fm-li fm-pair document-link',
+                  `data-index="${i}"`
+                )
+              )
+              .join('')
+          )
+        : '')
+    )
+  }
+  function system() {
+    return (
+      failure() +
+      section(
+        '',
+        row('移动服务', stale ? '连接中断' : '在线') +
+          row('Agent', stale ? '状态未知' : state.agentOnline ? '在线' : '暂不可用')
+      ) +
+      card('runtime') +
+      card('latency') +
+      (owner ? card('incidents') : '')
+    )
+  }
+  function render(reset = false) {
+    if (!reset && (page === 'memory' || acting || document.querySelector('dialog[open]'))) return
+    const homePage = page === 'home'
+    const scenes = Array.from(screen.querySelectorAll('[data-scene-id]')).map((el) => [el.dataset.sceneId, el.open])
+    const focused = screen.contains(document.activeElement) ? document.activeElement : null
+    const scroll = document.body.scrollTop
+    const nav = `<nav class="fm-nav" aria-label="页面导航"><a href="${homePage ? '/' : '#home'}">${arrow}${homePage ? '对话' : '概览'}</a><b>${homePage ? '仪表盘' : ''}</b>${homePage ? '<a href="#settings">设置</a>' : '<span></span>'}</nav>`
+    const pages = {
+      home,
+      tasks,
+      system,
+      settings,
+      memory: () => '<div id="memory-page"></div>',
+      scene: () => card('scenes')
+    }
+    const body = Object.hasOwn(metricNames, page) ? stats(page) : pages[page]()
+    screen.innerHTML =
+      nav + '<div class="fm-panel">' + (homePage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`) + body + '</div>'
+    if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
+    if (page === 'scene') {
+      const states = new Map(scenes)
+      for (const el of screen.querySelectorAll('[data-scene-id]'))
+        if (states.has(el.dataset.sceneId)) el.open = states.get(el.dataset.sceneId)
+    }
+    if (page === 'system') {
+      const latency = byId('latency-card')
+      const [work, total, settle] = JSON.parse(latency?.dataset.times || '[]')
+      if ([work, total, settle].every((n) => Number.isFinite(n) && n >= 0) && total > 0 && work + settle <= total) {
+        const list = latency.querySelector('dl')
+        const bar = document.createElement('div')
+        bar.className = 'latency-bar'
+        for (const ms of [work, total - work - settle, settle]) {
+          const part = document.createElement('span')
+          part.style.flexGrow = String(ms)
+          bar.append(part)
+        }
+        list.before(bar)
+        list.lastElementChild.insertAdjacentHTML(
+          'beforebegin',
+          `<div><dt>传递与等待</dt><dd>${formatDuration(total - work - settle)}</dd></div>`
+        )
+        list.classList.add('latency-legend')
+      }
+    }
+    if (!reset && focused) {
+      const match = [...screen.querySelectorAll('a,button,input,summary')].find((el) => el.isEqualNode(focused))
+      match?.focus({ preventScroll: true })
+    }
+    document.body.scrollTop = reset ? 0 : scroll
+  }
+
+  async function request(path, write = false) {
+    const response = await fetch(path, {
+      headers: write ? { ...headers, 'content-type': 'application/json' } : headers,
+      method: write ? 'POST' : 'GET',
+      body: write ? '{}' : undefined,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12000)
+    })
+    if (response.status === 401) {
+      board.hidden = true
+      location.replace('/dashboard')
+    }
+    if (!response.ok) throw Error('Dashboard unavailable')
+    return response
+  }
+  async function readMetrics() {
+    if (reading || document.hidden) return
+    reading = true
+    try {
+      metrics = await (await request('/api/dashboard/metrics')).json()
+      metricsError = false
+    } catch {
+      metricsError = true
+    } finally {
+      reading = false
+    }
+    if (page !== 'scene' && page !== 'settings') render()
+  }
+  async function refresh(force = false) {
+    if (refreshing || document.hidden || acting) return
+    refreshing = true
+    try {
+      const result = await (await request('/api/dashboard')).json()
+      if (result.state.identity.userId !== userId || result.state.identity.role !== state.identity.role)
+        return location.reload()
+      state = result.state
+      details.innerHTML = result.details
+      stale = false
+    } catch {
+      stale = true
+    } finally {
+      refreshing = false
+    }
+    if (!Object.hasOwn(metricNames, page)) render()
+    if (force || !metrics || state.checkedAt - metrics.at > 30000) void readMetrics()
+  }
+  screen.addEventListener('click', async (event) => {
+    const button = event.target.closest('button')
+    const destination = event.target.closest('a[href^="#"]')?.hash.slice(1)
+    if (destination && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault()
+      if (destination === 'home') return overview()
+      const fromHome = page === 'home' || history.state?.fromHome
+      history[page === 'home' ? 'pushState' : 'replaceState']({ fromHome }, '', '#' + destination)
+      return navigate()
+    }
+    if (!button || acting) return
+    const action = button.dataset.do
+    if (action === 'day' || action === 'week') {
+      week = action === 'week'
+      return render()
+    }
+    if (action === 'refresh') return refresh(true)
+    if (action?.startsWith('theme-')) {
+      theme = action.slice(6)
+      try {
+        localStorage.setItem(themeKey, theme)
+      } catch {}
+      applyTheme()
+      return render()
+    }
+    if (action === 'document') return openDocument(metrics.documents[button.dataset.index], headers)
+    const task = button.dataset.reannounceTask
+    const ack = button.id === 'ack-incidents-btn'
+    if (!ack && !task && action !== 'logout') return
+    acting = true
+    button.disabled = true
+    try {
+      if (action === 'logout') {
+        await request('/logout', true)
+        try {
+          pendingMessageStore(userId).clear()
+        } catch {}
+        try {
+          localStorage.setItem('famila-session-change', String(Date.now()))
+        } catch {}
+        board.hidden = true
+        return location.replace('/')
+      }
+      if (ack) await request('/api/incidents/ack', true)
+      else {
+        await request('/api/tasks/' + encodeURIComponent(task) + '/reannounce', true)
+        button.textContent = '已交给 Famila'
+      }
+    } catch {
+      button.textContent = '操作失败，重试'
+      return
+    } finally {
+      button.disabled = false
+      acting = false
+    }
+    if (ack) void refresh()
+  })
+  function navigate() {
+    const key = location.hash.slice(1)
+    page = Object.hasOwn(titles, key) ? key : 'home'
+    document.title = page === 'home' ? 'Famila · 仪表盘' : titles[page] + ' · Famila'
+    render(true)
+    if (metrics && Date.now() - metrics.at > 30000 && !['settings', 'memory', 'scene'].includes(page))
+      void readMetrics()
+  }
+  function overview() {
+    if (history.state?.fromHome) return history.back()
+    history.replaceState(null, '', location.pathname)
+    navigate()
+  }
+  window.__familaHandleBack = () => {
+    const dialog = document.querySelector('dialog[open]')
+    if (dialog) {
+      dialog.close()
+      return true
+    }
+    if (page === 'home') return false
+    overview()
+    return true
+  }
+  window.addEventListener('hashchange', navigate)
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'famila-session-change') {
+      document.body.hidden = true
+      location.replace('/dashboard')
+    }
+  })
+  window.addEventListener('pagehide', () => {
+    board.hidden = true
+  })
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) location.reload()
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refresh(true)
+  })
+  setInterval(() => {
+    if (['home', 'tasks', 'system', 'scene'].includes(page)) void refresh()
+  }, 5000)
+  navigate()
+  void readMetrics()
+})()

@@ -24,6 +24,7 @@ export interface AgentRuntime {
   media?: import('./hdsi/mediaStore').MediaStore
   resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
+  dashboardMetrics?(identity: RuntimeIdentity): Promise<import('./hdsi/dashboard').DashboardMetrics>
   getTask?(id: string): Promise<unknown>
   listTasks?(): Promise<unknown>
   recentScenes?(limit?: number): Promise<Array<{ id: number; occurredAt: number | null; content: string }>>
