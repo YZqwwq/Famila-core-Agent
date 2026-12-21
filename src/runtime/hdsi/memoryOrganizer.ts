@@ -38,7 +38,8 @@ export class MemoryOrganizer {
     private pool: ModelProviderPool | undefined,
     private idle: () => boolean,
     private incidents?: IncidentLog,
-    private operations?: RuntimeOperations
+    private operations?: RuntimeOperations,
+    private readonly directMode = false
   ) {
     if (!Number.isFinite(this.wait) || this.wait <= 0) throw Error('Invalid FAMILA_MEMORY_IDLE_MINUTES')
   }
@@ -145,19 +146,26 @@ export class MemoryOrganizer {
     const [cursor] = await this.db.all('SELECT * FROM famila_memory_cursors WHERE id=1')
     if (!force && now < cursor.pending_retry_at) return
     try {
-      const rows = await this.db.all(
-        `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
-        WHERE id>? ORDER BY id LIMIT 30`,
-        cursor.last_entry_id
-      )
+      const rows = this.directMode
+        ? await this.db.all(
+            `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
+             WHERE id>? ORDER BY id LIMIT 30`,
+            cursor.last_entry_id
+          )
+        : await this.db.all(
+            `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
+            WHERE id>? ORDER BY id LIMIT 30`,
+            cursor.last_entry_id
+          )
       // Keep a trailing user message with its visual observation in the next page.
       if (rows.length === 30 && rows.at(-1)?.kind === 'user-message' && rows.some((r) => r.kind !== 'user-message')) {
         while (rows.at(-1)?.kind === 'user-message') rows.pop()
       }
       const end = Number(rows.at(-1)?.id ?? cursor.last_entry_id)
       const scenes: Scene[] = []
+      const allowedKinds = this.directMode ? ['user-message', 'assistant-reply', 'reflection'] : ['user-message', 'script']
       for (const r of rows) {
-        if (!['user-message', 'script'].includes(r.kind)) continue
+        if (!allowedKinds.includes(r.kind)) continue
         const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata
         const images = meta?.eventId
           ? (await this.store.assets!.media.images([meta.eventId]))

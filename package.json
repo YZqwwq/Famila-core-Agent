@@ -37,6 +37,7 @@
     "resources",
     "apps/mobile-web/memory.js",
     "apps/mobile-web/attendance.js",
+    "apps/mobile-web/persona.js",
     "README.md",
     "docs",
     "examples",

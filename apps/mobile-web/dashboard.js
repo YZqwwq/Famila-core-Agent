@@ -12,7 +12,7 @@
     ...metricNames,
     tasks: '任务与交付',
     memory: '关键记忆',
-    ...(owner ? { attendance: '工时与加班' } : {}),
+    ...(owner ? { attendance: '工时与加班', persona: '人物设定卡' } : {}),
     system: owner ? '运行与异常' : '运行状态',
     ...(owner ? { scene: '近期剧幕' } : {}),
     settings: '设置'
@@ -180,7 +180,7 @@
       <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
       ${failure()}${period()}<div>${stocks}</div>
       <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
-      ${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
+      ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
       <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>`
   }
 
@@ -382,7 +382,7 @@
     )
   }
   function render(reset = false) {
-    if (!reset && (page === 'memory' || page === 'attendance' || acting || budgetEditing || document.querySelector('dialog[open]'))) return
+    if (!reset && (page === 'memory' || page === 'attendance' || page === 'persona' || acting || budgetEditing || document.querySelector('dialog[open]'))) return
     const homePage = page === 'home'
     const scenes = Array.from(screen.querySelectorAll('[data-scene-id]')).map((el) => [el.dataset.sceneId, el.open])
     const focused = screen.contains(document.activeElement) ? document.activeElement : null
@@ -395,6 +395,7 @@
       settings,
       memory: () => '<div id="memory-page"></div>',
       attendance: () => '<div id="attendance-page"></div>',
+      persona: () => '<div id="persona-page"></div>',
       scene: () => card('scenes')
     }
     const body = Object.hasOwn(metricNames, page) ? stats(page) : pages[page]()
@@ -402,6 +403,7 @@
       nav + '<div class="fm-panel">' + (homePage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`) + body + '</div>'
     if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
     if (page === 'attendance' && owner) void mountAttendance(byId('attendance-page'), headers)
+    if (page === 'persona' && owner) void mountPersona(byId('persona-page'), headers)
     if (page === 'scene') {
       const states = new Map(scenes)
       for (const el of screen.querySelectorAll('[data-scene-id]'))

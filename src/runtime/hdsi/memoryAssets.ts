@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import type { HdsiDatabase, Query } from './hdsiDatabase'
-import { MediaStore, mediaError, mediaLimit } from './mediaStore'
+import { checkImageSignature, MediaStore, mediaError, mediaLimit, withImageDecoder } from './mediaStore'
 import { GENERATED_IMAGE_ID_RE, type GeneratedMediaStore } from './imageGeneration'
 import { redactText } from './activityLog'
 
@@ -154,6 +155,45 @@ export class MemoryAssets {
       const asset = await this.persist(q, file, created)
       if (id) await this.link(q, id, asset, role ?? file.role)
       return asset
+    })
+  }
+  /** Persist a directly uploaded image buffer (e.g. persona visual anchor) permanently with SHA-256 dedup. */
+  async archiveBuffer(raw: Buffer, label: string, sourceTag = 'persona_upload') {
+    if (!Buffer.isBuffer(raw) || raw.length === 0) throw mediaError(400, '图片内容为空')
+    if (raw.length > mediaLimit('UPLOAD_BYTES', 12 * 1024 * 1024)) throw mediaError(413, '图片体积过大（上限 12 MB）')
+    checkImageSignature(raw)
+    const { data, thumb, width, height } = await withImageDecoder(async () => {
+      const base = sharp(raw, { failOn: 'error', limitInputPixels: 40_000_000 }).rotate()
+      const main = await base
+        .clone()
+        .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 88 })
+        .toBuffer({ resolveWithObject: true })
+      const preview = await base
+        .clone()
+        .resize({ width: 360, height: 360, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 78 })
+        .toBuffer()
+      return {
+        data: main.data,
+        thumb: preview,
+        width: main.info.width,
+        height: main.info.height
+      }
+    })
+    const prepared = {
+      source: sourceTag,
+      caption: redactText(String(label || '视觉参考图')).slice(0, 200),
+      sha: hash(data),
+      data: Buffer.from(data),
+      thumb: Buffer.from(thumb),
+      width,
+      height,
+      role: 'reference' as const
+    }
+    return this.transaction(async (q, created) => {
+      const assetId = await this.persist(q, prepared, created)
+      return { assetId, width, height }
     })
   }
   async list(id?: string) {

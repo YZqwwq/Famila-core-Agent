@@ -363,10 +363,11 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
-  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js'), attendanceJs = asset('attendance.js')
+  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js'), attendanceJs = asset('attendance.js'), personaJs = asset('persona.js')
   app.get('/dashboard.css', (_, res) => res.type('text/css').send(boardCss))
   app.get('/dashboard.js', (_, res) => res.type('application/javascript').send(boardJs))
   app.get('/attendance.js', (_, res) => res.type('application/javascript').send(attendanceJs))
+  app.get('/persona.js', (_, res) => res.type('application/javascript').send(personaJs))
   app.get('/chat.css', (_, res) => res.type('text/css').send(styles))
   app.get('/chat.js', (_, res) => res.type('application/javascript').send(client))
 
@@ -624,7 +625,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <template id="board-update">${update}</template>
       <div id="toast" class="toast" role="status" hidden></div>
     </main>`
-    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/attendance.js" defer></script><script src="/dashboard.js" defer></script>'
+    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/attendance.js" defer></script><script src="/persona.js" defer></script><script src="/dashboard.js" defer></script>'
     return res.type('text/html').send(layout(body, scripts, 'page-overview'))
   })
 
@@ -711,6 +712,59 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.post('/api/attendance/event', attendanceProxy)
   app.post('/api/attendance/config', attendanceProxy)
   app.post('/api/attendance/days/:dayKey', attendanceProxy)
+  async function personaProxy(req, res) {
+    if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
+    if (legacy) return res.code(503).send({ error: 'Persona unavailable' })
+    const route = req.routeOptions.url
+    try {
+      if (route === '/api/persona' && req.method === 'GET') {
+        const r = await upstream('/api/persona', { signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/persona' && req.method === 'POST') {
+        const r = await upstream('/api/persona', { method: 'PATCH', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/persona/anchors' && req.method === 'POST') {
+        const r = await upstream('/api/persona/anchors', { method: 'POST', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(12000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/persona/anchors/upload' && req.method === 'POST') {
+        if (!Buffer.isBuffer(req.body)) return res.code(415).send({ error: '需要图片二进制内容' })
+        const extraHeaders = { 'content-type': 'application/octet-stream' }
+        if (typeof req.headers['x-anchor-label'] === 'string') extraHeaders['x-anchor-label'] = req.headers['x-anchor-label']
+        if (typeof req.headers['x-anchor-description'] === 'string') extraHeaders['x-anchor-description'] = req.headers['x-anchor-description']
+        const r = await upstream('/api/persona/anchors/upload', { method: 'POST', headers: extraHeaders, body: req.body, signal: AbortSignal.timeout(20000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      const id = String(req.params?.id || '')
+      if (!/^pimg_[0-9a-f]{32}$/.test(id)) return res.code(404).send({ error: '无效编号' })
+      if (route === '/api/persona/anchors/:id/image') {
+        const q = req.query?.thumb === '1' ? '?thumb=1' : ''
+        const r = await upstream('/api/persona/anchors/' + id + '/image' + q, { signal: AbortSignal.timeout(10000) }, req.identity)
+        if (!r.ok) { await r.body?.cancel(); return res.code(r.status).send() }
+        return res.header('Cache-Control', 'private, max-age=3600').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+      }
+      if (route === '/api/persona/anchors/:id' && req.method === 'POST') {
+        const r = await upstream('/api/persona/anchors/' + id, { method: 'PATCH', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/persona/anchors/:id' && req.method === 'DELETE') {
+        const r = await upstream('/api/persona/anchors/' + id, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      return res.code(404).send()
+    } catch {
+      return res.code(503).send({ error: '人物设定卡服务暂不可用' })
+    }
+  }
+  app.get('/api/persona', personaProxy)
+  app.post('/api/persona', personaProxy)
+  app.post('/api/persona/anchors', personaProxy)
+  app.post('/api/persona/anchors/upload', { bodyLimit: 12 * 1024 ** 2 }, personaProxy)
+  app.post('/api/persona/anchors/:id', personaProxy)
+  app.delete('/api/persona/anchors/:id', personaProxy)
+  app.get('/api/persona/anchors/:id/image', personaProxy)
   app.get('/api/documents/:id', async(req,res)=>{
     if (!/^doc_[a-f0-9]{32}$/.test(req.params.id)) return res.code(404).send()
     const response = await upstream('/api/documents/'+req.params.id, {}, req.identity)

@@ -662,6 +662,7 @@ export interface BackgroundImageGeneratorOptions {
   store: GeneratedMediaStore
   media?: MediaStore
   assets?: MemoryAssets
+  resolvePersonaAnchor?: (ref: string) => Promise<{ id: string; buffer: Buffer } | undefined>
   operations?: RuntimeOperations
   activity?: ActivityLog
   provider?: ImageGenProviderFn
@@ -719,7 +720,11 @@ export class BackgroundImageGenerator {
     if (unique.length > 4) throw mediaError(400, '参考图最多支持 4 张')
     const out: Array<{ id: string; buffer: Buffer }> = []
     for (const id of unique) {
-      if (/^memimg_[0-9a-f]{16,32}$/i.test(id)) {
+      if (this.opts.resolvePersonaAnchor && (/^self_ref_\d{1,2}$/i.test(id) || /^pimg_[0-9a-f]{32}$/i.test(id))) {
+        const resolved = await this.opts.resolvePersonaAnchor(id)
+        if (!resolved) throw mediaError(404, `未找到对应的人物设定参考图：${id}`)
+        out.push(resolved)
+      } else if (/^memimg_[0-9a-f]{16,32}$/i.test(id)) {
         if (!this.opts.assets) throw mediaError(404, '当前未启用长期记忆参考图库')
         const buffer = await this.opts.assets.readForScene(id)
         out.push({ id, buffer })

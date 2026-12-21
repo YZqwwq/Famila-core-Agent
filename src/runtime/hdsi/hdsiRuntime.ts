@@ -60,13 +60,18 @@ export { CapabilityNoticeStore, loadCapabilityUpdates, DEFAULT_CAPABILITY_UPDATE
 import { CapabilityNoticeStore } from './capabilityUpdates'
 export { AttendanceStore, attendanceDayKey, defaultDayTypeForKey, computeDurations, DEFAULT_ATTENDANCE_CONFIG, type AttendanceConfig, type AttendanceDayRecord, type AttendanceOverview } from './attendance'
 import { AttendanceStore } from './attendance'
+export { CharacterCardStore, type CharacterCardFields, type PersonaAnchorImage, type PersonaCardSnapshot } from './characterCard'
+import { CharacterCardStore } from './characterCard'
+export { DirectChatEngine, splitNativeBubbles } from './directChatEngine'
+import { DirectChatEngine } from './directChatEngine'
+import { familaStoryDefaults as defaultOwnerStory } from './persona'
 export type HdsiExecutionOptions = {
   mediaRoot?: string
   mediaUserId?: string
   /** Offline regression and isolated historical comparisons only. */
   isolatedSqlite?: boolean
   databaseStage?: import('./postgres').DatabaseStage
-  mode?: 'native' | 'fast'
+  mode?: 'direct' | 'native' | 'fast'
   /** Evaluation only: load a pinned, unmodified local upstream bundle. Never accepted over HTTP. */
   upstreamBundle?: string
   evaluation?: boolean
@@ -135,6 +140,7 @@ export class HdsiRuntime implements AgentRuntime {
   private fatalListeners = new Set<(error: Error) => void>()
   private fatalNotified = false
   private gateway?: SceneGateway
+  private directEngine?: DirectChatEngine
   private modelPool?: ModelProviderPool
   private modelProxy?: ModelPoolProxy
   private codex?: BackgroundCodex
@@ -148,6 +154,7 @@ export class HdsiRuntime implements AgentRuntime {
   media?: MediaStore
   generatedMedia?: GeneratedMediaStore
   attendance?: AttendanceStore
+  characterCard?: CharacterCardStore
   private imageGen?: BackgroundImageGenerator
   private capabilityNotices?: CapabilityNoticeStore
   private incidents?: IncidentLog
@@ -196,12 +203,16 @@ export class HdsiRuntime implements AgentRuntime {
     if (execution.evaluation && (process.env.NODE_ENV === 'production' || this.execution.databaseStage === 'prod')) {
       throw new Error('Evaluation is unavailable in production.')
     }
-    if (execution.mode && !['native', 'fast'].includes(execution.mode)) throw new Error('HDSI mode must be native or fast.')
-    if (execution.sceneActions && execution.mode === 'fast') throw new Error('Scene actions require native HDSI execution.')
+    if (execution.mode && !['direct', 'native', 'fast'].includes(execution.mode)) throw new Error('HDSI mode must be direct, native or fast.')
+    if (execution.sceneActions && execution.mode === 'fast') throw new Error('Scene actions require direct or native execution.')
     if (options.dataSource || options.databasePath) throw new Error('HDSI owns its database; supply dataDirectory only.')
     if (options.model?.vendor && !['openai', 'google'].includes(options.model.vendor)) {
       throw new Error('HDSI adapter currently requires an OpenAI-compatible or Google Gemini model connection.')
     }
+  }
+
+  private isDirectMode() {
+    return this.execution.mode === 'direct'
   }
 
   private async openTransport() {
@@ -369,20 +380,39 @@ export class HdsiRuntime implements AgentRuntime {
       })
       await this.portrait.initialize()
     }
-    if (this.execution.sceneActions) {
+    if (this.execution.sceneActions || this.isDirectMode()) {
       try {
-        let actions = this.execution.sceneActions
+        let actions: SceneActionsOptions = this.execution.sceneActions ?? {}
         let publicLookup:FastLookupFn|undefined
-        if (this.pool && process.env.FAMILA_COGNITION !== '0') {
-          const tenant = this.execution.mediaUserId ?? 'yz'
-          const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (this.execution.databaseStage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
-          const assets = new MemoryAssets(this.db,this.media!,resolve(root,'memories',tenant),tenant==='yz',this.generatedMedia)
-          this.cognition = new CognitionStore(this.db,assets,this.documents?.search.services.embed)
-          this.memory = new MemoryOrganizer(this.cognition,this.modelPool,()=>this.accepting && !this.stopping && !this.childError
-            && !this.pending.size && !this.activeBatch && !this.state.pendingTurns && !this.state.backgroundTails,this.incidents,this.operations)
+        const tenant = this.execution.mediaUserId ?? 'yz'
+        const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (this.execution.databaseStage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
+        const memoryAssets = this.media ? new MemoryAssets(this.db, this.media, resolve(root, 'memories', tenant), tenant === 'yz', this.generatedMedia) : undefined
+        if (this.pool && process.env.FAMILA_COGNITION !== '0' && memoryAssets) {
+          this.cognition = new CognitionStore(this.db, memoryAssets, this.documents?.search.services.embed)
+          this.memory = new MemoryOrganizer(
+            this.cognition,
+            this.modelPool,
+            () =>
+              this.accepting &&
+              !this.stopping &&
+              !this.childError &&
+              !this.pending.size &&
+              !this.activeBatch &&
+              !this.state.pendingTurns &&
+              !this.state.backgroundTails,
+            this.incidents,
+            this.operations,
+            this.isDirectMode()
+          )
           await this.cognition.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.cognition.tools()] }
         }
+        this.characterCard = new CharacterCardStore(
+          this.db,
+          memoryAssets,
+          this.execution.storyDefaults ?? defaultOwnerStory
+        )
+        await this.characterCard.initialize()
         const provider = actions.tools?.find(t => t.name === '搜索公开信息' && t.readOnly)
         if (provider && this.tasks) {
           this.search = new BackgroundSearch(this.db, this.tasks, provider,()=>this.operations.networkPaused)
@@ -433,16 +463,24 @@ export class HdsiRuntime implements AgentRuntime {
         }
         if (this.execution.selfPersona && this.execution.mode !== 'fast') {
           this.selfPersona = new SelfPersonaEvolution(this.db, {
-            storyId: this.execution.databaseStage
-              ? async () => (await this.workerQuery({ type: 'famila-workbench' })).storyId
-              : undefined,
-            getPerspective: async () => {
-              const wb = await this.workerQuery({ type: 'famila-workbench' })
-              return String(wb?.setting?.perspective ?? '')
-            },
-            applyPerspective: async perspective => {
-              await this.workerQuery({ type: 'famila-workbench', patch: { perspective } })
-            },
+            storyId: this.isDirectMode()
+              ? async () => 'direct-persona'
+              : this.execution.databaseStage
+                ? async () => (await this.workerQuery({ type: 'famila-workbench' })).storyId
+                : undefined,
+            getPerspective: this.isDirectMode()
+              ? async () => this.characterCard?.get().perspective ?? ''
+              : async () => {
+                  const wb = await this.workerQuery({ type: 'famila-workbench' })
+                  return String(wb?.setting?.perspective ?? '')
+                },
+            applyPerspective: this.isDirectMode()
+              ? async perspective => {
+                  await this.characterCard?.update({ perspective })
+                }
+              : async perspective => {
+                  await this.workerQuery({ type: 'famila-workbench', patch: { perspective } })
+                },
             activity: this.activity
           })
           await this.selfPersona.initialize()
@@ -521,7 +559,16 @@ export class HdsiRuntime implements AgentRuntime {
               tasks: this.tasks,
               store: this.generatedMedia,
               media: this.media,
-              assets: this.cognition?.assets,
+              assets: this.cognition?.assets ?? memoryAssets,
+              resolvePersonaAnchor: async (ref) => {
+                if (!this.characterCard) return undefined
+                try {
+                  const { anchor, buffer } = await this.characterCard.readAnchorImage(ref)
+                  return { id: anchor.assetId, buffer }
+                } catch {
+                  return undefined
+                }
+              },
               operations: this.operations,
               activity: this.activity,
               provider: explicit?.provider
@@ -530,21 +577,58 @@ export class HdsiRuntime implements AgentRuntime {
         }
         this.stance = new MindStanceStore(this.db)
         await this.stance.initialize()
-        this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
-          (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool,
-          () => this.portrait?.promptSection(), async batchId => {
-            if (!this.activeBatch || this.activeBatch.id !== batchId) return []
-            const ids=this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId)
-            const parts=await this.media!.parts(ids)
-            if(this.stickers || this.cognition){
-              const images=await this.media!.images(ids)
-              if(images.length) parts.push({type:'text',text:'本轮聊天图片的收藏引用：'+images.map(i=>i.mediaId).join('、')})
-              if(this.stickers)parts.push(...await this.stickers.parts(ids))
-            }
-            return parts
-          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations,this.imageGen)
-        workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
-      } catch (error) { await this.gateway?.close(); await this.release(); throw error }
+        if (this.isDirectMode()) {
+          if (!this.modelPool) throw new Error('Direct native RP mode requires a configured model provider pool.')
+          this.directEngine = new DirectChatEngine({
+            db: this.db,
+            postgres: !!this.execution.databaseStage,
+            pool: this.modelPool,
+            characterCard: this.characterCard,
+            actionsOptions: actions,
+            contextBudget: this.contextBudget,
+            operations: this.operations,
+            media: this.media,
+            documents: this.documents,
+            stickers: this.stickers,
+            cognition: this.cognition,
+            exploration: this.exploration,
+            research: this.research,
+            imageGen: this.imageGen,
+            getStancePrompt: () => mindStancePrompt(this.stance!.get()),
+            getPortraitPrompt: () => this.portrait?.promptSection(),
+            confirmedStops,
+            onProgress: (id, stage) => this.recordProgress(id, stage),
+            onVisionFallback: () => {
+              void this.incidents?.record({
+                category: 'model_failover',
+                source: 'vision',
+                title: '图片转纯文本处理',
+                detail: '文本备用通道无法查看画面，已生成有效回复',
+                severity: 'warn',
+                outcome: 'recovered'
+              })
+            },
+            isOwner
+          })
+          await this.directEngine.initialize()
+          this.recentScenes = (limit = 3) => this.directEngine!.recentEntries(limit)
+        } else {
+          this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
+            (id, stage) => this.recordProgress(id, stage), confirmedStops, () => mindStancePrompt(this.stance!.get()), this.modelPool,
+            () => this.portrait?.promptSection(), async batchId => {
+              if (!this.activeBatch || this.activeBatch.id !== batchId) return []
+              const ids=this.activeBatch.events.filter(e=>e.type==='user_message').map(e=>e.eventId)
+              const parts=await this.media!.parts(ids)
+              if(this.stickers || this.cognition){
+                const images=await this.media!.images(ids)
+                if(images.length) parts.push({type:'text',text:'本轮聊天图片的收藏引用：'+images.map(i=>i.mediaId).join('、')})
+                if(this.stickers)parts.push(...await this.stickers.parts(ids))
+              }
+              return parts
+            }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations,this.imageGen)
+          workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
+        }
+      } catch (error) { await this.directEngine?.close(); await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool) {
       try {
         this.modelProxy = new ModelPoolProxy(this.modelPool, this.contextBudget,this.operations,this.execution.mode==='fast' && this.modelPool.size===1 && this.modelPool.primaryProvider().kind!=='google')
@@ -578,7 +662,7 @@ export class HdsiRuntime implements AgentRuntime {
             const seed=await this.exploration?.seed()
             if(seed && Math.random()<0.8) return seed
             const thoughts = this.exploration ? [] : await this.selfPersona?.pendingThoughts() ?? []
-            const recent = await this.recentScenes?.(6) ?? []
+            const recent = this.isDirectMode() ? [] : (await this.recentScenes?.(6) ?? [])
             const options = [
               ...(this.exploration ? ['回顾近期兴趣和经历，有哪些看法改变了？可以总结或放下，不必修改自己。'] : []),
               ...(await this.cognition?.questions() ?? []),
@@ -592,11 +676,32 @@ export class HdsiRuntime implements AgentRuntime {
         })
         await this.awakening.initialize()
       } catch (error) {
-        await this.gateway?.close()
+        await this.directEngine?.close()
+      await this.gateway?.close()
         await this.modelProxy?.close()
         await this.release()
         throw error
       }
+    }
+    if (this.isDirectMode()) {
+      this.state = { pendingTurns: 0, backgroundTails: 0, ready: true }
+      await this.db.run("UPDATE inbox SET status='completed' WHERE status='delivered'")
+      if (this.pool) {
+        for (const id of await this.pool.pendingIds()) this.pending.add(id)
+        this.scheduleBatch(0)
+      }
+      this.search?.start()
+      this.work?.start()
+      this.research?.start()
+      this.codex?.start()
+      this.portrait?.start()
+      await this.memory?.start()
+      if (this.awakening) {
+        const [last] = await this.db.all("SELECT max(created) AS latest FROM inbox WHERE kind='user_message'")
+        this.lastUserActivityAt = Number(last?.latest ?? 0)
+        this.awakening.start()
+      }
+      return this
     }
     const diagnostics = this.execution.evaluation && !!this.execution.onDiagnostic
     const workerEnv = { ...process.env }
@@ -764,7 +869,7 @@ export class HdsiRuntime implements AgentRuntime {
     if (!events.some(e => e.type === 'user_message' && e.payload && typeof e.payload === 'object' && ('attachments' in e.payload || 'stickerId' in e.payload))) {
       return this.pool!.enqueue(events)
     }
-    if (!this.media || !this.gateway) throw mediaError(503,'当前运行模式不支持图片')
+    if (!this.media || (!this.gateway && !this.directEngine)) throw mediaError(503,'当前运行模式不支持图片')
     return this.db.transaction(async query => {
       const clean: EventInput[] = []
       for (const event of events) {
@@ -835,9 +940,155 @@ export class HdsiRuntime implements AgentRuntime {
         this.dispatchedAt = Date.now()
         this.activeBatch = next.batch
         this.recordProgress(next.batch.id, 'dispatching')
-        this.child?.send({ type: 'famila-event-batch', batch: next.batch })
+        if (this.directEngine) {
+          void this.runDirectBatch(next.batch)
+        } else {
+          this.child?.send({ type: 'famila-event-batch', batch: next.batch })
+        }
       }).catch(error => this.fail(error))
     }, delay)
+  }
+
+  private async runDirectBatch(batch: EventBatch) {
+    this.state.pendingTurns++
+    let errorMsg: string | undefined
+    let result: import('./directChatEngine').DirectBatchResult | undefined
+    try {
+      result = await this.directEngine!.runBatch(batch)
+    } catch (error) {
+      errorMsg = (error as Error)?.message?.slice(0, 240) || '直接对话处理失败'
+    } finally {
+      this.state.pendingTurns = Math.max(0, this.state.pendingTurns - 1)
+    }
+
+    const sentAt = Date.now()
+    this.messageQueue = this.messageQueue
+      .then(async () => {
+        if (!this.activeBatch || this.activeBatch.id !== batch.id) return
+        this.lastReceipt = {
+          batchId: batch.id,
+          dispatchedAt: this.dispatchedAt,
+          sentAt,
+          receivedAt: Date.now(),
+          handlingAt: Date.now(),
+          settledAt: null
+        }
+        this.recordProgress(batch.id, 'settling')
+
+        const nonUserOnly =
+          batch.events.length > 0 &&
+          batch.events.every(e => e.type !== 'user_message') &&
+          batch.events.some(e => e.source !== 'self_awakening')
+        const retryKey = nonUserOnly ? batch.events.map(e => e.id).sort().join(',') : ''
+        let nextDelay = 0
+
+        if (errorMsg && nonUserOnly) {
+          const attempts = Math.max(...batch.events.map(e => e.receiptRetries ?? 0))
+          if (attempts < 2) {
+            nextDelay = attempts === 0 ? 5000 : 25000
+            await this.pool!.requeueBatch(batch, errorMsg)
+            this.lastReceipt.settledAt = Date.now()
+            for (const event of batch.events) this.pending.add(event.id)
+            void this.incidents?.record({
+              category: 'subagent_receipt_retry',
+              scope: 'subagent_receipt',
+              outcome: 'retrying',
+              severity: 'warn',
+              source: 'event-batch',
+              title: `后台任务回执消化失败，将在 ${Math.round(nextDelay / 1000)} 秒后第 ${attempts + 1} 次重试`,
+              detail: errorMsg,
+              relatedId: retryKey
+            })
+            this.progress = undefined
+            this.activeBatch = undefined
+            this.scheduleBatch(nextDelay)
+            return
+          }
+          void this.incidents?.record({
+            category: 'subagent_failure',
+            scope: 'subagent_receipt',
+            outcome: 'failed',
+            severity: 'error',
+            source: 'event-batch',
+            title: '后台任务回执多次消化失败',
+            detail: `主心智未能读取后台成果（${errorMsg.slice(0, 120)}）`,
+            relatedId: retryKey
+          })
+        } else if (errorMsg) {
+          const activeProvider = this.modelPool
+            ?.getStatus()
+            .providers.find(p => p.id === this.modelPool?.getStatus().activeProviderId)
+          void this.incidents?.record({
+            category: 'mind_failure',
+            scope: 'primary_model',
+            outcome: 'failed',
+            severity: 'error',
+            source: 'direct-chat',
+            title: '主心智处理消息失败（未能回复）',
+            detail: errorMsg,
+            providerFrom: activeProvider?.id ?? null,
+            modelFrom: activeProvider?.model ?? null,
+            relatedId: batch.id
+          })
+        } else if (retryKey) {
+          const hadRetry = batch.events.some(e => e.receiptRetries)
+          if (hadRetry) void this.incidents?.markRecoveredByRelated(retryKey, 'subagent_receipt')
+          else this.incidents?.noteScopeSuccess('subagent_receipt')
+        }
+
+        const eventIds = batch.events.map(e => e.eventId)
+        const mixed = batch.events.some(e => e.source !== 'self_awakening')
+        await this.pool!.settle(batch, errorMsg, async query => {
+          const outboxRows = (await query('SELECT content FROM outbox WHERE batch_id=? ORDER BY rowid', batch.id)).rows
+          const replied = outboxRows.length > 0
+          const preview = result?.silent ? result.reflection : outboxRows.map((r: any) => r.content).join(' / ')
+          const sources = [...new Set(batch.events.map(e => e.source))]
+          await this.activity?.record(
+            {
+              kind: 'scene_commit',
+              summary: errorMsg
+                ? '本轮失败 · ' + errorMsg
+                : (replied ? '回复 ' + outboxRows.length + ' 条' : '静默') + ' · ' + preview.slice(0, 70),
+              detail: {
+                batchId: batch.id,
+                sources,
+                eventIds,
+                dialogueEntryId: result?.dialogueEntryId ?? null,
+                replied,
+                error: errorMsg,
+                replyCount: outboxRows.length,
+                replies: outboxRows.map((row: any) => row.content)
+              },
+              requestId: eventIds[0],
+              batchId: batch.id
+            },
+            query
+          )
+          await this.awakening?.completeByEventIds(
+            eventIds,
+            {
+              scriptEntryId: result?.dialogueEntryId ?? null,
+              replied: !mixed && replied,
+              scriptPreview: preview,
+              batchId: batch.id,
+              error: errorMsg,
+              mixed
+            },
+            query
+          )
+        })
+
+        if (result && result.bubbles.length > 0) this.wakeDeliveryReaders()
+        this.lastReceipt.settledAt = Date.now()
+        for (const event of batch.events) {
+          if (errorMsg) this.failRequest(event.id, new Error(errorMsg))
+          else await this.finish(event.id)
+        }
+        this.progress = undefined
+        this.activeBatch = undefined
+        this.scheduleBatch(nextDelay)
+      })
+      .catch(error => this.fail(error))
   }
 
   private async submit(row: Row, recovering: boolean) {
@@ -1126,7 +1377,19 @@ export class HdsiRuntime implements AgentRuntime {
       const { mindStance: _stance, ...rest } = patch
       storyPatch = Object.keys(rest).length ? rest : undefined
     }
-    const snapshot = await this.workerQuery({ type: 'famila-workbench', patch: storyPatch })
+    let snapshot: Record<string, unknown>
+    if (this.isDirectMode() && this.characterCard) {
+      const updated = storyPatch ? await this.characterCard.update(storyPatch) : this.characterCard.get()
+      const anchors = await this.characterCard.listAnchors()
+      snapshot = {
+        storyId: 'direct-persona',
+        mode: 'direct',
+        setting: updated,
+        anchors
+      }
+    } else {
+      snapshot = await this.workerQuery({ type: 'famila-workbench', patch: storyPatch })
+    }
     const tasks = this.tasks ? await this.tasks.list(20) : []
     if (!this.stance) {
       this.stance = new MindStanceStore(this.db)
@@ -1280,6 +1543,7 @@ export class HdsiRuntime implements AgentRuntime {
         this.child.send({ type: 'famila-stop' })
         await exited
       }
+      await this.directEngine?.close()
       await this.gateway?.close()
       await this.modelProxy?.close()
       for (const unsub of this.poolUnsubscribers) { try { unsub() } catch {} }

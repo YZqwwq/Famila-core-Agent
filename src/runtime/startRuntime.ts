@@ -15,7 +15,7 @@ export async function startAgentRuntime(options: FamilaCoreOptions, engine = pro
     const livingOpts = livingToolOptions(options.model)
     const buildExecution = (): HdsiExecutionOptions => ({
       databaseStage: stage,
-      mode: (process.env.FAMILA_HDSI_MODE ?? 'native') as 'native' | 'fast',
+      mode: (process.env.FAMILA_HDSI_MODE ?? 'direct') as 'direct' | 'native' | 'fast',
       eventBatchWindowMs: Number(process.env.FAMILA_EVENT_BATCH_WINDOW_MS ?? 200),
       ...(process.env.FAMILA_HDSI_ACTIONS === '1'
         ? {

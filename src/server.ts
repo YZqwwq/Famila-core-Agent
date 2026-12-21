@@ -127,6 +127,55 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     return (await attendanceFor(req)).updateDay(req.params.dayKey, req.body ?? {})
   })
+  const personaFor = async (req: Parameters<typeof runtimeFor>[0]) => {
+    if (!hasIdentityHeaders(req.headers)) throw Object.assign(Error('Explicit identity required'), { statusCode: 400 })
+    const { identity, target } = await runtimeFor(req)
+    if (identity.role !== 'owner' || identity.userId !== 'yz') throw Object.assign(Error('Owner only'), { statusCode: 403 })
+    if (!target.characterCard) throw Object.assign(Error('Character card unavailable'), { statusCode: 503 })
+    return target.characterCard
+  }
+  app.get('/api/persona', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await personaFor(req)).snapshot(true)
+  })
+  app.patch<{ Body: Partial<Omit<import('./runtime/hdsi/characterCard').CharacterCardFields, 'updatedAt'>> }>('/api/persona', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    await store.update(req.body ?? {})
+    return store.snapshot(true)
+  })
+  app.post<{ Body: { sourceId: string; label?: string; description?: string } }>('/api/persona/anchors', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    const body = req.body ?? ({} as any)
+    return store.addAnchorFromExisting(String(body.sourceId ?? ''), body.label, body.description)
+  })
+  app.post('/api/persona/anchors/upload', { bodyLimit: 12 * 1024 ** 2 }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: '需要二进制图片内容' })
+    const decodeHeader = (raw: string | string[] | undefined) => {
+      const s = Array.isArray(raw) ? raw[0] : raw
+      if (!s) return ''
+      try { return decodeURIComponent(s) } catch { return s }
+    }
+    const label = decodeHeader(req.headers['x-anchor-label']) || '形象参考'
+    const description = decodeHeader(req.headers['x-anchor-description'])
+    return store.addAnchorFromUpload(req.body, label, description)
+  })
+  app.patch<{ Params: { id: string }; Body: { label?: string; description?: string; sortOrder?: number } }>('/api/persona/anchors/:id', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await personaFor(req)).updateAnchor(req.params.id, req.body ?? {})
+  })
+  app.delete<{ Params: { id: string } }>('/api/persona/anchors/:id', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await personaFor(req)).removeAnchor(req.params.id)
+  })
+  app.get<{ Params: { id: string }; Querystring: { thumb?: string } }>('/api/persona/anchors/:id/image', async (req, reply) => {
+    const store = await personaFor(req)
+    const { buffer } = await store.readAnchorImage(req.params.id, req.query.thumb === '1')
+    return reply.type('image/webp').header('Cache-Control', 'private, max-age=3600').send(buffer)
+  })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})
     const {target}=await runtimeFor(req)

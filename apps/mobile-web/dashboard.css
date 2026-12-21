@@ -1034,3 +1034,98 @@ body.page-overview {
   background: var(--base);
   min-width: 132px;
 }
+#board-screen .fm-per-sec,
+#board-screen .fm-per-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#board-screen .fm-per-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#board-screen .fm-per-anchor {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  background: var(--base);
+}
+#board-screen .fm-per-thumb {
+  width: 68px;
+  height: 68px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex: none;
+  background: var(--quiet);
+}
+#board-screen .fm-per-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#board-screen .fm-per-desc {
+  font-size: 13px;
+  color: var(--sub);
+  line-height: 1.45;
+}
+#board-screen .fm-per-ops {
+  display: flex;
+  gap: 12px;
+}
+#board-screen .fm-per-link {
+  font-size: 12px;
+  color: var(--violet);
+  font-weight: 520;
+}
+#board-screen .fm-per-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--sub);
+}
+#board-screen .fm-per-field input,
+#board-screen .fm-per-field textarea {
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--base);
+  font-family: inherit;
+  resize: vertical;
+}
+#board-screen .fm-per-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+#board-screen .fm-per-pick-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: var(--base);
+}
+#board-screen .fm-per-pick-item img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 7px;
+  background: var(--quiet);
+}
+#board-screen .fm-per-pick-item span {
+  font-size: 11px;
+  color: var(--sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
