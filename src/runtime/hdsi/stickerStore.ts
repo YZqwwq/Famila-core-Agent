@@ -6,6 +6,7 @@ import {get} from 'node:https'
 import {isIP} from 'node:net'
 import sharp from 'sharp'
 import {checkImageSignature, mediaError, withImageDecoder, type MediaStore} from './mediaStore'
+import {GENERATED_IMAGE_ID_RE, type GeneratedMediaStore} from './imageGeneration'
 import type {HdsiDatabase, Query} from './hdsiDatabase'
 import ipaddr = require('ipaddr.js')
 
@@ -56,7 +57,7 @@ async function encode(raw:Buffer) {
 }
 
 export class StickerStore {
-  constructor(private db:HdsiDatabase,private root:string,private media:MediaStore,private postgres:boolean){}
+  constructor(private db:HdsiDatabase,private root:string,private media:MediaStore,private postgres:boolean,private generated?:GeneratedMediaStore){}
   async initialize(){
     const columns='id TEXT PRIMARY KEY,mime TEXT NOT NULL,animated INTEGER NOT NULL DEFAULT 0,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL UNIQUE,path TEXT NOT NULL,created DOUBLE PRECISION NOT NULL'
     await this.db.run('CREATE TABLE IF NOT EXISTS owner_stickers ('+columns+')')
@@ -119,6 +120,7 @@ export class StickerStore {
     let raw:Buffer
     if(type==='owner_sticker' && (await this.db.all('SELECT 1 FROM owner_sticker_messages WHERE sticker_id=? LIMIT 1',ref)).length)raw=await this.read('owner',ref)
     else if(type==='chat_media' && (await this.db.all('SELECT 1 FROM chat_media WHERE id=? AND message_id IS NOT NULL',ref)).length)raw=await this.media.read(ref)
+    else if(type==='generated_media' && this.generated && GENERATED_IMAGE_ID_RE.test(ref))raw=await this.generated.read(ref)
     else if(type==='url')raw=await publicImage(ref)
     else throw mediaError(404,'图片来源不可用')
     return this.insert('mind',raw,note,type,type==='url'?createHash('sha256').update(ref).digest('hex'):ref,replaceId)

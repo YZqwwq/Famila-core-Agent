@@ -58,7 +58,11 @@
     reading,
     stale = false,
     metricsError = false,
-    acting = false
+    acting = false,
+    budgetEditing = false,
+    budgetDraft = '',
+    budgetNote = '',
+    budgetError = false
   let week = false
   const current = () => (week ? metrics?.week : metrics?.today)
   const total = (k) => (!current() ? null : k === 'latency' ? current().medianMs : sum(current()[k]))
@@ -259,6 +263,7 @@
       awakening: '自主唤醒',
       exploration: '自主探索',
       lookup: '联网查询',
+      image_gen: '生图',
       portrait: '画像整理',
       idle_portrait: '后台画像整理'
     }
@@ -267,11 +272,28 @@
       .map(([key, v]) => row(scopes[key] || escape(key), money(v, true)))
       .join('')
     const left = metrics.budgetMicro - sum(metrics.today.cost)
+    const currentYuan = Number((metrics.budgetMicro / 1e6).toFixed(2))
+    const budgetControl = !owner
+      ? ''
+      : budgetEditing
+        ? `<div class="fm-budget-box" aria-label="调整日预算">
+            <div class="fm-budget-presets">${[10, 30, 50, 100]
+              .map((n) => btn('budget-preset', n + ' 元', 'fm-chip', `data-yuan="${n}"`))
+              .join('')}</div>
+            <div class="fm-budget-row">
+              <label class="fm-budget-field"><span>¥</span><input id="budget-input" type="number" inputmode="decimal" min="0" max="100000" step="1" aria-label="每日预算（元）" value="${escape(budgetDraft || String(currentYuan))}"></label>
+              ${btn('budget-save', '保存', 'fm-budget-save')}
+              ${btn('budget-cancel', '取消', 'fm-budget-cancel')}
+            </div>
+            ${budgetNote ? `<p class="fm-budget-note${budgetError ? ' is-error' : ''}" role="status">${escape(budgetNote)}</p>` : ''}
+          </div>`
+        : `<div class="fm-budget-actions">${btn('budget-open', '调整日预算', 'fm-budget-trigger')}${budgetNote ? `<span class="fm-budget-note${budgetError ? ' is-error' : ''}" role="status">${escape(budgetNote)}</span>` : ''}</div>`
     return (
       (week ? row('日均费用', money(Math.round(sum(p.cost) / 7))) : '') +
       items +
       row('今日预算', money(metrics.budgetMicro)) +
-      row(left < 0 ? '今日超出预算' : '今日剩余额度', money(Math.abs(left)))
+      row(left < 0 ? '今日超出预算' : '今日剩余额度', money(Math.abs(left))) +
+      budgetControl
     )
   }
   function stats(k) {
@@ -359,7 +381,7 @@
     )
   }
   function render(reset = false) {
-    if (!reset && (page === 'memory' || acting || document.querySelector('dialog[open]'))) return
+    if (!reset && (page === 'memory' || acting || budgetEditing || document.querySelector('dialog[open]'))) return
     const homePage = page === 'home'
     const scenes = Array.from(screen.querySelectorAll('[data-scene-id]')).map((el) => [el.dataset.sceneId, el.open])
     const focused = screen.contains(document.activeElement) ? document.activeElement : null
@@ -409,11 +431,11 @@
     document.body.scrollTop = reset ? 0 : scroll
   }
 
-  async function request(path, write = false) {
+  async function request(path, write = false, payload) {
     const response = await fetch(path, {
       headers: write ? { ...headers, 'content-type': 'application/json' } : headers,
       method: write ? 'POST' : 'GET',
-      body: write ? '{}' : undefined,
+      body: write ? JSON.stringify(payload === undefined ? {} : payload) : undefined,
       cache: 'no-store',
       signal: AbortSignal.timeout(12000)
     })
@@ -421,7 +443,10 @@
       board.hidden = true
       location.replace('/dashboard')
     }
-    if (!response.ok) throw Error('Dashboard unavailable')
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null)
+      throw Error(problem?.error || 'Dashboard unavailable')
+    }
     return response
   }
   async function readMetrics() {
@@ -481,6 +506,62 @@
       return render()
     }
     if (action === 'document') return openDocument(metrics.documents[button.dataset.index], headers)
+    if (action === 'budget-open' && owner && metrics) {
+      budgetEditing = true
+      budgetDraft = String(Number((metrics.budgetMicro / 1e6).toFixed(2)))
+      budgetNote = ''
+      budgetError = false
+      render(true)
+      byId('budget-input')?.focus()
+      return
+    }
+    if (action === 'budget-cancel') {
+      budgetEditing = false
+      budgetDraft = ''
+      budgetNote = ''
+      budgetError = false
+      return render(true)
+    }
+    if (action === 'budget-preset' && owner) {
+      const input = byId('budget-input')
+      budgetDraft = button.dataset.yuan || ''
+      if (input) {
+        input.value = budgetDraft
+        input.focus()
+      }
+      return
+    }
+    if (action === 'budget-save' && owner) {
+      const input = byId('budget-input')
+      const raw = (input ? input.value : budgetDraft).trim()
+      const value = Number(raw)
+      if (!raw || !Number.isFinite(value) || value < 0 || value > 100000) {
+        budgetDraft = raw
+        budgetError = true
+        budgetNote = '请输入 0 到 100000 之间的数字'
+        return render(true)
+      }
+      acting = true
+      button.disabled = true
+      try {
+        const res = await (await request('/api/dashboard/budget', true, { dailyCny: value })).json()
+        if (metrics && Number.isFinite(res?.budgetMicro)) metrics.budgetMicro = res.budgetMicro
+        budgetEditing = false
+        budgetDraft = ''
+        budgetError = false
+        budgetNote = '已调整为 ¥' + Number(res.dailyCny).toFixed(2).replace(/\.00$/, '')
+      } catch (e) {
+        budgetDraft = raw
+        budgetError = true
+        budgetNote = e?.message || '保存失败，请重试'
+      } finally {
+        button.disabled = false
+        acting = false
+      }
+      render(true)
+      void readMetrics()
+      return
+    }
     const task = button.dataset.reannounceTask
     const ack = button.id === 'ack-incidents-btn'
     if (!ack && !task && action !== 'logout') return
@@ -512,9 +593,20 @@
     }
     if (ack) void refresh()
   })
+  screen.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target?.id === 'budget-input') {
+      event.preventDefault()
+      screen.querySelector('[data-do="budget-save"]')?.click()
+    }
+  })
   function navigate() {
     const key = location.hash.slice(1)
     page = Object.hasOwn(titles, key) ? key : 'home'
+    if (page !== 'cost') {
+      budgetEditing = false
+      budgetNote = ''
+      budgetError = false
+    }
     document.title = page === 'home' ? 'Famila · 仪表盘' : titles[page] + ' · Famila'
     render(true)
     if (metrics && Date.now() - metrics.at > 30000 && !['settings', 'memory', 'scene'].includes(page))

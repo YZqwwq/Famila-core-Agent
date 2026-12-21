@@ -54,6 +54,10 @@ import { DocumentStore } from './documentStore'
 import { documentReader } from './documentSearch'
 import { StickerStore } from './stickerStore'
 import { MediaStore, mediaError } from './mediaStore'
+export { GeneratedMediaStore, BackgroundImageGenerator, resolveImageGenConfig, createOpenAiImageProvider, createGeminiImageProvider, createImageGenProvider, DEFAULT_IMAGE_GEN_BASE_URL, DEFAULT_IMAGE_GEN_MODEL, DEFAULT_IMAGE_GEN_PRECISION_MODEL, DEFAULT_GEMINI_IMAGE_GEN_BASE_URL, DEFAULT_GEMINI_IMAGE_GEN_MODEL, DEFAULT_GEMINI_IMAGE_GEN_PRECISION_MODEL, GENERATED_IMAGE_ID_RE, type ImageGenProviderKind, type ImageGenConfig, type GeneratedImageCard, type OutboundImageMeta, type ImageGenProviderFn, type ImageGenProviderRequest, type ImageGenProviderResult } from './imageGeneration'
+import { BackgroundImageGenerator, GeneratedMediaStore, resolveImageGenConfig, DEFAULT_GEMINI_IMAGE_GEN_BASE_URL, DEFAULT_GEMINI_IMAGE_GEN_MODEL, DEFAULT_GEMINI_IMAGE_GEN_PRECISION_MODEL, DEFAULT_IMAGE_GEN_BASE_URL, DEFAULT_IMAGE_GEN_MODEL, DEFAULT_IMAGE_GEN_PRECISION_MODEL, type ImageGenConfig, type ImageGenProviderFn } from './imageGeneration'
+export { CapabilityNoticeStore, loadCapabilityUpdates, DEFAULT_CAPABILITY_UPDATES_PATH, type CapabilityUpdateEntry, type PendingCapabilityNotice } from './capabilityUpdates'
+import { CapabilityNoticeStore } from './capabilityUpdates'
 export type HdsiExecutionOptions = {
   mediaRoot?: string
   mediaUserId?: string
@@ -97,6 +101,8 @@ export type HdsiExecutionOptions = {
   selfPersona?: boolean
   /** Enable randomized silent self-awakening (owner runtime only). */
   selfAwakening?: boolean | { windowStartHour?: number; windowEndHour?: number }
+  /** Optional image generation override (provider injection for tests, or false to disable). */
+  imageGen?: { provider?: ImageGenProviderFn; config?: Partial<ImageGenConfig> } | false
 }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function advisoryLockKey(schema: string): number {
@@ -138,6 +144,9 @@ export class HdsiRuntime implements AgentRuntime {
   stickers?: StickerStore
   documents?: DocumentStore
   media?: MediaStore
+  generatedMedia?: GeneratedMediaStore
+  private imageGen?: BackgroundImageGenerator
+  private capabilityNotices?: CapabilityNoticeStore
   private incidents?: IncidentLog
   private activity?: ActivityLog
   private selfPersona?: SelfPersonaEvolution
@@ -230,8 +239,10 @@ export class HdsiRuntime implements AgentRuntime {
         const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (stage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
         this.media = new MediaStore(this.db,resolve(root,userId),userId==='yz',!!stage)
         await this.media.initialize()
+        this.generatedMedia = new GeneratedMediaStore(this.db, resolve(root, 'generated', userId), userId === 'yz', !!stage)
+        await this.generatedMedia.initialize()
         if(userId==='yz' && (process.env.FAMILA_STICKERS ?? (stage?'1':'0')) === '1'){
-          this.stickers=new StickerStore(this.db,resolve(root,'stickers'),this.media,!!stage)
+          this.stickers=new StickerStore(this.db,resolve(root,'stickers'),this.media,!!stage,this.generatedMedia)
           await this.stickers.initialize()
         }
         this.documents = new DocumentStore(this.db)
@@ -358,7 +369,7 @@ export class HdsiRuntime implements AgentRuntime {
         if (this.pool && process.env.FAMILA_COGNITION !== '0') {
           const tenant = this.execution.mediaUserId ?? 'yz'
           const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (this.execution.databaseStage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
-          const assets = new MemoryAssets(this.db,this.media!,resolve(root,'memories',tenant),tenant==='yz')
+          const assets = new MemoryAssets(this.db,this.media!,resolve(root,'memories',tenant),tenant==='yz',this.generatedMedia)
           this.cognition = new CognitionStore(this.db,assets,this.documents?.search.services.embed)
           this.memory = new MemoryOrganizer(this.cognition,this.modelPool,()=>this.accepting && !this.stopping && !this.childError
             && !this.pending.size && !this.activeBatch && !this.state.pendingTurns && !this.state.backgroundTails,this.incidents,this.operations)
@@ -439,12 +450,28 @@ export class HdsiRuntime implements AgentRuntime {
           }
           actions = { ...actions, tools: [...(actions.tools ?? []), ...tools] }
         }
+        const isOwner = (this.execution.mediaUserId ?? 'yz') === 'yz'
+        this.capabilityNotices = new CapabilityNoticeStore(this.db, isOwner, () => {
+          const caps = new Set<string>()
+          if (this.cognition) caps.add('cognition')
+          if (this.imageGen) caps.add('image_gen')
+          if (this.stickers) caps.add('stickers')
+          if (this.documents) caps.add('documents')
+          if (this.exploration) caps.add('exploration')
+          if (this.awakening) caps.add('self_awakening')
+          if (this.selfPersona) caps.add('self_persona')
+          if (this.work) caps.add('background_work')
+          return caps
+        })
+        await this.capabilityNotices.initialize()
         const prevAudit = actions.onAudit
         actions = {
           ...actions,
           allowAwakeningContact: () => !this.operations.contactPaused && !this.operations.paused && this.awakening?.canContactNow() === true
             && Date.now() - this.lastUserActivityAt >= 10 * 60_000,
           restorationNotice: () => this.selfPersona?.restorationNotice() ?? '',
+          capabilityNotice: () => this.capabilityNotices!.pendingNotice(),
+          acknowledgeCapabilityNotice: ids => this.capabilityNotices!.markSeen(ids),
           onAudit: async entry => {
             await prevAudit?.(entry)
             const statusLabel = entry.status === 'completed' ? '成功' : (entry.status === 'unknown' ? '结果未知' : '失败')
@@ -460,6 +487,39 @@ export class HdsiRuntime implements AgentRuntime {
         const confirmedStops = this.work
           ? this.work.confirmedStops.bind(this.work)
           : this.codex?.confirmedStops.bind(this.codex)
+        if (this.tasks && this.generatedMedia && this.execution.imageGen !== false) {
+          const isOwner = (this.execution.mediaUserId ?? 'yz') === 'yz'
+          const envCfg = this.execution.isolatedSqlite ? undefined : resolveImageGenConfig(process.env, isOwner)
+          const explicit = typeof this.execution.imageGen === 'object' ? this.execution.imageGen : undefined
+          const mergedCfg: ImageGenConfig | undefined = explicit?.config
+            ? (() => {
+                const provider = explicit.config.provider ?? envCfg?.provider ?? 'openai'
+                const isGemini = provider === 'gemini'
+                return {
+                  provider,
+                  apiKey: explicit.config.apiKey ?? envCfg?.apiKey ?? 'injected',
+                  baseURL: explicit.config.baseURL ?? envCfg?.baseURL ?? (isGemini ? DEFAULT_GEMINI_IMAGE_GEN_BASE_URL : DEFAULT_IMAGE_GEN_BASE_URL),
+                  model: explicit.config.model ?? envCfg?.model ?? (isGemini ? DEFAULT_GEMINI_IMAGE_GEN_MODEL : DEFAULT_IMAGE_GEN_MODEL),
+                  precisionModel: explicit.config.precisionModel ?? envCfg?.precisionModel ?? (isGemini ? DEFAULT_GEMINI_IMAGE_GEN_PRECISION_MODEL : DEFAULT_IMAGE_GEN_PRECISION_MODEL),
+                  quality: explicit.config.quality ?? envCfg?.quality ?? 'medium',
+                  dailyLimit: explicit.config.dailyLimit ?? envCfg?.dailyLimit ?? 20,
+                  headers: explicit.config.headers ?? envCfg?.headers
+                }
+              })()
+            : envCfg
+          if (mergedCfg) {
+            this.imageGen = new BackgroundImageGenerator({
+              config: mergedCfg,
+              tasks: this.tasks,
+              store: this.generatedMedia,
+              media: this.media,
+              assets: this.cognition?.assets,
+              operations: this.operations,
+              activity: this.activity,
+              provider: explicit?.provider
+            })
+          }
+        }
         this.stance = new MindStanceStore(this.db)
         await this.stance.initialize()
         this.gateway = new SceneGateway(this.options.model ?? {}, this.execution.databaseStage ? this.db : resolve(this.options.dataDirectory, 'hdsi/actions.sqlite'), actions,
@@ -474,7 +534,7 @@ export class HdsiRuntime implements AgentRuntime {
               if(this.stickers)parts.push(...await this.stickers.parts(ids))
             }
             return parts
-          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations)
+          }, () => { void this.incidents?.record({category:'model_failover',source:'vision',title:'图片转纯文本处理',detail:'文本备用通道无法查看画面，已生成有效回复',severity:'warn',outcome:'recovered'}) },this.media,this.documents,this.stickers,this.cognition,this.contextBudget,this.exploration,this.research,this.operations,this.imageGen)
         workerModel = { ...this.options.model, ...await this.gateway.start() } as typeof workerModel
       } catch (error) { await this.gateway?.close(); await this.release(); throw error }
     } else if (this.modelPool) {
@@ -533,6 +593,9 @@ export class HdsiRuntime implements AgentRuntime {
     const diagnostics = this.execution.evaluation && !!this.execution.onDiagnostic
     const workerEnv = { ...process.env }
     delete workerEnv.CLOUDFLARE_API_TOKEN
+    delete workerEnv.FAMILA_OPENAI_API_KEY
+    delete workerEnv.OPENAI_API_KEY
+    delete workerEnv.FAMILA_GEMINI_IMAGE_API_KEY
     const worker = fork(resolve(__dirname, 'worker.js'), [], { stdio: ['ignore', diagnostics ? 'pipe' : 'ignore', 'pipe', 'ipc'],
       env: { ...workerEnv, HDSI_DESKTOP_BRIDGE: '1' } })
     this.child = worker
@@ -567,11 +630,12 @@ export class HdsiRuntime implements AgentRuntime {
     try {
       const delivered = await this.db.all(`SELECT i.id, i.text, ${this.pool ? 'i.batch_id,' : ''} o.content, o.created FROM outbox o
         JOIN inbox i ON i.id=o.inbox_id ORDER BY o.created,o.rowid`)
-      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, sharedModelPool: _sharedPool, userPortrait: _userPortrait, selfPersona: _selfPersona, selfAwakening: _selfAwakening, ...workerExecution } = this.execution
+      const { sceneActions, backgroundWork, onDiagnostic, modelPool: _modelPool, sharedModelPool: _sharedPool, userPortrait: _userPortrait, selfPersona: _selfPersona, selfAwakening: _selfAwakening, imageGen: _imageGen, ...workerExecution } = this.execution
       worker.send({ type: 'famila-start', dataDirectory: resolve(this.options.dataDirectory, 'hdsi'), model: workerModel, delivered,
         execution: { ...workerExecution, sceneActionsEnabled: !!sceneActions, eventBatching: !!this.pool } })
       const started = Date.now()
-      const startupLimit = this.execution.evaluation && this.execution.databaseStage === 'test'
+      const startupLimit = this.execution.databaseStage === 'test'
+        && process.env.NODE_ENV !== 'production'
         && process.env.FAMILA_TEST_PG_SLOW_LINK === '1' ? 180000 : 20000
       while (!this.state.ready) {
         if (this.childError) throw this.childError
@@ -928,10 +992,11 @@ export class HdsiRuntime implements AgentRuntime {
         ? await query('INSERT INTO outbox (key,inbox_id,content,created,batch_id,meta) VALUES (?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now(), batchId, metaJson)
         : await query('INSERT INTO outbox (key,inbox_id,content,created) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING', key, id ?? null, content, Date.now())
       if (result.changes && batchId) await this.exploration?.delivered(query,batchId,content)
-      if (result.changes && this.documents && batchId) {
-        const documents = await this.documents.bind(query, batchId, content, key)
+      if (result.changes && batchId) {
+        const documents = this.documents ? await this.documents.bind(query, batchId, content, key) : []
         const sticker=await this.stickers?.bind(query,batchId,content,key)
-        if (documents.length || sticker) await query('UPDATE outbox SET meta=? WHERE key=?', JSON.stringify({ ...deliveryMeta, ...(documents.length?{documents}:{}), ...(sticker?{sticker}:{}) }), key)
+        const images = await this.generatedMedia?.bind(query, batchId, content, key) ?? []
+        if (documents.length || sticker || images.length) await query('UPDATE outbox SET meta=? WHERE key=?', JSON.stringify({ ...deliveryMeta, ...(documents.length?{documents}:{}), ...(sticker?{sticker}:{}), ...(images.length?{images}:{}) }), key)
       }
       if (id) await query("UPDATE inbox SET status=CASE WHEN status='completed' THEN status ELSE 'delivered' END WHERE id=?", id)
       return result.changes
@@ -1185,6 +1250,8 @@ export class HdsiRuntime implements AgentRuntime {
   close(): Promise<void> {
     return this.closing ??= (async () => {
       await this.memory?.close()
+      await this.imageGen?.close()
+      this.generatedMedia?.close()
       this.media?.close()
       await this.awakening?.close()
       await this.research?.close()

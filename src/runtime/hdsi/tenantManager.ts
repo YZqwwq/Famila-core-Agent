@@ -177,6 +177,7 @@ export class MultiUserRuntimeManager implements AgentRuntime {
   get listTasks() { return this.primary.listTasks?.bind(this.primary) }
   get recentScenes() { return this.primary.recentScenes?.bind(this.primary) }
   get reannounceTask() { return this.primary.reannounceTask?.bind(this.primary) }
+  get generatedMedia() { return this.primary.generatedMedia }
   get listIncidents() { return this.primary.listIncidents?.bind(this.primary) }
   get acknowledgeIncidents() { return this.primary.acknowledgeIncidents?.bind(this.primary) }
   get resolveFailedUserMessage() { return this.primary.resolveFailedUserMessage?.bind(this.primary) }

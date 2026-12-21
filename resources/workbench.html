@@ -1535,7 +1535,7 @@ function renderOperations(o){
   if(o.oldestMs>300000)card.append(info('最早一条消息已等待 '+Math.floor(o.oldestMs/60000)+' 分钟，请检查工作进程。'))
   const calls=fold('ops-calls','调用明细 · 今日最近 '+o.recent.length+' 次')
   calls.append(info('按输入、输出、缓存列示。缺失值显示为 —，缓存未上报时按普通输入估算。费用仅含模型 Token。'))
-  const scopes={awakening:'独处',dialogue:'对话',engine:'引擎',exploration:'自主检索',lookup:'后台检索',embeddings:'向量化',document:'文档',portrait:'画像',idle_portrait:'空闲画像'}
+  const scopes={awakening:'独处',dialogue:'对话',engine:'引擎',exploration:'自主检索',lookup:'后台检索',image_gen:'生图',embeddings:'向量化',document:'文档',portrait:'画像',idle_portrait:'空闲画像'}
   for(const r of o.recent){
     const row=el('div',undefined,'task-row')
     const state={ok:'完成',pending:'进行中',error:'异常',interrupted:'中断'}[r.state]

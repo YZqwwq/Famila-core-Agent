@@ -519,6 +519,35 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       return metrics
     } catch { return res.code(503).send() }
   })
+  app.post('/api/dashboard/budget', async (req, res) => {
+    if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
+    if (legacy) return res.code(503).send({ error: 'Budget control unavailable' })
+    const raw = req.body?.dailyCny
+    const dailyCny = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+    if (!Number.isFinite(dailyCny) || dailyCny < 0 || dailyCny > 100000) {
+      return res.code(400).send({ error: '请输入 0 到 100000 之间的有效金额' })
+    }
+    const normalized = Math.round(dailyCny * 100) / 100
+    try {
+      const response = await upstream('/workbench/controls', {
+        method: 'PATCH',
+        body: JSON.stringify({ dailyCny: normalized }),
+        signal: AbortSignal.timeout(8000)
+      }, req.identity)
+      if (!response.ok) {
+        const text = await response.text()
+        return res.code(response.status).type('application/json').send(text || JSON.stringify({ error: '预算更新失败' }))
+      }
+      const data = await response.json()
+      const saved = Number.isFinite(Number(data?.dailyCny)) ? Number(data.dailyCny) : normalized
+      return res.header('Cache-Control', 'private, no-store').send({
+        dailyCny: saved,
+        budgetMicro: Math.round(saved * 1000000)
+      })
+    } catch {
+      return res.code(503).send({ error: '预算服务暂不可用' })
+    }
+  })
   app.get('/api/status', async req => collectStatus(true, req.identity))
   app.post('/api/incidents/ack', async (req, res) => {
     if (req.identity?.role !== 'owner') return res.code(403).send({ error: 'Forbidden' })
@@ -662,6 +691,12 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const r=await upstream('/media/'+req.params.id+(req.query.thumb==='1'?'?thumb=1':''),{},req.identity)
     if(!r.ok){await r.body?.cancel();return res.code(r.status).send()}
     return res.type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+  })
+  app.get('/api/generated/:id',async(req,res)=>{
+    if(!/^genimg_[0-9a-f]{32}$/.test(req.params.id)) return res.code(404).send()
+    const r=await upstream('/generated/'+req.params.id+(req.query.thumb==='1'?'?thumb=1':''),{},req.identity)
+    if(!r.ok){await r.body?.cancel();return res.code(r.status).send()}
+    return res.header('Cache-Control','private, max-age=3600').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
   })
 
   app.post('/say', async (req, res) => {

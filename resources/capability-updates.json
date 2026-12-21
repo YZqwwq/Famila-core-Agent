@@ -1,0 +1,16 @@
+[
+  {
+    "id": "2026-12-18-long-term-memory",
+    "date": "2026-12-18",
+    "capabilityKey": "cognition",
+    "ownerOnly": false,
+    "summary": "你现在拥有了长期关键记忆与永久参考图留档能力，重要的人物、项目、经历与约定会随着相处自动整理沉淀，需要时可以回想或重新查看留存的参考图。"
+  },
+  {
+    "id": "2026-12-20-image-generation",
+    "date": "2026-12-20",
+    "capabilityKey": "image_gen",
+    "ownerOnly": true,
+    "summary": "YZ 最近为你接入了后台绘图与看图重画能力：你可以按文字或参考图画配图和自画表情包，生成后能先亲眼看到成品，再决定发给对方、收藏留档，或放弃重画。"
+  }
+]

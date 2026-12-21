@@ -4,6 +4,19 @@
 
 线上长期对话和 QQ/App 实例只使用 `famila_prod`。生产进程设置 `NODE_ENV=production`、`FAMILA_DB_ENV=prod`；本机 `.env` 设置 `FAMILA_DB_ENV=test`，填写 `FAMILA_TEST_PG_*` 和可读取的 `FAMILA_PG_CA_FILE`。凭证不提交到 Git。
 
+## 本地连接东京 PostgreSQL
+
+本机通过腾讯云 SSH 隧道连接服务器回环地址 `127.0.0.1:5432`。在项目根目录运行以下命令，保留隧道窗口，在另一个终端执行开发命令。按 Ctrl+C 关闭隧道。
+
+| 用途 | 本地地址 | 保持隧道 | 只读核对库名和角色后断开 |
+| --- | --- | --- | --- |
+| 测试 | `127.0.0.1:15432` | `npm run pg:tunnel` | `npm run pg:tunnel -- --check` |
+| 生产运维 | `127.0.0.1:15433` | `npm run pg:tunnel -- --prod` | `npm run pg:tunnel -- --prod --check` |
+
+两个端口都转发到同一 PostgreSQL 服务，应用以库名、登录角色和权限区分环境。`--prod` 只选择隧道和连接校验所用的配置，不会改变开发进程的 `FAMILA_DB_ENV=test`。线上服务直接使用服务器本机端口 5432。
+
+本地 `.env` 参考 `.env.example`，在 `FAMILA_TEST_PG_SSH_TARGET` 和 `FAMILA_PROD_PG_SSH_TARGET` 中设置腾讯云的 `user@host`。默认私钥是 `~/.ssh/famila_deploy`，也可通过 `FAMILA_PG_SSH_KEY` 指定路径。把核验过的 SSH 主机公钥记录保存在 `.famila/tencent-pg-known_hosts`，用 `FAMILA_PG_CA_FILE` 指向覆盖 `127.0.0.1` 的 PostgreSQL TLS 证书。校验连接采用只读模式。隧道本身不会限制其他进程的数据库写入权限。
+
 ## 验收约束
 
 - 不暂停线上服务，不向生产库写入测试数据，不通过测试入口修改生产角色。

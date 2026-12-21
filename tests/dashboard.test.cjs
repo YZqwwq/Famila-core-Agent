@@ -116,6 +116,11 @@ test('dashboard pages isolate signed accounts, redact owner-only fields and reje
     today: { cost: [100], scopes: { dialogue: 100 } },
     week: { cost: [100], scopes: { dialogue: 100 } }
   }))
+  let savedBudget = 5
+  server.patch('/workbench/controls', async (req) => {
+    if (typeof req.body?.dailyCny === 'number') savedBudget = req.body.dailyCny
+    return { pausedExploration: false, pausedNetwork: false, pausedContact: false, dailyCny: savedBudget }
+  })
   const agentUrl = await server.listen({ host: '127.0.0.1', port: 0 })
   const identities = ['yz', 'tester-01', 'tester_01'].map((userId) => ({
     userId,
@@ -130,6 +135,11 @@ test('dashboard pages isolate signed accounts, redact owner-only fields and reje
   })
   for (const url of ['/api/dashboard', '/api/dashboard/metrics', '/dashboard.js', '/dashboard.css'])
     assert.equal((await app.inject(url)).statusCode, 401)
+  assert.equal(
+    (await app.inject({ url: '/api/dashboard/budget', method: 'POST', headers: { origin }, payload: { dailyCny: 30 } }))
+      .statusCode,
+    401
+  )
   assert.doesNotMatch((await app.inject('/dashboard')).body, /私人|board-details|budgetMicro/)
   for (const { userId, role, code } of identities) {
     const session = await app.inject({
@@ -169,9 +179,53 @@ test('dashboard pages isolate signed accounts, redact owner-only fields and reje
         (await app.inject({ url: '/api/incidents/ack', method: 'POST', headers: { cookie, origin } })).statusCode,
         403
       )
+      assert.equal(
+        (
+          await app.inject({
+            url: '/api/dashboard/budget',
+            method: 'POST',
+            headers: { cookie, origin },
+            payload: { dailyCny: 30 }
+          })
+        ).statusCode,
+        403
+      )
     } else {
       assert.match(snap.details, /私人剧幕/)
       assert.equal(metrics.budgetMicro, 1234567)
+      assert.equal(
+        (
+          await app.inject({
+            url: '/api/dashboard/budget',
+            method: 'POST',
+            headers: { cookie, origin, 'x-dashboard-user': 'tester-01' },
+            payload: { dailyCny: 30 }
+          })
+        ).statusCode,
+        401
+      )
+      for (const bad of [{ dailyCny: -1 }, { dailyCny: 100001 }, { dailyCny: 'abc' }, {}]) {
+        assert.equal(
+          (
+            await app.inject({
+              url: '/api/dashboard/budget',
+              method: 'POST',
+              headers: { cookie, origin },
+              payload: bad
+            })
+          ).statusCode,
+          400
+        )
+      }
+      const ok = await app.inject({
+        url: '/api/dashboard/budget',
+        method: 'POST',
+        headers: { cookie, origin, 'x-dashboard-user': 'yz' },
+        payload: { dailyCny: 30 }
+      })
+      assert.equal(ok.statusCode, 200)
+      assert.deepEqual(ok.json(), { dailyCny: 30, budgetMicro: 30000000 })
+      assert.equal(savedBudget, 30)
     }
   }
 })

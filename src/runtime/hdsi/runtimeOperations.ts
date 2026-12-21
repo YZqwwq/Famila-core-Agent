@@ -25,20 +25,26 @@ const count = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 export function receipt(u: any, embedding = false) {
   const input = count(
-    u?.prompt_tokens ?? u?.input_tokens ?? u?.promptTokenCount ?? (embedding ? u?.total_tokens ?? u?.totalTokenCount : null)
+    u?.prompt_tokens ??
+      u?.input_tokens ??
+      u?.promptTokenCount ??
+      u?.total_input_tokens ??
+      (embedding ? u?.total_tokens ?? u?.totalTokenCount : null)
   )
   const output = embedding
     ? 0
     : count(
         u?.completion_tokens ??
           u?.output_tokens ??
-          (u?.candidatesTokenCount != null ? u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) : null)
+          (u?.candidatesTokenCount != null ? u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) : null) ??
+          (u?.total_output_tokens != null ? u.total_output_tokens + (u.total_thought_tokens ?? 0) : null)
       )
   const hit = count(
     u?.prompt_tokens_details?.cached_tokens ??
       u?.input_tokens_details?.cached_tokens ??
       u?.cached_tokens ??
-      u?.cachedContentTokenCount
+      u?.cachedContentTokenCount ??
+      u?.total_cached_tokens
   )
   const cached = input !== null && hit !== null && hit <= input ? hit : null
   return { input, output, cached }
@@ -127,6 +133,14 @@ export class RuntimeOperations {
     if (model === 'qwen3.8-max') return [12, 1.5, 36]
     if (model === 'qwen-plus' && input <= 128000) return [0.8, 0.16, thinking ? 8 : 2]
     if (model === 'qwen-plus' && input <= 256000) return [2.4, 0.48, thinking ? 24 : 20]
+    if (model.startsWith('gpt-image-')) {
+      const outUsd = /sunburst/i.test(model) ? 40 : 32
+      return [5 * this.fx, 1.25 * this.fx, outUsd * this.fx]
+    }
+    if (model === 'gemini-nano-banana-3' || model === 'gemini-nano-banana-2.1') return [1.5 * this.fx, 1.5 * this.fx, 30 * this.fx]
+    if (model === 'gemini-3.1-flash-lite-image') return [0.25 * this.fx, 0.25 * this.fx, 30 * this.fx]
+    if (model === 'gemini-3.1-flash-image') return [0.5 * this.fx, 0.5 * this.fx, 60 * this.fx]
+    if (model === 'gemini-3-pro-image') return [2 * this.fx, 2 * this.fx, 120 * this.fx]
     return undefined
   }
   async begin(model: string, provider: string, scope: string, texts?: readonly string[]) {
@@ -135,14 +149,18 @@ export class RuntimeOperations {
     const fallback = embedding && texts
       ? Math.max(1, texts.reduce((sum, text) => sum + estimateTextTokens(text), 0))
       : null
-    const reserve = embedding ? 1000 : this.reserve // 0.001 CNY while awaiting the embedding receipt
+    const reserve = embedding
+      ? 1000
+      : scope === 'image_gen'
+        ? Math.ceil((/sunburst|3-pro-image/i.test(model) ? 0.55 : /nano-banana-3/i.test(model) ? 0.40 : 0.30) * unit)
+        : this.reserve // 0.001 CNY while awaiting the embedding receipt
     const id = randomUUID(),
       start = this.now(),
       day = dayOf(start)
     await this.db.transaction(async (q) => {
       if (
         (['awakening', 'exploration', 'idle_portrait'].includes(scope) && this.paused) ||
-        (['lookup', 'exploration'].includes(scope) && this.networkPaused)
+        (['lookup', 'exploration', 'image_gen'].includes(scope) && this.networkPaused)
       )
         throw new ActivitySuspended()
       await q(

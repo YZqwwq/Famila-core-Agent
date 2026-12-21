@@ -123,6 +123,12 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if(!target.media || !/^img_[0-9a-f]{32}$/.test(req.params.id)) return reply.code(404).send()
     return reply.type('image/webp').header('Cache-Control','private, no-store').send(await target.media.read(req.params.id,req.query.thumb==='1'))
   })
+  app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/generated/:id',async(req,reply)=>{
+    if(!hasIdentityHeaders(req.headers)) return reply.code(400).send()
+    const {target}=await runtimeFor(req)
+    if(!target.generatedMedia || !/^genimg_[0-9a-f]{32}$/.test(req.params.id)) return reply.code(404).send()
+    return reply.type('image/webp').header('Cache-Control','private, max-age=3600').send(await target.generatedMedia.read(req.params.id,req.query.thumb==='1'))
+  })
 
   if (runtime.listTasks) app.get('/tasks', async (req, reply) => {
     const { target } = await runtimeFor(req)
@@ -305,8 +311,11 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     }
   }
   function publicBubble<T extends { meta?: unknown }>({ meta, ...bubble }: T) {
-    const documents = (meta as { documents?: unknown[] } | undefined)?.documents
-    return documents?.length ? { ...bubble, meta: { documents } } : bubble
+    const m = meta as { documents?: unknown[]; images?: unknown[] } | undefined
+    const safe: Record<string, unknown> = {}
+    if (m?.documents?.length) safe.documents = m.documents
+    if (m?.images?.length) safe.images = m.images
+    return Object.keys(safe).length ? { ...bubble, meta: safe } : bubble
   }
   const feeds = new Set<AbortController>()
   if (runtime.deliveries) {

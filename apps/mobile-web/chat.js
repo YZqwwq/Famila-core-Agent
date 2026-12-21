@@ -825,7 +825,11 @@ if (byId('compose')) {
         renderRichText(textEl, raw, role === 'me')
       }
       const bubble = item.querySelector('.bubble')
-      if(item.dataset.meta)renderSticker(item,JSON.parse(item.dataset.meta).sticker)
+      if(item.dataset.meta){
+        const parsed = JSON.parse(item.dataset.meta)
+        renderSticker(item,parsed.sticker)
+        renderGeneratedImages(item,parsed.images)
+      }
       if(item.dataset.attachments) renderPictures(item,JSON.parse(item.dataset.attachments))
       if (role === 'famila') {
         const oldMeta = item.querySelector('.msg-meta')
@@ -899,6 +903,7 @@ if (byId('compose')) {
     }
 
     if(extra.meta?.sticker)renderSticker(node,extra.meta.sticker)
+    if(extra.meta?.images)renderGeneratedImages(node,extra.meta.images)
     list.append(node)
     if (shouldStick) scrollToBottom(false)
     else if (jumpBtn) {
@@ -992,6 +997,7 @@ if (byId('compose')) {
       for (const m of data.messages || []) {
         append(m.role === 'user' ? 'me' : 'famila', String(m.id), m.content, Number(m.created) || 0, false, { status: m.status, meta: m.meta })
         if(m.meta?.sticker)renderSticker(itemsByKey.get((m.role==='user'?'me':'famila')+'/'+m.id),m.meta.sticker)
+        if(m.meta?.images)renderGeneratedImages(itemsByKey.get((m.role==='user'?'me':'famila')+'/'+m.id),m.meta.images)
         if(m.attachments) renderPictures(itemsByKey.get('me/'+m.id),m.attachments)
       }
     } catch {}
@@ -1567,6 +1573,34 @@ if (byId('compose')) {
       image.src = url+'?thumb=1'
       image.onclick = () => openPhoto(url)
       grid.append(image)
+    }
+    item.querySelector('.bubble')?.append(grid)
+  }
+  function renderGeneratedImages(item, images) {
+    if (!item || !Array.isArray(images) || !images.length) return
+    const valid = images.filter(img => img && /^genimg_[0-9a-f]{32}$/.test(img.id))
+    if (!valid.length) return
+    const signature = JSON.stringify(valid.map(i => i.id))
+    if (item.dataset.genImages === signature) return
+    item.dataset.genImages = signature
+    item.querySelector('.chat-gen-pictures')?.remove()
+    const grid = document.createElement('div')
+    grid.className = 'chat-pictures chat-gen-pictures'
+    for (const img of valid) {
+      const url = '/api/generated/' + encodeURIComponent(img.id)
+      const el = new Image()
+      el.alt = img.note || 'Famila 绘制的图片'
+      el.onerror = () => {
+        const retry = document.createElement('button')
+        retry.type = 'button'
+        retry.className = 'photo-placeholder'
+        retry.textContent = '图片加载失败，点击重试'
+        retry.onclick = () => { retry.replaceWith(el); el.src = url + '?thumb=1' }
+        el.replaceWith(retry)
+      }
+      el.src = url + '?thumb=1'
+      el.onclick = () => openPhoto(url)
+      grid.append(el)
     }
     item.querySelector('.bubble')?.append(grid)
   }

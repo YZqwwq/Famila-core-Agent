@@ -66,6 +66,8 @@ export type SceneActionsOptions = {
   maxActions?: number
   allowAwakeningContact?: () => boolean
   restorationNotice?: () => string
+  capabilityNotice?: () => Promise<{ text: string; ids: string[] } | null>
+  acknowledgeCapabilityNotice?: (ids: string[]) => Promise<void>
   onAudit?: (entry: SceneActionAudit) => void | Promise<void>
 }
 export type SceneCatalogItem = {

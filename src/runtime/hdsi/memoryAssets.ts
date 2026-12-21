@@ -3,6 +3,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { HdsiDatabase, Query } from './hdsiDatabase'
 import { MediaStore, mediaError, mediaLimit } from './mediaStore'
+import { GENERATED_IMAGE_ID_RE, type GeneratedMediaStore } from './imageGeneration'
 import { redactText } from './activityLog'
 
 export async function initializeMemory(q: Query, postgres: boolean) {
@@ -48,17 +49,33 @@ export class MemoryAssets {
     private db: HdsiDatabase,
     readonly media: MediaStore,
     private dir: string,
-    readonly owner: boolean
+    readonly owner: boolean,
+    readonly generated?: GeneratedMediaStore
   ) {}
 
   async prepare(source: string, label: string, recent = true) {
+    if (typeof label !== 'string' || !label.trim()) throw mediaError(404, '请填写图片说明')
+    if (GENERATED_IMAGE_ID_RE.test(source) && this.generated) {
+      const row = await this.generated.meta(source)
+      if (!row || row.status === 'expired' || row.status === 'discarded' || Number(row.expires) <= Date.now()) throw mediaError(404, '生成图片不可用')
+      const data = await this.generated.read(source)
+      const thumb = await this.generated.read(source, true)
+      return {
+        source,
+        caption: redactText(label).slice(0, 200),
+        sha: hash(data),
+        data,
+        thumb,
+        width: Number(row.width),
+        height: Number(row.height),
+        role: 'generated' as const
+      }
+    }
     if (
       !/^img_[a-f0-9]{32}$/.test(source) ||
-      typeof label !== 'string' ||
-      !label.trim() ||
       (recent && !(await this.media.recent()).some((r) => r.id === source && r.status === 'active'))
     )
-      throw mediaError(404, '请从近期已发送图片中选择')
+      throw mediaError(404, '请从近期已发送或已生成图片中选择')
     const [row] = await this.db.all('SELECT width,height FROM chat_media WHERE id=? AND message_id IS NOT NULL', source)
     if (!row) throw mediaError(404, '图片不可用')
     const data = await this.media.read(source)
@@ -70,7 +87,8 @@ export class MemoryAssets {
       data,
       thumb,
       width: row.width,
-      height: row.height
+      height: row.height,
+      role: 'reference' as const
     }
   }
 
@@ -130,11 +148,11 @@ export class MemoryAssets {
       throw mediaError(404, '记忆不存在')
     await q('INSERT INTO famila_memory_asset_links VALUES(?,?,?,?) ON CONFLICT DO NOTHING', id, asset, role, Date.now())
   }
-  async archive(source: string, label: string, id?: string) {
+  async archive(source: string, label: string, id?: string, role?: string) {
     const file = await this.prepare(source, label)
     return this.transaction(async (q, created) => {
       const asset = await this.persist(q, file, created)
-      if (id) await this.link(q, id, asset)
+      if (id) await this.link(q, id, asset, role ?? file.role)
       return asset
     })
   }

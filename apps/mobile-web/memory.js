@@ -40,7 +40,10 @@ async function mountMemory(host, headers = {}, mobile = false) {
     return b
   }
   function imageTile(image, bind) {
-    const path = bind ? (mobile ? '/api/media/' : '/media/') + image.id : '/api/memory/images/' + image.id
+    const isGen = typeof image.id === 'string' && image.id.startsWith('genimg_')
+    const path = bind
+      ? (isGen ? (mobile ? '/api/generated/' : '/generated/') : (mobile ? '/api/media/' : '/media/')) + image.id
+      : '/api/memory/images/' + image.id
     const b = button('', async () => {
       if (bind) return bind(image.id)
       const url = URL.createObjectURL(await request(path, null, true))

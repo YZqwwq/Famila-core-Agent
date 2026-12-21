@@ -77,7 +77,12 @@ export class MemoryOrganizer {
       busy: !!this.active,
       owner: this.store.assets!.owner,
       recent: this.store.assets!.owner
-        ? (await this.store.assets!.media.recent()).filter((x) => x.status === 'active')
+        ? [
+            ...(await this.store.assets!.media.recent()).filter((x) => x.status === 'active'),
+            ...((await this.store.assets!.generated?.recent()) ?? []).filter((x) => x.status !== 'expired')
+          ]
+            .sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0))
+            .slice(0, 24)
         : []
     }
   }
