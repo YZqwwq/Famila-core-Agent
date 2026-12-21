@@ -20,9 +20,13 @@ test('workbench protects data and persists the current story across restarts', a
     const { familaStoryDefaults } = require('../dist/runtime/hdsi/persona')
     assert.equal(before.json().setting.name, '法弥拉（Famila）')
     assert.equal(before.json().setting.profile, familaStoryDefaults.characterProfile)
-    for (const field of ['relationship', 'world', 'style']) {
+    for (const field of ['relationship', 'world']) {
       assert.equal(before.json().setting[field], familaStoryDefaults[field])
     }
+    assert.equal(
+      before.json().setting.style,
+      familaStoryDefaults.style || 'Realistic, restrained, and centered on ordinary life.'
+    )
     assert.equal(before.json().storyId, null)
     assert.ok(!before.body.includes(options.model.modelKey))
     const save = payload => server.inject({ method: 'PATCH', url: '/workbench/story', headers, payload })
