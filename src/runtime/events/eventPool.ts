@@ -127,12 +127,16 @@ export class EventPool {
     })
   }
 
+  async settleInTransaction(query: Query, batch: EventBatch, error?: string) {
+    const status = error === undefined ? 'completed' : 'failed'
+    for (const event of batch.events) await query('UPDATE inbox SET status=? WHERE id=?', status, event.id)
+    await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', status, Date.now(), error ?? null, batch.id)
+  }
+
   async settle(batch: EventBatch, error?: string, onSettled?: (query: Query) => Promise<void>) {
     await this.db.transaction(async query => {
       await onSettled?.(query)
-      const status = error === undefined ? 'completed' : 'failed'
-      for (const event of batch.events) await query('UPDATE inbox SET status=? WHERE id=?', status, event.id)
-      await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', status, Date.now(), error ?? null, batch.id)
+      await this.settleInTransaction(query, batch, error)
     })
   }
 

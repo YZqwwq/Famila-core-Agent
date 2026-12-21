@@ -387,6 +387,7 @@ export class HdsiRuntime implements AgentRuntime {
         const tenant = this.execution.mediaUserId ?? 'yz'
         const root = process.env.FAMILA_MEDIA_ROOT ?? this.execution.mediaRoot ?? (this.execution.databaseStage==='prod'?'/srv/famila/media':resolve(this.options.dataDirectory,'media'))
         const memoryAssets = this.media ? new MemoryAssets(this.db, this.media, resolve(root, 'memories', tenant), tenant === 'yz', this.generatedMedia) : undefined
+        if (memoryAssets) await memoryAssets.initialize()
         if (this.pool && process.env.FAMILA_COGNITION !== '0' && memoryAssets) {
           this.cognition = new CognitionStore(this.db, memoryAssets, this.documents?.search.services.embed)
           this.memory = new MemoryOrganizer(
@@ -464,12 +465,18 @@ export class HdsiRuntime implements AgentRuntime {
         if (this.execution.selfPersona && this.execution.mode !== 'fast') {
           this.selfPersona = new SelfPersonaEvolution(this.db, {
             storyId: this.isDirectMode()
-              ? async () => 'direct-persona'
+              ? undefined
               : this.execution.databaseStage
                 ? async () => (await this.workerQuery({ type: 'famila-workbench' })).storyId
                 : undefined,
+            applyPerspectiveInTransaction: this.isDirectMode()
+              ? (q, before, after) => this.characterCard!.updatePerspectiveInTransaction(q, before, after)
+              : undefined,
+            onPerspectiveCommitted: this.isDirectMode()
+              ? after => this.characterCard!.setCachedPerspective(after)
+              : undefined,
             getPerspective: this.isDirectMode()
-              ? async () => this.characterCard?.get().perspective ?? ''
+              ? async () => (await this.characterCard!.refreshFromDb()).perspective
               : async () => {
                   const wb = await this.workerQuery({ type: 'famila-workbench' })
                   return String(wb?.setting?.perspective ?? '')
@@ -953,8 +960,44 @@ export class HdsiRuntime implements AgentRuntime {
     this.state.pendingTurns++
     let errorMsg: string | undefined
     let result: import('./directChatEngine').DirectBatchResult | undefined
+    const eventIds = batch.events.map(e => e.eventId)
+    const mixed = batch.events.some(e => e.source !== 'self_awakening')
+    const sources = [...new Set(batch.events.map(e => e.source))]
     try {
-      result = await this.directEngine!.runBatch(batch)
+      result = await this.directEngine!.runBatch(batch, async (query, committed) => {
+        const replied = committed.bubbles.length > 0
+        const preview = committed.silent ? committed.reflection : committed.bubbles.join(' / ')
+        await this.activity?.record(
+          {
+            kind: 'scene_commit',
+            summary: (replied ? '回复 ' + committed.bubbles.length + ' 条' : '静默') + ' · ' + preview.slice(0, 70),
+            detail: {
+              batchId: batch.id,
+              sources,
+              eventIds,
+              dialogueEntryId: committed.dialogueEntryId,
+              replied,
+              replyCount: committed.bubbles.length,
+              replies: committed.bubbles
+            },
+            requestId: eventIds[0],
+            batchId: batch.id
+          },
+          query
+        )
+        await this.awakening?.completeByEventIds(
+          eventIds,
+          {
+            scriptEntryId: committed.dialogueEntryId,
+            replied: !mixed && replied,
+            scriptPreview: preview,
+            batchId: batch.id,
+            mixed
+          },
+          query
+        )
+        await this.pool!.settleInTransaction(query, batch)
+      })
     } catch (error) {
       errorMsg = (error as Error)?.message?.slice(0, 240) || '直接对话处理失败'
     } finally {
@@ -1036,47 +1079,26 @@ export class HdsiRuntime implements AgentRuntime {
           else this.incidents?.noteScopeSuccess('subagent_receipt')
         }
 
-        const eventIds = batch.events.map(e => e.eventId)
-        const mixed = batch.events.some(e => e.source !== 'self_awakening')
-        await this.pool!.settle(batch, errorMsg, async query => {
-          const outboxRows = (await query('SELECT content FROM outbox WHERE batch_id=? ORDER BY rowid', batch.id)).rows
-          const replied = outboxRows.length > 0
-          const preview = result?.silent ? result.reflection : outboxRows.map((r: any) => r.content).join(' / ')
-          const sources = [...new Set(batch.events.map(e => e.source))]
-          await this.activity?.record(
-            {
-              kind: 'scene_commit',
-              summary: errorMsg
-                ? '本轮失败 · ' + errorMsg
-                : (replied ? '回复 ' + outboxRows.length + ' 条' : '静默') + ' · ' + preview.slice(0, 70),
-              detail: {
-                batchId: batch.id,
-                sources,
-                eventIds,
-                dialogueEntryId: result?.dialogueEntryId ?? null,
-                replied,
-                error: errorMsg,
-                replyCount: outboxRows.length,
-                replies: outboxRows.map((row: any) => row.content)
+        // Only run error settlement separately (successful batches already settled atomically inside runBatch).
+        if (errorMsg) {
+          await this.pool!.settle(batch, errorMsg, async query => {
+            await this.activity?.record(
+              {
+                kind: 'scene_commit',
+                summary: '本轮失败 · ' + errorMsg,
+                detail: { batchId: batch.id, sources, eventIds, replied: false, error: errorMsg, replyCount: 0, replies: [] },
+                requestId: eventIds[0],
+                batchId: batch.id
               },
-              requestId: eventIds[0],
-              batchId: batch.id
-            },
-            query
-          )
-          await this.awakening?.completeByEventIds(
-            eventIds,
-            {
-              scriptEntryId: result?.dialogueEntryId ?? null,
-              replied: !mixed && replied,
-              scriptPreview: preview,
-              batchId: batch.id,
-              error: errorMsg,
-              mixed
-            },
-            query
-          )
-        })
+              query
+            )
+            await this.awakening?.completeByEventIds(
+              eventIds,
+              { scriptEntryId: null, replied: false, scriptPreview: '', batchId: batch.id, error: errorMsg, mixed },
+              query
+            )
+          })
+        }
 
         if (result && result.bubbles.length > 0) this.wakeDeliveryReaders()
         this.lastReceipt.settledAt = Date.now()
@@ -1350,6 +1372,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   async evaluate(command: 'snapshot' | 'compact' | 'restrict-context'): Promise<any> {
     if (!this.execution.evaluation) throw new Error('Evaluation access is disabled.')
+    if (this.isDirectMode()) throw new Error('Legacy HDSI worker evaluation is unavailable in direct mode.')
     return this.workerQuery({ type: 'famila-evaluation', command })
   }
   async observeTestPage(requestId: string, observation: string) {
@@ -1379,12 +1402,29 @@ export class HdsiRuntime implements AgentRuntime {
     }
     let snapshot: Record<string, unknown>
     if (this.isDirectMode() && this.characterCard) {
-      const updated = storyPatch ? await this.characterCard.update(storyPatch) : this.characterCard.get()
+      let mappedPatch: Record<string, string> | undefined
+      if (storyPatch) {
+        mappedPatch = {}
+        if ('name' in storyPatch) mappedPatch.characterName = storyPatch.name
+        if ('characterName' in storyPatch) mappedPatch.characterName = storyPatch.characterName
+        if ('profile' in storyPatch) mappedPatch.characterProfile = storyPatch.profile
+        if ('characterProfile' in storyPatch) mappedPatch.characterProfile = storyPatch.characterProfile
+        for (const k of ['perspective', 'relationship', 'world', 'style', 'location'] as const) {
+          if (k in storyPatch) mappedPatch[k] = storyPatch[k]
+        }
+      }
+      const updated = mappedPatch && Object.keys(mappedPatch).length
+        ? await this.characterCard.update(mappedPatch)
+        : await this.characterCard.refreshFromDb()
       const anchors = await this.characterCard.listAnchors()
       snapshot = {
         storyId: 'direct-persona',
         mode: 'direct',
-        setting: updated,
+        setting: {
+          name: updated.characterName,
+          profile: updated.characterProfile,
+          ...updated
+        },
         anchors
       }
     } else {

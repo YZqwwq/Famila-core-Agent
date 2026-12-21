@@ -5,7 +5,34 @@ import type { IncidentLog } from './incidentLog'
 import type { RuntimeOperations } from './runtimeOperations'
 import { redactText } from './activityLog'
 
-type Scene = { id: number; kind: string; text: string; at: string; images: string[]; batch?: string }
+type Scene = { id: number; evidenceKey: string; kind: string; text: string; at: string; atMs: number; images: string[]; batch?: string }
+function toEpochMs(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string') {
+    const asNum = Number(raw)
+    if (Number.isFinite(asNum) && asNum > 1e11) return asNum
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return Date.now()
+}
+function toBeijingIso(ms: number): string {
+  const d = new Date(ms + 8 * 3600000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}+08:00`
+}
+function normalizeEvidenceKey(raw: unknown, directMode: boolean): string {
+  if (typeof raw === 'string' && /^(?:direct|legacy):\d+$/.test(raw)) return raw
+  const num = Number(raw)
+  if (Number.isFinite(num)) return (directMode ? 'direct:' : 'legacy:') + String(num)
+  return String(raw ?? '')
+}
+function storedEvidenceKey(raw: unknown): string {
+  if (typeof raw === 'string' && /^(?:direct|legacy):\d+$/.test(raw)) return raw
+  const num = Number(raw)
+  if (Number.isFinite(num)) return 'legacy:' + String(num)
+  return String(raw ?? '')
+}
 type Op = {
   kind: string
   title: string
@@ -144,82 +171,151 @@ export class MemoryOrganizer {
   }
   private async tick(force: boolean, now: number, signal: AbortSignal) {
     const [cursor] = await this.db.all('SELECT * FROM famila_memory_cursors WHERE id=1')
-    if (!force && now < cursor.pending_retry_at) return
-    try {
-      const rows = this.directMode
-        ? await this.db.all(
-            `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
-             WHERE id>? ORDER BY id LIMIT 30`,
-            cursor.last_entry_id
-          )
-        : await this.db.all(
-            `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
-            WHERE id>? ORDER BY id LIMIT 30`,
-            cursor.last_entry_id
-          )
-      // Keep a trailing user message with its visual observation in the next page.
-      if (rows.length === 30 && rows.at(-1)?.kind === 'user-message' && rows.some((r) => r.kind !== 'user-message')) {
-        while (rows.at(-1)?.kind === 'user-message') rows.pop()
-      }
-      const end = Number(rows.at(-1)?.id ?? cursor.last_entry_id)
-      const scenes: Scene[] = []
-      const allowedKinds = this.directMode ? ['user-message', 'assistant-reply', 'reflection'] : ['user-message', 'script']
-      for (const r of rows) {
-        if (!allowedKinds.includes(r.kind)) continue
-        const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata
-        const images = meta?.eventId
-          ? (await this.store.assets!.media.images([meta.eventId]))
-              .filter((x) => x.status === 'active')
-              .map((x) => x.mediaId)
-          : []
-        scenes.push({
-          id: +r.id,
-          kind: r.kind,
-          text: redactText(r.content).slice(0, 4000),
-          at: r.occurredAt,
-          images,
-          batch: meta?.eventBatchId
+    const cursorCol = this.directMode ? 'last_direct_entry_id' : 'last_entry_id'
+    const lastEntryId = Number(this.directMode ? (cursor.last_direct_entry_id ?? 0) : (cursor.last_entry_id ?? 0))
+    let processed = 0
+    let end = lastEntryId
+
+    if (force || now >= Number(cursor.pending_retry_at ?? 0)) {
+      try {
+        const rows = this.directMode
+          ? await this.db.all(
+              `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
+               WHERE id>? ORDER BY id LIMIT 30`,
+              lastEntryId
+            )
+          : await this.db.all(
+              `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
+              WHERE id>? ORDER BY id LIMIT 30`,
+              lastEntryId
+            )
+        // Never split an eventBatchId or leave trailing user-messages detached from their reply/visual observation.
+        if (rows.length === 30) {
+          const parseMeta = (r: any) => {
+            try {
+              return typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata
+            } catch {
+              return null
+            }
+          }
+          const lastBatch = parseMeta(rows.at(-1))?.eventBatchId
+          if (lastBatch) {
+            const extra = this.directMode
+              ? await this.db.all(
+                  `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
+                   WHERE id>? ORDER BY id LIMIT 30`,
+                  Number(rows.at(-1).id)
+                )
+              : await this.db.all(
+                  `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
+                  WHERE id>? ORDER BY id LIMIT 30`,
+                  Number(rows.at(-1).id)
+                )
+            for (const ex of extra) {
+              if (parseMeta(ex)?.eventBatchId === lastBatch) rows.push(ex)
+              else break
+            }
+          } else if (rows.at(-1)?.kind === 'user-message' && rows.some((r) => r.kind !== 'user-message')) {
+            while (rows.at(-1)?.kind === 'user-message') rows.pop()
+          }
+        }
+        end = Number(rows.at(-1)?.id ?? lastEntryId)
+        processed = rows.length
+        const scenes: Scene[] = []
+        const allowedKinds = this.directMode ? ['user-message', 'assistant-reply', 'reflection'] : ['user-message', 'script']
+        for (const r of rows) {
+          if (!allowedKinds.includes(r.kind)) continue
+          const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata
+          const images = meta?.eventId
+            ? (await this.store.assets!.media.images([meta.eventId]))
+                .filter((x) => x.status === 'active')
+                .map((x) => x.mediaId)
+            : []
+          const atMs = toEpochMs(r.occurredAt)
+          const numericId = +r.id
+          scenes.push({
+            id: numericId,
+            evidenceKey: (this.directMode ? 'direct:' : 'legacy:') + numericId,
+            kind: r.kind,
+            text: redactText(r.content).slice(0, 4000),
+            at: toBeijingIso(atMs),
+            atMs,
+            images,
+            batch: meta?.eventBatchId
+          })
+        }
+        if (scenes.some((s) => s.kind === 'user-message')) await this.reflect(scenes, signal)
+        signal.throwIfAborted()
+        if (rows.length) {
+          await this.store.indexMissing(signal)
+          signal.throwIfAborted()
+          await this.db.run(`UPDATE famila_memory_cursors SET ${cursorCol}=?,last_session_run_at=? WHERE id=1`, end, now)
+        }
+        if (cursor.failures) {
+          await this.db.run("UPDATE famila_memory_cursors SET pending_retry_at=0,failures=0,last_error='' WHERE id=1")
+          if (!Number(cursor.nightly_failures ?? 0)) {
+            await this.incidents?.markRecoveredByScope('memory', 'memory')
+          }
+        }
+      } catch (e) {
+        if (signal.aborted) return { interrupted: true }
+        const detail = redactText((e as Error).message).slice(0, 240)
+        await this.db.run(
+          'UPDATE famila_memory_cursors SET failures=failures+1,pending_retry_at=?,last_error=? WHERE id=1',
+          now + Math.min(3600000, 60000 * 2 ** Number(cursor.failures ?? 0)),
+          detail
+        )
+        await this.incidents?.record({
+          category: 'background_task',
+          scope: 'memory',
+          source: 'memory',
+          severity: 'warn',
+          outcome: 'retrying',
+          title: '长期记忆整理失败，稍后重试',
+          detail
         })
+        throw mediaError(503, '整理失败，已安排重试')
       }
-      if (scenes.some((s) => s.kind === 'user-message')) await this.reflect(scenes, signal)
-      signal.throwIfAborted()
-      if (rows.length) {
-        await this.store.indexMissing(signal)
-        signal.throwIfAborted()
-        await this.db.run('UPDATE famila_memory_cursors SET last_entry_id=?,last_session_run_at=? WHERE id=1', end, now)
-      }
-      // The deployment and the owner use Beijing local time, independent of host TZ.
-      const local = new Date(now + 8 * 3600000)
-      const midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 8 * 3600000
-      if (now >= midnight + 210 * 60000 && now < midnight + 360 * 60000 && cursor.last_nightly_run_at < midnight) {
-        await this.nightly(cursor.last_nightly_run_at, signal)
-        signal.throwIfAborted()
-        await this.db.run('UPDATE famila_memory_cursors SET last_nightly_run_at=? WHERE id=1', now)
-      }
-      if (cursor.failures) {
-        await this.db.run("UPDATE famila_memory_cursors SET pending_retry_at=0,failures=0,last_error=''")
-        await this.incidents?.markRecoveredByScope('memory', 'memory')
-      }
-      return { processed: rows.length, lastEntryId: end }
-    } catch (e) {
-      if (signal.aborted) return { interrupted: true }
-      const detail = redactText((e as Error).message).slice(0, 240)
-      await this.db.run(
-        'UPDATE famila_memory_cursors SET failures=failures+1,pending_retry_at=?,last_error=?',
-        now + Math.min(3600000, 60000 * 2 ** cursor.failures),
-        detail
-      )
-      await this.incidents?.record({
-        category: 'background_task',
-        scope: 'memory',
-        source: 'memory',
-        severity: 'warn',
-        outcome: 'retrying',
-        title: '长期记忆整理失败，稍后重试',
-        detail
-      })
-      throw mediaError(503, '整理失败，已安排重试')
     }
+
+    // Nightly maintenance runs with independent failure & retry tracking so a failed nightly run is never falsely cleared.
+    const local = new Date(now + 8 * 3600000)
+    const midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 8 * 3600000
+    const inNightlyWindow = now >= midnight + 210 * 60000 && now < midnight + 360 * 60000
+    const nightlyRetryAt = Number(cursor.nightly_retry_at ?? 0)
+    const nightlyFailures = Number(cursor.nightly_failures ?? 0)
+    if (inNightlyWindow && Number(cursor.last_nightly_run_at ?? 0) < midnight && now >= nightlyRetryAt) {
+      try {
+        await this.nightly(Number(cursor.last_nightly_run_at ?? 0), signal)
+        signal.throwIfAborted()
+        await this.db.run(
+          'UPDATE famila_memory_cursors SET last_nightly_run_at=?,nightly_failures=0,nightly_retry_at=0 WHERE id=1',
+          now
+        )
+        if (nightlyFailures > 0 && !Number(cursor.failures ?? 0)) {
+          await this.incidents?.markRecoveredByScope('memory', 'memory')
+        }
+      } catch (e) {
+        if (signal.aborted) return { interrupted: true }
+        const detail = redactText((e as Error).message).slice(0, 240)
+        await this.db.run(
+          'UPDATE famila_memory_cursors SET nightly_failures=nightly_failures+1,nightly_retry_at=?,last_error=? WHERE id=1',
+          now + Math.min(3600000, 60000 * 2 ** nightlyFailures),
+          detail
+        )
+        await this.incidents?.record({
+          category: 'background_task',
+          scope: 'memory',
+          source: 'memory',
+          severity: 'warn',
+          outcome: 'retrying',
+          title: '夜间记忆归拢失败，稍后重试',
+          detail
+        })
+        throw mediaError(503, '夜间归拢失败，已安排重试')
+      }
+    }
+    return { processed, lastEntryId: end }
   }
   private async reflect(scenes: Scene[], signal: AbortSignal) {
     const users = scenes.filter((s) => s.kind === 'user-message')
@@ -268,16 +364,18 @@ export class MemoryOrganizer {
       const props = (op.title + op.summary + (op.appearance ?? '')).match(/台灯|木桌|旧书|黄铜书签|机械零件|书桌|书签/g)
       if (props?.some((p) => !words.includes(p))) continue
       const same = (r: Entry) => names(r).some((t) => [op.title, ...(op.aliases ?? [])].some((x) => key(t) === key(x)))
-      const tomb = deleted.filter(
-        (r) => same(r) || JSON.parse(r.source_entry_ids_json).some((id: number) => sources.some((s) => s.id === id))
-      )
+      const tomb = deleted.filter((r) => {
+        if (same(r)) return true
+        const tombKeys = (JSON.parse(r.source_entry_ids_json) as unknown[]).map(storedEvidenceKey)
+        return tombKeys.some((tk) => sources.some((s) => s.evidenceKey === tk))
+      })
       if (
         tomb.some(
           (r) =>
             !sources.some(
               (s) =>
                 s.kind === 'user-message' &&
-                new Date(s.at).getTime() > r.created_at &&
+                s.atMs > r.created_at &&
                 names(r).some((n) => key(s.text).includes(key(n)))
             )
         )
@@ -293,7 +391,7 @@ export class MemoryOrganizer {
         importance: op.importance,
         reopen: tomb.length > 0,
         details: {
-          sourceEntryIds: sources.map((s) => s.id),
+          sourceEntryIds: sources.map((s) => (this.directMode ? s.evidenceKey : s.id)),
           occurredAt: witness.at,
           ...(op.appearance && (allowed.length || words.includes(op.appearance))
             ? { appearance: op.appearance.slice(0, 350) }
@@ -307,7 +405,7 @@ export class MemoryOrganizer {
         (op.stage !== '已完成' || /完成|做完|兑现/.test(words))
       )
         extra.stage = op.stage
-      accepted.push({ op, extra, ref: 'entry:' + witness.id })
+      accepted.push({ op, extra, ref: (this.directMode ? 'direct:' : 'entry:') + witness.id })
     }
     await archive.transaction(async (q, created) => {
       // A concurrent owner deletion wins even if the model started with an older snapshot.
@@ -326,18 +424,22 @@ export class MemoryOrganizer {
             r.kind === op.kind && names(r).some((n) => [op.title, ...(op.aliases ?? [])].some((t) => key(t) === key(n)))
         )
         const previous = JSON.parse(old?.details_json ?? '{}')
+        const prevKeys = new Set<string>(
+          Array.isArray(previous.sourceEntryIds) ? previous.sourceEntryIds.map(storedEvidenceKey) : []
+        )
         const baseline = previous.ownerFact ?? (old?.request === 'owner-correction' ? old.summary : undefined)
         if (baseline) {
           // Only a fresh user statement may extend a correction. A new script ID alone is not evidence.
-          const witness = users.find((u) => 'entry:' + u.id === ref)
-          if (!witness || previous.sourceEntryIds?.includes(witness.id)) continue
+          const witness = users.find((u) => (this.directMode ? 'direct:' : 'entry:') + u.id === ref)
+          if (!witness || prevKeys.has(witness.evidenceKey)) continue
           const updates = [...new Set<string>([...(previous.updates ?? []), op.quote.trim()])].slice(-5)
           extra.details = { ...extra.details, ownerFact: baseline, updates }
           if (previous.appearance && extra.details.appearance && !op.images?.length)
             extra.details.appearance = previous.appearance
           op.summary = baseline
         }
-        if (old && extra.details?.sourceEntryIds?.every((n) => previous.sourceEntryIds?.includes(n))) continue
+        const nextKeys = (extra.details?.sourceEntryIds ?? []).map((n: unknown) => normalizeEvidenceKey(n, this.directMode))
+        if (old && nextKeys.length > 0 && nextKeys.every((k) => prevKeys.has(k))) continue
         if (old && old.title !== op.title) extra.aliases = [...(extra.aliases ?? []), op.title]
         const result = await this.store.write(
           {

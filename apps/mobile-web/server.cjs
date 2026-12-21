@@ -743,7 +743,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
         const q = req.query?.thumb === '1' ? '?thumb=1' : ''
         const r = await upstream('/api/persona/anchors/' + id + '/image' + q, { signal: AbortSignal.timeout(10000) }, req.identity)
         if (!r.ok) { await r.body?.cancel(); return res.code(r.status).send() }
-        return res.header('Cache-Control', 'private, max-age=3600').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+        return res.header('Cache-Control', 'private, no-store').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
       }
       if (route === '/api/persona/anchors/:id' && req.method === 'POST') {
         const r = await upstream('/api/persona/anchors/' + id, { method: 'PATCH', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)

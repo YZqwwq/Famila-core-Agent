@@ -174,7 +174,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
   app.get<{ Params: { id: string }; Querystring: { thumb?: string } }>('/api/persona/anchors/:id/image', async (req, reply) => {
     const store = await personaFor(req)
     const { buffer } = await store.readAnchorImage(req.params.id, req.query.thumb === '1')
-    return reply.type('image/webp').header('Cache-Control', 'private, max-age=3600').send(buffer)
+    return reply.type('image/webp').header('Cache-Control', 'private, no-store').send(buffer)
   })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})

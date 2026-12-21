@@ -7,6 +7,13 @@ import { checkImageSignature, MediaStore, mediaError, mediaLimit, withImageDecod
 import { GENERATED_IMAGE_ID_RE, type GeneratedMediaStore } from './imageGeneration'
 import { redactText } from './activityLog'
 
+export async function initializeMemoryAssetsTable(q: Query) {
+  await q(`CREATE TABLE IF NOT EXISTS famila_memory_assets (
+    id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, source_media_id TEXT, mime TEXT NOT NULL,
+    width INTEGER, height INTEGER, bytes INTEGER NOT NULL, path TEXT, thumb_path TEXT,
+    caption TEXT, status TEXT NOT NULL, created_at DOUBLE PRECISION)`)
+}
+
 export async function initializeMemory(q: Query, postgres: boolean) {
   const columns = (
     await q(
@@ -25,10 +32,7 @@ export async function initializeMemory(q: Query, postgres: boolean) {
   }))
     if (!columns.some((c) => c.name === name))
       await q('ALTER TABLE famila_cognition ADD COLUMN ' + name + ' ' + definition)
-  await q(`CREATE TABLE IF NOT EXISTS famila_memory_assets (
-    id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, source_media_id TEXT, mime TEXT NOT NULL,
-    width INTEGER, height INTEGER, bytes INTEGER NOT NULL, path TEXT, thumb_path TEXT,
-    caption TEXT, status TEXT NOT NULL, created_at DOUBLE PRECISION)`)
+  await initializeMemoryAssetsTable(q)
   await q(`CREATE TABLE IF NOT EXISTS famila_memory_asset_links (
     cognition_id TEXT, asset_id TEXT REFERENCES famila_memory_assets(id), role TEXT, created_at DOUBLE PRECISION,
     PRIMARY KEY(cognition_id,asset_id))`)
@@ -40,7 +44,22 @@ export async function initializeMemory(q: Query, postgres: boolean) {
   await q(`CREATE TABLE IF NOT EXISTS famila_memory_cursors (
     id INTEGER PRIMARY KEY CHECK(id=1), last_entry_id INTEGER DEFAULT 0, last_session_run_at DOUBLE PRECISION DEFAULT 0,
     last_nightly_run_at DOUBLE PRECISION DEFAULT 0, pending_retry_at DOUBLE PRECISION DEFAULT 0,
-    failures INTEGER DEFAULT 0, last_error TEXT DEFAULT '')`)
+    failures INTEGER DEFAULT 0, last_error TEXT DEFAULT '',
+    last_direct_entry_id INTEGER DEFAULT 0, nightly_failures INTEGER DEFAULT 0, nightly_retry_at DOUBLE PRECISION DEFAULT 0)`)
+  const cursorCols = (
+    await q(
+      postgres
+        ? "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='famila_memory_cursors'"
+        : 'PRAGMA table_info(famila_memory_cursors)'
+    )
+  ).rows
+  for (const [name, definition] of Object.entries({
+    last_direct_entry_id: 'INTEGER DEFAULT 0',
+    nightly_failures: 'INTEGER DEFAULT 0',
+    nightly_retry_at: 'DOUBLE PRECISION DEFAULT 0'
+  }))
+    if (!cursorCols.some((c) => c.name === name))
+      await q('ALTER TABLE famila_memory_cursors ADD COLUMN ' + name + ' ' + definition)
   await q('INSERT INTO famila_memory_cursors(id) VALUES(1) ON CONFLICT DO NOTHING')
 }
 
@@ -53,6 +72,12 @@ export class MemoryAssets {
     readonly owner: boolean,
     readonly generated?: GeneratedMediaStore
   ) {}
+
+  async initialize() {
+    await this.db.transaction(async (q) => {
+      await initializeMemoryAssetsTable(q)
+    })
+  }
 
   async prepare(source: string, label: string, recent = true) {
     if (typeof label !== 'string' || !label.trim()) throw mediaError(404, '请填写图片说明')
@@ -114,8 +139,8 @@ export class MemoryAssets {
       ['.thumb.webp', thumb]
     ] as const) {
       const path = join(this.dir, id + suffix)
-      await writeFile(path, buf, { flag: 'wx', mode: 0o600 })
       created.push(path)
+      await writeFile(path, buf, { flag: 'wx', mode: 0o600 })
     }
     await q(
       "INSERT INTO famila_memory_assets VALUES(?,?,?,'image/webp',?,?,?,?,?,?,'active',?)",
@@ -157,8 +182,8 @@ export class MemoryAssets {
       return asset
     })
   }
-  /** Persist a directly uploaded image buffer (e.g. persona visual anchor) permanently with SHA-256 dedup. */
-  async archiveBuffer(raw: Buffer, label: string, sourceTag = 'persona_upload') {
+  /** Decode and prepare an uploaded image buffer for atomic transaction persistence. */
+  async prepareUpload(raw: Buffer, label: string, sourceTag = 'persona_upload') {
     if (!Buffer.isBuffer(raw) || raw.length === 0) throw mediaError(400, '图片内容为空')
     if (raw.length > mediaLimit('UPLOAD_BYTES', 12 * 1024 * 1024)) throw mediaError(413, '图片体积过大（上限 12 MB）')
     checkImageSignature(raw)
@@ -181,7 +206,7 @@ export class MemoryAssets {
         height: main.info.height
       }
     })
-    const prepared = {
+    return {
       source: sourceTag,
       caption: redactText(String(label || '视觉参考图')).slice(0, 200),
       sha: hash(data),
@@ -191,9 +216,13 @@ export class MemoryAssets {
       height,
       role: 'reference' as const
     }
+  }
+  /** Persist a directly uploaded image buffer (e.g. persona visual anchor) permanently with SHA-256 dedup. */
+  async archiveBuffer(raw: Buffer, label: string, sourceTag = 'persona_upload') {
+    const prepared = await this.prepareUpload(raw, label, sourceTag)
     return this.transaction(async (q, created) => {
       const assetId = await this.persist(q, prepared, created)
-      return { assetId, width, height }
+      return { assetId, width: prepared.width, height: prepared.height }
     })
   }
   async list(id?: string) {
@@ -242,6 +271,25 @@ export class MemoryAssets {
   async purgeDeleted() {
     for (const { id } of await this.db.all("SELECT id FROM famila_memory_assets WHERE status='deleted'")) {
       if (!/^memimg_[a-f0-9]{32}$/.test(id)) throw Error('无效参考图')
+      // Recheck all known reference tables before unlinking files on disk.
+      const stillReferenced = await this.db.transaction(async (q) => {
+        const hasMemLinks = this.db.isPostgres
+          ? (await q("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='famila_memory_asset_links' LIMIT 1")).rows.length > 0
+          : (await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='famila_memory_asset_links' LIMIT 1")).rows.length > 0
+        if (hasMemLinks) {
+          const memRef = (await q('SELECT 1 FROM famila_memory_asset_links WHERE asset_id=? LIMIT 1', id)).rows
+          if (memRef.length > 0) return true
+        }
+        const hasAnchorTbl = this.db.isPostgres
+          ? (await q("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='famila_persona_anchors' LIMIT 1")).rows.length > 0
+          : (await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='famila_persona_anchors' LIMIT 1")).rows.length > 0
+        if (hasAnchorTbl) {
+          const anchorRef = (await q('SELECT 1 FROM famila_persona_anchors WHERE asset_id=? LIMIT 1', id)).rows
+          if (anchorRef.length > 0) return true
+        }
+        return false
+      })
+      if (stillReferenced) continue
       for (const suffix of ['.webp', '.thumb.webp'])
         await unlink(join(this.dir, id + suffix)).catch((e) => {
           if (e.code !== 'ENOENT') throw e

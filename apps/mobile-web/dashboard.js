@@ -14,7 +14,7 @@
     memory: '关键记忆',
     ...(owner ? { attendance: '工时与加班', persona: '人物设定卡' } : {}),
     system: owner ? '运行与异常' : '运行状态',
-    ...(owner ? { scene: '近期剧幕' } : {}),
+    ...(owner ? { scene: '近期动态' } : {}),
     settings: '设置'
   }
   const day = 86400000

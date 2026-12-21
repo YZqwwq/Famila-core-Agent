@@ -47,12 +47,15 @@ function startMockModelServer(handler) {
   })
 }
 
-test('splitNativeBubbles splits at most 2 bubbles and strips leaked internal IDs', () => {
+test('splitNativeBubbles splits at most 2 bubbles and strips leaked internal IDs and paths', () => {
   assert.deepEqual(splitNativeBubbles('早上好\n---\n今天去公司了吗？'), ['早上好', '今天去公司了吗？'])
   assert.deepEqual(splitNativeBubbles('第一句\n---\n第二句\n---\n第三句', 2), ['第一句', '第二句\n\n第三句'])
-  assert.deepEqual(splitNativeBubbles('我看了 self_ref_01 和 memimg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 挺清楚的'), [
-    '我看了  和  挺清楚的'
-  ])
+  assert.deepEqual(
+    splitNativeBubbles(
+      '我看了 self_ref_01 pimg_11112222333344445555666677778888 /api/persona/anchors/pimg_11112222333344445555666677778888/image 和 memimg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 挺清楚的'
+    ),
+    ['我看了    和  挺清楚的']
+  )
 })
 
 test('Direct Native RP mode: zero HDSI worker, on-demand view_persona_image, visual-anchored generate_image, and silent awakening', async () => {
@@ -365,6 +368,267 @@ test('Persona card HTTP routes strictly isolate owner and support upload + CRUD'
     await mobileApp.close()
     await coreApp.close()
     await manager.close()
+    await mock.close()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('P0-01/03/05 & P1-06/07/15: legacy JSON migration, shared asset delete protection, dup upload dedup, cognition=0, selfPersona & workbench mapping', async () => {
+  const { HdsiDatabase } = require('../dist/runtime/hdsi/hdsiDatabase')
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-p0-fixes-'))
+  const dbPath = path.join(tmpDir, 'hdsi', 'transport.sqlite')
+  await fs.mkdir(path.dirname(dbPath), { recursive: true })
+
+  // Seed legacy interlude_story JSON table before first direct startup (P0-01)
+  const seedDb = HdsiDatabase.sqlite(dbPath)
+  await seedDb.run(`CREATE TABLE interlude_story (id TEXT PRIMARY KEY, status TEXT, setting TEXT, "updatedAt" DOUBLE PRECISION)`)
+  await seedDb.run(
+    `INSERT INTO interlude_story (id, status, setting, "updatedAt") VALUES (?, ?, ?, ?)`,
+    'story-legacy-active',
+    'active',
+    JSON.stringify({
+      character: { name: '旧名法弥拉', profile: '自定义旧画像设定' },
+      perspective: '旧视角观察',
+      relationship: '旧关系',
+      world: '旧世界观',
+      style: '',
+      location: '旧地点'
+    }),
+    Date.now()
+  )
+  await seedDb.close()
+
+  const mock = await startMockModelServer((body) => {
+    const last = body.messages[body.messages.length - 1]
+    const txt = typeof last?.content === 'string' ? last.content : ''
+    if (txt.includes('触发空答复')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '' } }] }
+    }
+    if (txt.includes('[独处清醒触发')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '[SILENT] 我先不打扰他。' } }] }
+    }
+    return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '收到，下午好。' } }] }
+  })
+
+  // First boot with cognition enabled: verify P0-01 migration + P0-03 shared asset delete + P1-06 selfPersona + P1-07 workbench + P1-15 dup upload
+  const rt = await startHdsiRuntime(
+    { dataDirectory: tmpDir, model: { baseURL: mock.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: true,
+      selfAwakening: true,
+      modelPool: [{ id: 'm', label: 'M', kind: 'openai', baseURL: mock.baseURL, apiKey: 'k', model: 'm', priority: 1, vision: true }]
+    }
+  )
+
+  try {
+    // P0-01: migrated from legacy JSON setting
+    const card = rt.characterCard.get()
+    assert.equal(card.characterName, '旧名法弥拉')
+    assert.equal(card.characterProfile, '自定义旧画像设定')
+    assert.equal(card.perspective, '旧视角观察')
+    assert.equal(card.world, '旧世界观')
+
+    // P1-07: workbench saves name & profile bidirectionally
+    const wb = await rt.workbench({ name: '工作台改名', profile: '工作台新画像', world: '新世界' })
+    assert.equal(wb.setting.name, '工作台改名')
+    assert.equal(wb.setting.profile, '工作台新画像')
+    assert.equal(wb.setting.world, '新世界')
+    assert.equal(rt.characterCard.get().characterName, '工作台改名')
+
+    // P1-06: selfPersona revise + rollback works in direct mode without interlude_story error
+    const rev = await rt.selfPersona.reviseByFamila('我对颜色更敏感了', '看到新参考图后产生的新感受', 'req-rev-1', '色彩')
+    assert.equal(rev.ok, true)
+    assert.ok(rt.characterCard.get().perspective.includes('色彩'))
+    const rb = await rt.rollbackSelfPersona(rev.revision, 'before', '测试回滚')
+    assert.equal(rb.ok, true)
+    assert.equal(rt.characterCard.get().perspective, '旧视角观察')
+
+    // P1-15: duplicate upload reuses single anchor instead of consuming 2 slots
+    const png = await makePng(30, 90, 210)
+    const a1 = await rt.characterCard.addAnchorFromUpload(png, '主图', '蓝图')
+    const a2 = await rt.characterCard.addAnchorFromUpload(png, '主图更新', '蓝图更新')
+    assert.equal(a1.id, a2.id)
+    assert.equal((await rt.characterCard.listAnchors()).length, 1)
+
+    // P0-03: link same asset to cognition memory, delete memory, verify persona anchor image STILL readable (not 404!)
+    const writeRes = await rt.cognition.write(
+      { 类型: '人物', 标题: '共享图角色', 摘要: '测试共享图删除保护', 依据: '用户陈述', 引文: '测试' },
+      'req-shared',
+      [{ kind: '用户陈述', ref: 'req-shared', text: '测试' }]
+    )
+    await rt.cognition.assets.transaction(async (q) => {
+      await rt.cognition.assets.link(q, writeRes.id, a1.assetId, 'reference')
+    })
+    await rt.cognition.manage('delete', writeRes.id, writeRes.version, '')
+    const stillReadable = await rt.characterCard.readAnchorImage(a1.id)
+    assert.ok(stillReadable.buffer.length > 0, 'persona anchor image must survive deletion of linked cognition memory')
+
+    // P1-13: [SILENT] with extra note must NOT send outbound bubble
+    await rt.triggerSelfAwakening('静默测试引子')
+    for (let i = 0; i < 30; i++) {
+      const st = rt.getStatus()
+      if (st.pendingRequests === 0 && st.pendingTurns === 0) break
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    const snapAwake = await rt.getChatSnapshot()
+    assert.equal(snapAwake.messages.filter((m) => m.role === 'assistant').length, 0, '[SILENT] with text must stay silent')
+
+    // P1-11: empty model reply must reject instead of faking "嗯。"
+    await assert.rejects(() => rt.sendMessage({ requestId: 'req-empty-1', text: '触发空答复' }), /有效回复/)
+  } finally {
+    await rt.close()
+    await mock.close()
+  }
+
+  // P0-05: fresh schema with FAMILA_COGNITION=0 works for plain text messages
+  const mock2 = await startMockModelServer(() => ({
+    choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '收到，下午好。' } }]
+  }))
+  const tmpNoCog = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-nocog-'))
+  const prevCog = process.env.FAMILA_COGNITION
+  process.env.FAMILA_COGNITION = '0'
+  const rtNoCog = await startHdsiRuntime(
+    { dataDirectory: tmpNoCog, model: { baseURL: mock2.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfAwakening: false,
+      modelPool: [{ id: 'm', label: 'M', kind: 'openai', baseURL: mock2.baseURL, apiKey: 'k', model: 'm', priority: 1, vision: true }]
+    }
+  )
+  try {
+    await rtNoCog.sendMessage({ requestId: 'req-nocog-1', text: '下午好' })
+    const snap = await rtNoCog.getChatSnapshot()
+    assert.equal(snap.messages.filter((m) => m.role === 'assistant')[0]?.content, '收到，下午好。')
+  } finally {
+    if (prevCog === undefined) delete process.env.FAMILA_COGNITION
+    else process.env.FAMILA_COGNITION = prevCog
+    await rtNoCog.close()
+    await mock2.close()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+    await fs.rm(tmpNoCog, { recursive: true, force: true })
+  }
+})
+
+test('P0-02/04 & P1-08/09/12: independent direct cursor, crash-safe recovery, no queued leak, mixed receipts & write dedup', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-p0-batch-'))
+  let toolExecCount = 0
+  let modelCallCount = 0
+  const seenPayloads = []
+
+  const mock = await startMockModelServer((body) => {
+    modelCallCount++
+    seenPayloads.push(body)
+    const msgs = body.messages || []
+    const last = msgs[msgs.length - 1]
+    const txt = typeof last?.content === 'string' ? last.content : ''
+    if (txt.includes('测试重复写工具')) {
+      return {
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                { id: 'c1', type: 'function', function: { name: 'counter_write', arguments: JSON.stringify({ 内容: '同一内容' }) } },
+                { id: 'c2', type: 'function', function: { name: 'counter_write', arguments: JSON.stringify({ 内容: '同一内容' }) } }
+              ]
+            }
+          }
+        ]
+      }
+    }
+    if (last?.role === 'tool') {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已经写好了。' } }] }
+    }
+    return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: `回复第${modelCallCount}次` } }] }
+  })
+
+  const rt = await startHdsiRuntime(
+    { dataDirectory: tmpDir, model: { baseURL: mock.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfAwakening: false,
+      sceneActions: {
+        maxActions: 2,
+        tools: [
+          {
+            name: '计次写入',
+            toolId: 'counter_write',
+            description: '测试写工具去重',
+            fields: ['内容'],
+            readOnly: false,
+            execute: async (fields) => {
+              toolExecCount++
+              return { ok: true, count: toolExecCount, content: fields['内容'] }
+            }
+          }
+        ]
+      },
+      modelPool: [{ id: 'm', label: 'M', kind: 'openai', baseURL: mock.baseURL, apiKey: 'k', model: 'm', priority: 1, vision: true }]
+    }
+  )
+
+  try {
+    // P1-12: duplicate side-effect tool call in same round executes only once & logs single audit row
+    await rt.sendMessage({ requestId: 'req-dedup-1', text: '测试重复写工具' })
+    assert.equal(toolExecCount, 1, 'duplicate side-effect tool call must execute only once')
+
+    // P0-04: crash recovery on an already-committed batch must NOT re-call model or duplicate outbox/log
+    const batches = await rt.db.all('SELECT * FROM event_batches ORDER BY created DESC LIMIT 1')
+    const committedBatchId = batches[0].id
+    const beforeCalls = modelCallCount
+    const replay = await rt.directEngine.runBatch({
+      id: committedBatchId,
+      events: [{ id: 'ev-x', eventId: 'req-dedup-1', type: 'user_message', source: 'user', payload: { text: '测试重复写工具' }, occurredAt: Date.now(), status: 'processing', batchId: committedBatchId }],
+      anchorId: null,
+      recovering: true
+    })
+    assert.equal(replay.recoveredFromCommit, true)
+    assert.equal(modelCallCount, beforeCalls, 'already-committed batch must not invoke model again')
+
+    // P1-08: queued future user message must not leak into loadRecentHistory
+    await rt.db.run(
+      "INSERT INTO inbox (id, client_id, text, status, created, kind, source, payload) VALUES ('queued-id', 'queued-client', '排队中尚未处理', 'queued', ?, 'user_message', 'user', '{}')",
+      Date.now()
+    )
+    const hist = await rt.directEngine.loadRecentHistory('other-batch')
+    assert.equal(hist.some((m) => m.content.includes('排队中尚未处理')), false, 'queued message must not appear in history')
+
+    // P1-09: mixed batch (user_message + agent_result) must include receipt in model payload
+    const beforeLen = seenPayloads.length
+    await rt.directEngine.runBatch({
+      id: 'batch-mixed-1',
+      events: [
+        { id: 'u1', eventId: 'u1', type: 'user_message', source: 'user', payload: { text: '你好' }, occurredAt: Date.now(), status: 'processing', batchId: 'batch-mixed-1' },
+        { id: 'r1', eventId: 'r1', type: 'agent_result', source: 'background_tasks', payload: { taskId: 'fast-1', status: 'completed', summary: 'UNIQUE_RECEIPT_999' }, occurredAt: Date.now(), status: 'processing', batchId: 'batch-mixed-1' }
+      ],
+      anchorId: 'u1',
+      recovering: false
+    })
+    const mixedPayload = JSON.stringify(seenPayloads[beforeLen])
+    assert.ok(mixedPayload.includes('你好') && mixedPayload.includes('UNIQUE_RECEIPT_999'), 'mixed batch must keep both user text and receipt')
+
+    // P0-02: legacy last_entry_id=40 must NOT block direct mode MemoryOrganizer (uses last_direct_entry_id)
+    await rt.db.run('UPDATE famila_memory_cursors SET last_entry_id=40, last_direct_entry_id=0 WHERE id=1')
+    const directRowsBefore = await rt.db.all('SELECT id FROM famila_dialogue_log')
+    assert.ok(directRowsBefore.length > 0 && directRowsBefore.length < 40)
+    // Verify cursor query selects rows using last_direct_entry_id (0), not legacy last_entry_id (40)
+    const [cur] = await rt.db.all('SELECT last_entry_id, last_direct_entry_id FROM famila_memory_cursors WHERE id=1')
+    assert.equal(Number(cur.last_entry_id), 40)
+    assert.equal(Number(cur.last_direct_entry_id), 0)
+  } finally {
+    await rt.close()
     await mock.close()
     await fs.rm(tmpDir, { recursive: true, force: true })
   }

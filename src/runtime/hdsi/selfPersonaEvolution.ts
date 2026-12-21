@@ -18,6 +18,8 @@ export interface PersonaRevision {
 export interface SelfPersonaEvolutionOptions {
   getPerspective: () => Promise<string>
   applyPerspective: (nextPerspective: string) => Promise<void>
+  applyPerspectiveInTransaction?: (query: import('./hdsiDatabase').Query, before: string, after: string) => Promise<boolean>
+  onPerspectiveCommitted?: (after: string) => void
   activity?: ActivityLog
   storyId?: () => Promise<string>
 }
@@ -109,7 +111,10 @@ export class SelfPersonaEvolution {
             rolledBackFrom: rollback?.target, mode: rollback?.mode },
           requestId: triggerRef, createdAt
         }, query)
-        if (storyId) {
+        if (this.opts.applyPerspectiveInTransaction) {
+          const ok = await this.opts.applyPerspectiveInTransaction(query, before, after)
+          if (!ok) throw new Error('Character card changed while revising perspective. Refresh and retry.')
+        } else if (storyId) {
           const changed = await query(`UPDATE interlude_story
             SET setting=jsonb_set(setting, '{perspective}', to_jsonb(?::text)), "updatedAt"=now()
             WHERE id=? AND coalesce(setting->>'perspective','')=?`, after, storyId, before)
@@ -121,6 +126,9 @@ export class SelfPersonaEvolution {
         }
         return { revision, createdAtLocal: bjTime(createdAt) }
       })
+      if (this.opts.applyPerspectiveInTransaction) {
+        this.opts.onPerspectiveCommitted?.(after)
+      }
       if (rollback) this.restoredAt = createdAt
       return version
     } catch (error) {

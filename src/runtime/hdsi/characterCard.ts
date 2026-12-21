@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { HdsiDatabase } from './hdsiDatabase'
+import type { HdsiDatabase, Query } from './hdsiDatabase'
 import type { MemoryAssets } from './memoryAssets'
 import { mediaError } from './mediaStore'
 import { redactText } from './activityLog'
@@ -36,6 +36,11 @@ export interface PersonaCardSnapshot {
   availableAssets?: Array<{ id: string; caption: string; width: number | null; height: number | null; createdAt: number }>
 }
 
+export interface PersonaAnchorTurnSnapshot {
+  anchors: PersonaAnchorImage[]
+  resolve(refOrId: string): PersonaAnchorImage | undefined
+}
+
 const MAX_ANCHORS = 8
 const ANCHOR_ID_RE = /^pimg_[0-9a-f]{32}$/
 const SHORT_REF_RE = /^self_ref_(\d{1,2})$/i
@@ -56,6 +61,62 @@ function cleanText(raw: unknown, maxLen: number): string {
   return raw.replace(/\r\n/g, '\n').trim().slice(0, maxLen)
 }
 
+function parseLegacyStorySetting(row: any, defaults: typeof familaStoryDefaults): Omit<CharacterCardFields, 'updatedAt'> | null {
+  if (!row || typeof row !== 'object') return null
+  let setting: any = row.setting
+  if (typeof setting === 'string') {
+    try {
+      setting = JSON.parse(setting)
+    } catch {
+      setting = null
+    }
+  }
+  const hasJsonSetting = setting && typeof setting === 'object'
+  const charObj = hasJsonSetting && setting.character && typeof setting.character === 'object' ? setting.character : null
+
+  const rawName = charObj?.name ?? row.characterName ?? row.character_name
+  const rawProfile = charObj?.profile ?? row.characterProfile ?? row.character_profile
+  const rawPerspective = hasJsonSetting ? setting.perspective : row.perspective
+  const rawRelationship = hasJsonSetting ? setting.relationship : row.relationship
+  const rawWorld = hasJsonSetting ? setting.world : row.world
+  const rawStyle = hasJsonSetting ? setting.style : row.style
+  const rawLocation = hasJsonSetting ? setting.location : row.location
+
+  if (
+    rawName === undefined &&
+    rawProfile === undefined &&
+    rawPerspective === undefined &&
+    rawRelationship === undefined &&
+    rawWorld === undefined &&
+    rawStyle === undefined &&
+    rawLocation === undefined
+  ) {
+    return null
+  }
+
+  return {
+    characterName: cleanText(rawName ?? defaults.characterName, FIELD_LIMITS.characterName),
+    characterProfile: cleanText(rawProfile ?? defaults.characterProfile, FIELD_LIMITS.characterProfile),
+    perspective: cleanText(rawPerspective ?? defaults.perspective, FIELD_LIMITS.perspective),
+    relationship: cleanText(rawRelationship ?? defaults.relationship, FIELD_LIMITS.relationship),
+    world: cleanText(rawWorld ?? defaults.world, FIELD_LIMITS.world),
+    style: cleanText(rawStyle ?? defaults.style, FIELD_LIMITS.style),
+    location: cleanText(rawLocation ?? defaults.location, FIELD_LIMITS.location)
+  }
+}
+
+function matchesDefaults(card: CharacterCardFields, defaults: typeof familaStoryDefaults): boolean {
+  return (
+    card.characterName === cleanText(defaults.characterName, FIELD_LIMITS.characterName) &&
+    card.characterProfile === cleanText(defaults.characterProfile, FIELD_LIMITS.characterProfile) &&
+    card.perspective === cleanText(defaults.perspective, FIELD_LIMITS.perspective) &&
+    card.relationship === cleanText(defaults.relationship, FIELD_LIMITS.relationship) &&
+    card.world === cleanText(defaults.world, FIELD_LIMITS.world) &&
+    card.style === cleanText(defaults.style, FIELD_LIMITS.style) &&
+    card.location === cleanText(defaults.location, FIELD_LIMITS.location)
+  )
+}
+
 export class CharacterCardStore {
   private card: CharacterCardFields = {
     ...familaStoryDefaults,
@@ -68,6 +129,42 @@ export class CharacterCardStore {
     private readonly defaults: typeof familaStoryDefaults = familaStoryDefaults
   ) {}
 
+  private async tableExists(q: Query, name: string): Promise<boolean> {
+    if (this.db.isPostgres) {
+      const r = await q(
+        'SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=? LIMIT 1',
+        name
+      )
+      return r.rows.length > 0
+    }
+    const r = await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", name)
+    return r.rows.length > 0
+  }
+
+  private async loadActiveLegacyStory(q: Query): Promise<{ id: string; fields: Omit<CharacterCardFields, 'updatedAt'> } | null> {
+    if (!(await this.tableExists(q, 'interlude_story'))) return null
+    const cols = this.db.isPostgres
+      ? (
+          await q(
+            "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='interlude_story'"
+          )
+        ).rows.map((r: any) => String(r.name))
+      : (await q('PRAGMA table_info(interlude_story)')).rows.map((r: any) => String(r.name))
+    const hasStatus = cols.includes('status')
+    const hasUpdatedAt = cols.includes('updatedAt')
+    const orderClause = hasUpdatedAt ? 'ORDER BY "updatedAt" DESC, id DESC' : 'ORDER BY id DESC'
+    let row: any
+    if (hasStatus) {
+      row = (await q(`SELECT * FROM interlude_story WHERE status='active' ${orderClause} LIMIT 1`)).rows[0]
+    }
+    if (!row) {
+      row = (await q(`SELECT * FROM interlude_story ${orderClause} LIMIT 1`)).rows[0]
+    }
+    const fields = parseLegacyStorySetting(row, this.defaults)
+    if (!fields) return null
+    return { id: String(row.id ?? ''), fields }
+  }
+
   async initialize() {
     await this.db.transaction(async (q) => {
       await q(`CREATE TABLE IF NOT EXISTS famila_character_card (
@@ -79,8 +176,24 @@ export class CharacterCardStore {
         world TEXT NOT NULL DEFAULT '',
         style TEXT NOT NULL DEFAULT '',
         location TEXT NOT NULL DEFAULT '',
-        updated_at DOUBLE PRECISION NOT NULL DEFAULT 0
+        updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+        migrated_from_story_id TEXT NOT NULL DEFAULT '',
+        migration_version INTEGER NOT NULL DEFAULT 0
       )`)
+      const cardCols = this.db.isPostgres
+        ? (
+            await q(
+              "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='famila_character_card'"
+            )
+          ).rows.map((r: any) => String(r.name))
+        : (await q('PRAGMA table_info(famila_character_card)')).rows.map((r: any) => String(r.name))
+      if (!cardCols.includes('migrated_from_story_id')) {
+        await q("ALTER TABLE famila_character_card ADD COLUMN migrated_from_story_id TEXT NOT NULL DEFAULT ''")
+      }
+      if (!cardCols.includes('migration_version')) {
+        await q('ALTER TABLE famila_character_card ADD COLUMN migration_version INTEGER NOT NULL DEFAULT 0')
+      }
+
       await q(`CREATE TABLE IF NOT EXISTS famila_persona_anchors (
         id TEXT PRIMARY KEY,
         asset_id TEXT NOT NULL,
@@ -91,62 +204,61 @@ export class CharacterCardStore {
         updated_at DOUBLE PRECISION NOT NULL
       )`)
       await q('CREATE INDEX IF NOT EXISTS famila_persona_anchors_order ON famila_persona_anchors(sort_order, created_at)')
+      // Clean any historical duplicate asset_id bindings before enforcing uniqueness.
+      await q(`DELETE FROM famila_persona_anchors WHERE id NOT IN (
+        SELECT id FROM (
+          SELECT id, ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY sort_order ASC, created_at ASC, id ASC) AS rn
+          FROM famila_persona_anchors
+        ) t WHERE rn = 1
+      )`)
+      await q('CREATE UNIQUE INDEX IF NOT EXISTS famila_persona_anchors_asset_uidx ON famila_persona_anchors(asset_id)')
 
       const existing = (await q('SELECT * FROM famila_character_card WHERE id=1')).rows[0]
       if (existing) {
         this.card = this.rowToCard(existing)
+        const migVer = Number(existing.migration_version ?? 0)
+        if (migVer < 1 && matchesDefaults(this.card, this.defaults)) {
+          const legacy = await this.loadActiveLegacyStory(q)
+          if (legacy) {
+            const now = Date.now()
+            await q(
+              `UPDATE famila_character_card
+               SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?,
+                   updated_at=?, migrated_from_story_id=?, migration_version=1
+               WHERE id=1`,
+              legacy.fields.characterName,
+              legacy.fields.characterProfile,
+              legacy.fields.perspective,
+              legacy.fields.relationship,
+              legacy.fields.world,
+              legacy.fields.style,
+              legacy.fields.location,
+              now,
+              legacy.id
+            )
+            this.card = { ...legacy.fields, updatedAt: now }
+          } else {
+            await q('UPDATE famila_character_card SET migration_version=1 WHERE id=1')
+          }
+        }
         return
       }
 
-      // First-time init: migrate text fields from legacy interlude_story if present, else use defaults.
-      let seed: Omit<CharacterCardFields, 'updatedAt'> = { ...this.defaults }
-      let hasLegacyStory = false
-      try {
-        const check = await q(
-          "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='interlude_story' LIMIT 1"
-        )
-        hasLegacyStory = check.rows.length > 0
-      } catch {
-        // SQLite fallback
-        const check = await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='interlude_story' LIMIT 1").catch(
-          () => ({ rows: [] })
-        )
-        hasLegacyStory = check.rows.length > 0
+      const legacy = await this.loadActiveLegacyStory(q)
+      const seed = legacy?.fields ?? {
+        characterName: cleanText(this.defaults.characterName, FIELD_LIMITS.characterName),
+        characterProfile: cleanText(this.defaults.characterProfile, FIELD_LIMITS.characterProfile),
+        perspective: cleanText(this.defaults.perspective, FIELD_LIMITS.perspective),
+        relationship: cleanText(this.defaults.relationship, FIELD_LIMITS.relationship),
+        world: cleanText(this.defaults.world, FIELD_LIMITS.world),
+        style: cleanText(this.defaults.style, FIELD_LIMITS.style),
+        location: cleanText(this.defaults.location, FIELD_LIMITS.location)
       }
-      if (hasLegacyStory) {
-        const legacy = (await q('SELECT * FROM interlude_story ORDER BY id ASC LIMIT 1')).rows[0]
-        if (legacy) {
-          const parsedProfile =
-            typeof legacy.characterProfile === 'string'
-              ? legacy.characterProfile
-              : typeof legacy.character_profile === 'string'
-                ? legacy.character_profile
-                : undefined
-          const parsedName =
-            typeof legacy.characterName === 'string'
-              ? legacy.characterName
-              : typeof legacy.character_name === 'string'
-                ? legacy.character_name
-                : undefined
-          if (parsedName || parsedProfile) {
-            seed = {
-              characterName: cleanText(parsedName ?? this.defaults.characterName, FIELD_LIMITS.characterName),
-              characterProfile: cleanText(parsedProfile ?? this.defaults.characterProfile, FIELD_LIMITS.characterProfile),
-              perspective: cleanText(legacy.perspective ?? this.defaults.perspective, FIELD_LIMITS.perspective),
-              relationship: cleanText(legacy.relationship ?? this.defaults.relationship, FIELD_LIMITS.relationship),
-              world: cleanText(legacy.world ?? this.defaults.world, FIELD_LIMITS.world),
-              style: cleanText(legacy.style ?? this.defaults.style, FIELD_LIMITS.style),
-              location: cleanText(legacy.location ?? this.defaults.location, FIELD_LIMITS.location)
-            }
-          }
-        }
-      }
-
       const now = Date.now()
       await q(
         `INSERT INTO famila_character_card
-         (id, character_name, character_profile, perspective, relationship, world, style, location, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, character_name, character_profile, perspective, relationship, world, style, location, updated_at, migrated_from_story_id, migration_version)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         seed.characterName,
         seed.characterProfile,
         seed.perspective,
@@ -154,7 +266,8 @@ export class CharacterCardStore {
         seed.world,
         seed.style,
         seed.location,
-        now
+        now,
+        legacy?.id ?? ''
       )
       this.card = { ...seed, updatedAt: now }
     })
@@ -175,6 +288,29 @@ export class CharacterCardStore {
 
   get(): CharacterCardFields {
     return { ...this.card }
+  }
+
+  async refreshFromDb(): Promise<CharacterCardFields> {
+    const [row] = await this.db.all('SELECT * FROM famila_character_card WHERE id=1')
+    if (row) this.card = this.rowToCard(row)
+    return this.get()
+  }
+
+  /** Optimistically update perspective inside an existing transaction (used by SelfPersonaEvolution). */
+  async updatePerspectiveInTransaction(q: Query, before: string, after: string): Promise<boolean> {
+    const cleanAfter = cleanText(after, FIELD_LIMITS.perspective)
+    const now = Date.now()
+    const res = await q(
+      'UPDATE famila_character_card SET perspective=?, updated_at=? WHERE id=1 AND perspective=?',
+      cleanAfter,
+      now,
+      before
+    )
+    return res.changes === 1
+  }
+
+  setCachedPerspective(perspective: string, updatedAt = Date.now()) {
+    this.card = { ...this.card, perspective: cleanText(perspective, FIELD_LIMITS.perspective), updatedAt }
   }
 
   async update(patch: Partial<Omit<CharacterCardFields, 'updatedAt'>>): Promise<CharacterCardFields> {
@@ -199,7 +335,7 @@ export class CharacterCardStore {
     }
     await this.db.run(
       `UPDATE famila_character_card
-       SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?, updated_at=?
+       SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?, updated_at=?, migration_version=1
        WHERE id=1`,
       next.characterName,
       next.characterProfile,
@@ -215,12 +351,13 @@ export class CharacterCardStore {
   }
 
   async listAnchors(): Promise<PersonaAnchorImage[]> {
+    if (!this.assets) return []
     const rows = await this.db.all(
       `SELECT p.id, p.asset_id, p.label, p.description, p.sort_order, p.created_at, p.updated_at,
               a.width, a.height
        FROM famila_persona_anchors p
-       LEFT JOIN famila_memory_assets a ON a.id = p.asset_id AND a.status = 'active'
-       ORDER BY p.sort_order ASC, p.created_at ASC`
+       JOIN famila_memory_assets a ON a.id = p.asset_id AND a.status = 'active'
+       ORDER BY p.sort_order ASC, p.created_at ASC, p.id ASC`
     )
     return rows.map((r: any, idx: number) => ({
       id: String(r.id),
@@ -234,6 +371,27 @@ export class CharacterCardStore {
       createdAt: Number(r.created_at ?? 0),
       updatedAt: Number(r.updated_at ?? 0)
     }))
+  }
+
+  /** Capture a frozen per-turn map of self_ref_XX -> stable anchor so concurrent edits never shift targets mid-turn. */
+  async buildTurnSnapshot(): Promise<PersonaAnchorTurnSnapshot> {
+    const anchors = await this.listAnchors()
+    const byRef = new Map<string, PersonaAnchorImage>()
+    const byId = new Map<string, PersonaAnchorImage>()
+    const byAsset = new Map<string, PersonaAnchorImage>()
+    for (const a of anchors) {
+      byRef.set(a.refId.toLowerCase(), a)
+      byId.set(a.id.toLowerCase(), a)
+      byAsset.set(a.assetId.toLowerCase(), a)
+    }
+    return {
+      anchors,
+      resolve(refOrId: string) {
+        const key = String(refOrId ?? '').trim().toLowerCase()
+        if (!key) return undefined
+        return byRef.get(key) ?? byId.get(key) ?? byAsset.get(key)
+      }
+    }
   }
 
   async snapshot(includeAvailableAssets = false): Promise<PersonaCardSnapshot> {
@@ -256,73 +414,88 @@ export class CharacterCardStore {
     }
   }
 
-  async addAnchorFromUpload(raw: Buffer, label: string, description = ''): Promise<PersonaAnchorImage> {
-    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
-    const current = await this.listAnchors()
-    if (current.length >= MAX_ANCHORS) throw mediaError(400, `人物设定卡最多绑定 ${MAX_ANCHORS} 张视觉参考图`)
-    const cleanLabel = redactText(cleanText(label, 40) || '形象参考').slice(0, 40)
-    const cleanDesc = redactText(cleanText(description, 240)).slice(0, 240)
-    const { assetId } = await this.assets.archiveBuffer(raw, cleanDesc || cleanLabel, 'persona_upload')
-    return this.insertAnchorRow(assetId, cleanLabel, cleanDesc, current.length)
-  }
-
-  async addAnchorFromExisting(sourceId: string, label?: string, description?: string): Promise<PersonaAnchorImage> {
-    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
-    const current = await this.listAnchors()
-    if (current.length >= MAX_ANCHORS) throw mediaError(400, `人物设定卡最多绑定 ${MAX_ANCHORS} 张视觉参考图`)
-
-    let assetId = String(sourceId ?? '').trim()
-    let fallbackCaption = ''
-    if (MEMIMG_ID_RE.test(assetId)) {
-      const [row] = await this.db.all(
-        "SELECT id, caption FROM famila_memory_assets WHERE id=? AND status='active'",
-        assetId.toLowerCase()
-      )
-      if (!row) throw mediaError(404, '未找到该永久参考图')
-      assetId = String(row.id)
-      fallbackCaption = String(row.caption ?? '')
-    } else {
-      const labelForArchive = cleanText(label ?? description ?? '人物设定参考图', 80) || '人物设定参考图'
-      assetId = await this.assets.archive(assetId, labelForArchive)
-      fallbackCaption = labelForArchive
-    }
-
-    const dup = current.find((a) => a.assetId === assetId)
-    if (dup) {
-      return this.updateAnchor(dup.id, {
-        ...(label !== undefined ? { label } : {}),
-        ...(description !== undefined ? { description } : {})
-      })
-    }
-
-    const cleanLabel = redactText(cleanText(label ?? '', 40) || '形象参考').slice(0, 40)
-    const cleanDesc = redactText(cleanText(description ?? fallbackCaption, 240)).slice(0, 240)
-    return this.insertAnchorRow(assetId, cleanLabel, cleanDesc, current.length)
-  }
-
-  private async insertAnchorRow(
+  private async upsertAnchorInTx(
+    q: Query,
     assetId: string,
-    label: string,
-    description: string,
-    sortOrder: number
-  ): Promise<PersonaAnchorImage> {
-    const id = 'pimg_' + randomUUID().replaceAll('-', '')
+    label: string | undefined,
+    description: string | undefined,
+    fallbackDesc: string
+  ): Promise<string> {
+    const existing = (await q('SELECT id, label, description FROM famila_persona_anchors WHERE asset_id=?', assetId)).rows[0]
     const now = Date.now()
-    await this.db.run(
+    if (existing) {
+      const nextLabel =
+        label !== undefined ? redactText(cleanText(label, 40) || '形象参考').slice(0, 40) : String(existing.label)
+      const nextDesc =
+        description !== undefined
+          ? redactText(cleanText(description, 240)).slice(0, 240)
+          : String(existing.description)
+      await q('UPDATE famila_persona_anchors SET label=?, description=?, updated_at=? WHERE id=?', nextLabel, nextDesc, now, existing.id)
+      return String(existing.id)
+    }
+    const countRow = (await q('SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), -1) AS max_order FROM famila_persona_anchors')).rows[0]
+    if (Number(countRow?.n ?? 0) >= MAX_ANCHORS) {
+      throw mediaError(400, `人物设定卡最多绑定 ${MAX_ANCHORS} 张视觉参考图`)
+    }
+    const id = 'pimg_' + randomUUID().replaceAll('-', '')
+    const cleanLabel = redactText(cleanText(label ?? '', 40) || '形象参考').slice(0, 40)
+    const cleanDesc = redactText(cleanText(description ?? fallbackDesc, 240)).slice(0, 240)
+    const sortOrder = Number(countRow?.max_order ?? -1) + 1
+    await q(
       `INSERT INTO famila_persona_anchors (id, asset_id, label, description, sort_order, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id,
       assetId,
-      label,
-      description,
+      cleanLabel,
+      cleanDesc,
       sortOrder,
       now,
       now
     )
+    return id
+  }
+
+  async addAnchorFromUpload(raw: Buffer, label: string, description = ''): Promise<PersonaAnchorImage> {
+    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
+    const cleanLabel = redactText(cleanText(label, 40) || '形象参考').slice(0, 40)
+    const cleanDesc = redactText(cleanText(description, 240)).slice(0, 240)
+    const prepared = await this.assets.prepareUpload(raw, cleanDesc || cleanLabel, 'persona_upload')
+    const anchorId = await this.assets.transaction(async (q, created) => {
+      const assetId = await this.assets!.persist(q, prepared, created)
+      return this.upsertAnchorInTx(q, assetId, cleanLabel, cleanDesc, cleanDesc)
+    })
     const all = await this.listAnchors()
-    const created = all.find((a) => a.id === id)
-    if (!created) throw mediaError(500, '人物参考图保存失败')
-    return created
+    const saved = all.find((a) => a.id === anchorId)
+    if (!saved) throw mediaError(500, '人物参考图保存失败')
+    return saved
+  }
+
+  async addAnchorFromExisting(sourceId: string, label?: string, description?: string): Promise<PersonaAnchorImage> {
+    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
+    const trimmed = String(sourceId ?? '').trim()
+    let anchorId: string
+
+    if (MEMIMG_ID_RE.test(trimmed)) {
+      anchorId = await this.assets.transaction(async (q) => {
+        const row = (
+          await q("SELECT id, caption FROM famila_memory_assets WHERE id=? AND status='active'", trimmed.toLowerCase())
+        ).rows[0]
+        if (!row) throw mediaError(404, '未找到该永久参考图')
+        return this.upsertAnchorInTx(q, String(row.id), label, description, String(row.caption ?? ''))
+      })
+    } else {
+      const labelForArchive = cleanText(label ?? description ?? '人物设定参考图', 80) || '人物设定参考图'
+      const prepared = await this.assets.prepare(trimmed, labelForArchive)
+      anchorId = await this.assets.transaction(async (q, created) => {
+        const assetId = await this.assets!.persist(q, prepared, created)
+        return this.upsertAnchorInTx(q, assetId, label, description, labelForArchive)
+      })
+    }
+
+    const all = await this.listAnchors()
+    const saved = all.find((a) => a.id === anchorId)
+    if (!saved) throw mediaError(500, '人物参考图保存失败')
+    return saved
   }
 
   async updateAnchor(
@@ -380,10 +553,19 @@ export class CharacterCardStore {
     return undefined
   }
 
-  async readAnchorImage(refOrId: string, thumb = false): Promise<{ anchor: PersonaAnchorImage; buffer: Buffer }> {
+  async readAnchorImage(
+    refOrId: string,
+    thumb = false,
+    turnSnapshot?: PersonaAnchorTurnSnapshot
+  ): Promise<{ anchor: PersonaAnchorImage; buffer: Buffer }> {
     if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
-    const anchor = await this.findAnchor(refOrId)
+    const anchor = turnSnapshot ? turnSnapshot.resolve(refOrId) : await this.findAnchor(refOrId)
     if (!anchor) throw mediaError(404, '未找到对应的人物设定参考图，请核对编号（如 self_ref_01）')
+    // Verify anchor is still bound in DB when using a frozen turn snapshot.
+    if (turnSnapshot) {
+      const stillBound = await this.db.all('SELECT id FROM famila_persona_anchors WHERE id=?', anchor.id)
+      if (!stillBound.length) throw mediaError(404, '该人物参考图已被解绑，请重新查看最新参考图目录')
+    }
     const buffer = await this.assets.read(anchor.assetId, thumb)
     return { anchor, buffer }
   }
@@ -392,9 +574,9 @@ export class CharacterCardStore {
    * Build the clean native-RP character prompt (zero theater-script boilerplate).
    * Visual anchors are listed as a compact text catalog; raw pixels are loaded strictly on demand.
    */
-  async buildSystemPrompt(): Promise<string> {
+  async buildSystemPrompt(anchorsOverride?: PersonaAnchorImage[]): Promise<string> {
     const c = this.card
-    const anchors = await this.listAnchors()
+    const anchors = anchorsOverride ?? (await this.listAnchors())
     const lines: string[] = []
     if (c.characterName) lines.push(`你是${c.characterName}。`)
     if (c.characterProfile) lines.push(c.characterProfile)

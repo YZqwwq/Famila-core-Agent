@@ -20,7 +20,7 @@ export type MemoryDetails = {
   appearance?: string
   impression?: string
   occurredAt?: string
-  sourceEntryIds?: number[]
+  sourceEntryIds?: Array<number | string>
 }
 export type Extra = {
   aliases?: string[]
@@ -364,13 +364,26 @@ export class CognitionStore {
       )
       const linked = (await q('SELECT asset_id FROM famila_memory_asset_links WHERE cognition_id=?', id)).rows
       await q('DELETE FROM famila_memory_asset_links WHERE cognition_id=?', id)
-      for (const { asset_id } of linked)
+      const hasPersonaAnchors = this.db.isPostgres
+        ? (
+            await q(
+              "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='famila_persona_anchors' LIMIT 1"
+            )
+          ).rows.length > 0
+        : (await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='famila_persona_anchors' LIMIT 1")).rows
+            .length > 0
+      for (const { asset_id } of linked) {
+        if (hasPersonaAnchors) {
+          const anchored = (await q('SELECT 1 FROM famila_persona_anchors WHERE asset_id=? LIMIT 1', asset_id)).rows
+          if (anchored.length > 0) continue
+        }
         await q(
           `UPDATE famila_memory_assets SET status='deleted',sha256=id,caption=''
         WHERE id=? AND NOT EXISTS(SELECT 1 FROM famila_memory_asset_links WHERE asset_id=?)`,
           asset_id,
           asset_id
         )
+      }
       for (const { id: key } of (
         await q('SELECT DISTINCT id FROM famila_cognition WHERE id=? OR origin=? OR target=?', id, id, id)
       ).rows) {
@@ -514,7 +527,7 @@ export class CognitionStore {
           item.imageCount = images.length
           item.assetId = images[0]
         }
-        const alreadyKnown = d.sourceEntryIds?.some((id: number) => sourceFacts.has(id))
+        const alreadyKnown = d.sourceEntryIds?.some((id: unknown) => typeof id === 'number' && sourceFacts.has(id))
         if (d.ownerFact || r.request === 'owner-correction' || !alreadyKnown || item.appearance) {
           item.summary = unique(d.ownerFact || r.summary)
           if (item.summary === item.appearance) delete item.summary

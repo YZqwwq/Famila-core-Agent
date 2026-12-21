@@ -63,16 +63,19 @@ async function mountAttendance(host, headers = {}) {
     }
     return map[src] || ''
   }
-  const parseDayTime = (dayKey, hhmm) => {
+  const parseDayTime = (dayKey, hhmm, cutoffHour = 4) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim())
     if (!m) return null
     const h = Number(m[1]), mm = Number(m[2])
     if (h < 0 || h > 23 || mm < 0 || mm > 59) return null
+    const cutoff = Number.isInteger(cutoffHour) && cutoffHour >= 0 && cutoffHour <= 8 ? cutoffHour : 4
     const [y, mo, d] = dayKey.split('-').map(Number)
     let ts = Date.UTC(y, mo - 1, d, h, mm, 0, 0) - 8 * 3600000
-    if (h < 4) ts += 24 * 3600000
+    if (h < cutoff) ts += 24 * 3600000
     return ts
   }
+  const makeEventId = (kind) =>
+    `web_${kind}_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`
 
   let toastTimer = null
   const showToast = (msg, isError = false) => {
@@ -186,14 +189,14 @@ async function mountAttendance(host, headers = {}) {
         actionBtn('保存修改', async () => {
           const patch = { dayTypeOverride: typeSelect.value || null }
           if (inInput.value) {
-            const parsedIn = parseDayTime(dayRec.dayKey, inInput.value)
+            const parsedIn = parseDayTime(dayRec.dayKey, inInput.value, config.dayCutoffHour)
             if (parsedIn == null) throw Error('上班时间格式无效')
             patch.clockIn = parsedIn
           } else if (dayRec.clockIn != null) {
             patch.clockIn = null
           }
           if (outInput.value) {
-            const parsedOut = parseDayTime(dayRec.dayKey, outInput.value)
+            const parsedOut = parseDayTime(dayRec.dayKey, outInput.value, config.dayCutoffHour)
             if (parsedOut == null) throw Error('下班时间格式无效')
             patch.clockOut = parsedOut
           } else if (dayRec.clockOut != null) {
@@ -318,12 +321,16 @@ async function mountAttendance(host, headers = {}) {
     )
     heroCard.append(clocks)
 
-    // Single contextual CTA row
+    // Single contextual CTA row (stable idempotency eventId per pending action)
     const ctaRow = node('div', null, 'fm-att-cta')
+    let pendingManualInId = null
+    let pendingManualOutId = null
     if (today.presenceState === 'none') {
       ctaRow.append(
         actionBtn('现在打上班', async () => {
-          await api('/event', { kind: 'manual_in', source: 'manual', eventAt: Date.now() })
+          pendingManualInId = pendingManualInId || makeEventId('manual_in')
+          await api('/event', { eventId: pendingManualInId, kind: 'manual_in', source: 'manual', eventAt: Date.now() })
+          pendingManualInId = null
           await load()
           showToast('已记录上班时间')
         }, 'fm-att-btn is-primary')
@@ -331,7 +338,9 @@ async function mountAttendance(host, headers = {}) {
     } else if (today.presenceState === 'at_office' || today.presenceState === 'leaving') {
       ctaRow.append(
         actionBtn('现在打下班', async () => {
-          await api('/event', { kind: 'manual_out', source: 'manual', eventAt: Date.now() })
+          pendingManualOutId = pendingManualOutId || makeEventId('manual_out')
+          await api('/event', { eventId: pendingManualOutId, kind: 'manual_out', source: 'manual', eventAt: Date.now() })
+          pendingManualOutId = null
           await load()
           showToast('已记录下班时间')
         }, 'fm-att-btn is-primary')

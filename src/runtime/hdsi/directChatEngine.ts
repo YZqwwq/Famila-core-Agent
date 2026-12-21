@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { HdsiDatabase, Query } from './hdsiDatabase'
 import type { EventBatch } from '../events/types'
 import type { CharacterCardStore } from './characterCard'
@@ -16,13 +15,13 @@ import { SceneActionStore, type SceneActionsOptions } from './sceneActions'
 import { claimsPermanentImage, type DeliveryMeta } from './sceneGateway'
 import type { StickerStore } from './stickerStore'
 
-const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-
 function payloadObj(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
 }
 
-const INTERNAL_ID_LEAK_RE = /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:memimg|genimg|img|doc|ostk|mstk)_[0-9a-f]{12,32})\b/gi
+const INTERNAL_ID_LEAK_RE =
+  /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:pimg|memimg|genimg|img|doc|ostk|mstk)_[0-9a-f]{12,32})\b|\/api\/(?:persona|memory|media|generated|documents|stickers)\/[^\s"'<>）)]+/gi
+
 const AWAKENING_ALLOWED_TOOLS = new Set([
   'recall_cognition',
   'save_cognition',
@@ -33,7 +32,7 @@ const AWAKENING_ALLOWED_TOOLS = new Set([
   'explore_public',
   'revise_self_persona',
   'read_document',
-  'personal_notes',
+  'personal_note',
   'query_weather'
 ])
 
@@ -63,64 +62,44 @@ export function splitNativeBubbles(raw: string, maxBubbles = 2): string[] {
   return [...parts.slice(0, maxBubbles - 1), parts.slice(maxBubbles - 1).join('\n\n')]
 }
 
-function extractToolResultDocs(batch: EventBatch): Array<{ id: string; title: string; summary: string; charCount: number }> {
-  const out: Array<{ id: string; title: string; summary: string; charCount: number }> = []
+function extractReceiptDocIds(batch: EventBatch): string[] {
   const seen = new Set<string>()
   for (const ev of batch.events) {
     if (ev.type !== 'agent_result' && ev.type !== 'tool_result') continue
     const p = payloadObj(ev.payload)
+    if (p.status && p.status !== 'completed') continue
     const summary = typeof p.summary === 'string' ? p.summary : ''
     if (!summary) continue
     try {
       const parsed = JSON.parse(summary)
       if (Array.isArray(parsed?.documents)) {
         for (const doc of parsed.documents) {
-          if (doc && typeof doc.id === 'string' && !seen.has(doc.id)) {
-            seen.add(doc.id)
-            out.push({
-              id: doc.id,
-              title: String(doc.title ?? ''),
-              summary: String(doc.summary ?? ''),
-              charCount: Number(doc.charCount ?? 0)
-            })
-          }
+          if (doc && typeof doc.id === 'string') seen.add(doc.id)
         }
       }
     } catch {}
   }
-  return out
+  return [...seen]
 }
 
-function extractToolResultImages(batch: EventBatch): GeneratedImageCard[] {
-  const out: GeneratedImageCard[] = []
+function extractReceiptImageIds(batch: EventBatch): string[] {
   const seen = new Set<string>()
   for (const ev of batch.events) {
     if (ev.type !== 'agent_result' && ev.type !== 'tool_result') continue
     const p = payloadObj(ev.payload)
+    if (p.status && p.status !== 'completed') continue
     const summary = typeof p.summary === 'string' ? p.summary : ''
     if (!summary) continue
     try {
       const parsed = JSON.parse(summary)
       if (Array.isArray(parsed?.generatedImages)) {
         for (const img of parsed.generatedImages) {
-          if (img && typeof img.id === 'string' && GENERATED_IMAGE_ID_RE.test(img.id) && !seen.has(img.id)) {
-            seen.add(img.id)
-            out.push({
-              id: img.id,
-              width: Number(img.width ?? 1024),
-              height: Number(img.height ?? 1024),
-              model: String(img.model ?? ''),
-              quality: String(img.quality ?? 'medium'),
-              size: String(img.size ?? '1024x1024'),
-              prompt: String(img.prompt ?? ''),
-              note: String(img.note ?? '')
-            })
-          }
+          if (img && typeof img.id === 'string' && GENERATED_IMAGE_ID_RE.test(img.id)) seen.add(img.id)
         }
       }
     } catch {}
   }
-  return out
+  return [...seen]
 }
 
 function assistantHistoryMessage(choiceMessage: any, content: string, toolCalls?: any[]) {
@@ -128,6 +107,15 @@ function assistantHistoryMessage(choiceMessage: any, content: string, toolCalls?
   if (toolCalls && toolCalls.length > 0) message.tool_calls = toolCalls
   if (choiceMessage?.extra_content !== undefined) message.extra_content = choiceMessage.extra_content
   return message
+}
+
+function safeAuditPreview(tool: string, result: unknown): string {
+  if (['read_document', 'view_persona_image', 'view_memory_image', 'view_chat_image'].includes(tool)) {
+    const ok = typeof result === 'object' && result !== null ? (result as any).ok !== false : true
+    return ok ? '[已读取内容，预览已省略]' : sanitizeOutboundText(String((result as any)?.error ?? '失败')).slice(0, 120)
+  }
+  const raw = typeof result === 'string' ? result : JSON.stringify(result ?? null)
+  return sanitizeOutboundText(raw).slice(0, 180)
 }
 
 export interface DirectChatEngineDeps {
@@ -162,12 +150,19 @@ export interface DirectBatchResult {
   stagedStickerId?: string
   deliveredDocIds: string[]
   deliveredImageIds: string[]
+  recoveredFromCommit?: boolean
 }
+
+export type DirectBatchCommitHook = (
+  query: Query,
+  committed: { bubbles: string[]; silent: boolean; reflection: string; dialogueEntryId: number | null }
+) => Promise<void>
 
 /**
  * Direct Native RP Chat Engine:
  * - Zero HDSI theater-script wrapper, zero third-person scene generation, zero JSON schema ceremony.
  * - Uses the model's native conversational / RP ability + native function calling + full Famila harness.
+ * - Crash-safe: checks prior batch commit before inference and commits log, outbox, and batch settlement atomically.
  */
 export class DirectChatEngine {
   readonly store: SceneActionStore
@@ -176,7 +171,7 @@ export class DirectChatEngine {
   private readonly controllers = new Set<AbortController>()
 
   constructor(private readonly deps: DirectChatEngineDeps) {
-    this.maxActions = Math.min(8, Math.max(2, deps.actionsOptions.maxActions ?? 6))
+    this.maxActions = Math.min(8, Math.max(1, deps.actionsOptions.maxActions ?? 6))
     this.store = new SceneActionStore(
       deps.db,
       deps.actionsOptions.tools,
@@ -204,9 +199,7 @@ export class DirectChatEngine {
             metadata_json TEXT NOT NULL DEFAULT '{}'
           )`
     )
-    await this.deps.db.run(
-      'CREATE INDEX IF NOT EXISTS famila_dialogue_log_kind ON famila_dialogue_log(kind, id)'
-    )
+    await this.deps.db.run('CREATE INDEX IF NOT EXISTS famila_dialogue_log_kind ON famila_dialogue_log(kind, id)')
   }
 
   async close() {
@@ -255,12 +248,16 @@ export class DirectChatEngine {
     return Number(row?.id ?? 0)
   }
 
-  private async loadRecentHistory(currentBatchId: string, maxRows = 28): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+  /** Only load settled/delivered conversation history; never leak queued, processing, or failed turns. */
+  private async loadRecentHistory(
+    currentBatchId: string,
+    maxRows = 28
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
     const rows = await this.deps.db.all(
       `WITH u AS (
         SELECT client_id AS id, text AS content, created, rowid AS seq, 'user' AS role
         FROM inbox
-        WHERE kind='user_message' AND status NOT IN ('superseded','dismissed')
+        WHERE kind='user_message' AND status IN ('completed','delivered')
           AND (batch_id IS NULL OR batch_id <> ?)
         ORDER BY rowid DESC LIMIT ?
       ), a AS (
@@ -294,14 +291,61 @@ export class DirectChatEngine {
     return merged
   }
 
-  async runBatch(batch: EventBatch): Promise<DirectBatchResult> {
+  /** Check whether a batch already committed outputs before a crash/restart so recovery never double-sends. */
+  private async findCommittedBatch(batchId: string): Promise<DirectBatchResult | null> {
+    const existingOutbox = await this.deps.db.all(
+      'SELECT content, meta FROM outbox WHERE batch_id=? ORDER BY rowid ASC',
+      batchId
+    )
+    const existingLogs = await this.deps.db.all(
+      "SELECT id, kind, content FROM famila_dialogue_log WHERE metadata_json LIKE ? ORDER BY id ASC",
+      `%"eventBatchId":"${batchId}"%`
+    )
+    if (!existingOutbox.length && !existingLogs.length) return null
+    const bubbles = existingOutbox.map((r: any) => String(r.content ?? '')).filter(Boolean)
+    const reflectionRow = existingLogs.find((r: any) => r.kind === 'reflection')
+    const replyRow = existingLogs.find((r: any) => r.kind === 'assistant-reply')
+    let deliveryMeta: DeliveryMeta | undefined
+    if (existingOutbox[0]?.meta) {
+      try {
+        deliveryMeta = JSON.parse(String(existingOutbox[0].meta))
+      } catch {}
+    }
+    return {
+      bubbles,
+      silent: bubbles.length === 0 && Boolean(reflectionRow),
+      reflection: reflectionRow ? String(reflectionRow.content ?? '') : '',
+      dialogueEntryId: Number(replyRow?.id ?? reflectionRow?.id ?? 0) || null,
+      deliveryMeta,
+      deliveredDocIds: [],
+      deliveredImageIds: [],
+      recoveredFromCommit: true
+    }
+  }
+
+  async runBatch(batch: EventBatch, onCommit?: DirectBatchCommitHook): Promise<DirectBatchResult> {
+    // Crash-safe recovery check: if outputs were already persisted for this batch, only finish settlement.
+    const prior = await this.findCommittedBatch(batch.id)
+    if (prior) {
+      if (onCommit) {
+        await this.deps.db.transaction(async (q) => {
+          await onCommit(q, {
+            bubbles: prior.bubbles,
+            silent: prior.silent,
+            reflection: prior.reflection,
+            dialogueEntryId: prior.dialogueEntryId
+          })
+        })
+      }
+      return prior
+    }
+
     const controller = new AbortController()
     this.controllers.add(controller)
     const startedBatchAt = Date.now()
     try {
       const events = batch.events
-      const isSelfAwakening =
-        events.length > 0 && events.every((e) => e.source === 'self_awakening')
+      const isSelfAwakening = events.length > 0 && events.every((e) => e.source === 'self_awakening')
       const userEvents = events.filter((e) => e.type === 'user_message')
       const receiptEvents = events.filter((e) => e.type === 'agent_result' || e.type === 'tool_result')
       const userText = userEvents
@@ -313,10 +357,19 @@ export class DirectChatEngine {
         .join('\n')
       const requestId = userEvents.at(-1)?.eventId ?? events[0]?.eventId
 
-      const canContact = () => this.deps.actionsOptions.allowAwakeningContact?.() === true
+      const enqueueCanContact = isSelfAwakening ? payloadObj(events[0]?.payload).canContact === true : false
+      const canContact = () =>
+        enqueueCanContact &&
+        this.deps.actionsOptions.allowAwakeningContact?.() === true &&
+        !this.deps.operations?.contactPaused &&
+        !this.deps.operations?.paused
       const permitted = (name: string) => !isSelfAwakening || AWAKENING_ALLOWED_TOOLS.has(name)
 
-      // Short alias maps for references within this single turn
+      // Frozen per-turn persona visual anchor snapshot (prevents mid-turn refId shifts)
+      const anchorSnapshot = await this.deps.characterCard.buildTurnSnapshot()
+      const anchors = anchorSnapshot.anchors
+
+      // Short alias maps for memory/generated image references within this single turn
       const refToFull = new Map<string, string>()
       const fullToRef = new Map<string, string>()
       const shortRef = (fullId: string) => {
@@ -332,9 +385,12 @@ export class DirectChatEngine {
         return refToFull.get(s) ?? s
       }
 
-      // Extract ready documents & generated images from receipt events
-      const readyDocs = extractToolResultDocs(batch)
-      const readyImages = extractToolResultImages(batch)
+      // Re-verify ready artifacts against the active tenant store (idempotent on duplicate receipts)
+      const rawDocIds = extractReceiptDocIds(batch)
+      const rawImgIds = extractReceiptImageIds(batch)
+      const readyDocs = rawDocIds.length && this.deps.documents ? await this.deps.documents.ready(rawDocIds) : []
+      const readyImages: GeneratedImageCard[] =
+        rawImgIds.length && this.deps.imageGen?.store ? await this.deps.imageGen.store.ready(rawImgIds) : []
       const selectedDocs = new Set<string>()
       const deliveredImages = new Set<string>()
       const discardedImages = new Set<string>()
@@ -342,19 +398,19 @@ export class DirectChatEngine {
       let startedImageJob = false
       let authored = false
 
-      // Gather visual anchors & character card prompt
-      const anchors = await this.deps.characterCard.listAnchors()
-      const cardPrompt = await this.deps.characterCard.buildSystemPrompt()
+      const cardPrompt = await this.deps.characterCard.buildSystemPrompt(anchors)
 
       // Dynamic context signals
       const focusText = isSelfAwakening
         ? String(payloadObj(events[0]?.payload).seedTopic ?? '')
-        : userText ||
-          receiptEvents
-            .map((e) => {
+        : [
+            userText,
+            ...receiptEvents.map((e) => {
               const p = payloadObj(e.payload)
               return typeof p.summary === 'string' ? p.summary : ''
             })
+          ]
+            .filter(Boolean)
             .join('\n')
       const recalled =
         this.deps.cognition && focusText
@@ -369,25 +425,33 @@ export class DirectChatEngine {
             )
           : []
       const portrait = this.deps.getPortraitPrompt?.()
-      const ownerSchedule =
-        !isSelfAwakening ? await this.deps.actionsOptions.attendanceContext?.().catch(() => undefined) : undefined
+      const ownerSchedule = !isSelfAwakening
+        ? await this.deps.actionsOptions.attendanceContext?.().catch(() => undefined)
+        : undefined
       const capabilityNotice =
         !isSelfAwakening && userEvents.length > 0
           ? await this.deps.actionsOptions.capabilityNotice?.().catch(() => null)
           : null
       const restorationNotice = this.deps.actionsOptions.restorationNotice?.() || ''
-      const stops = this.deps.confirmedStops ? await this.deps.confirmedStops(events) : []
+      // Normalize events with original eventId so confirmedStops matches background_task_updates reliably.
+      const normalizedStopEvents = events.map((e) => ({
+        id: e.eventId,
+        type: e.type,
+        source: e.source,
+        payload: e.payload
+      }))
+      const stops = this.deps.confirmedStops ? await this.deps.confirmedStops(normalizedStopEvents) : []
 
       // Compose clean native-RP system prompt
       const sysParts: string[] = [
         cardPrompt,
         `当前时间：${formatBeijingNow(startedBatchAt)}。`,
         isSelfAwakening
-          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；如果没有必要打扰对方，最终直接输出 [SILENT] 即可结束。' +
+          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；不需要联系对方时请直接输出 [SILENT] 结束。' +
             (canContact()
-              ? '只有在你真的有具体想分享或想问 YZ 的事时，才直接输出一条简短自然的消息（80字内）发给他。'
-              : '本次保持静默思考，请勿发消息，最终输出 [SILENT]。')
-          : '【对话方式】像真实聊天一样自然交流，不需要写第三人称旁白、舞台动作或剧本。默认发一条自然回复；只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。严禁向对方说出任何内部编号（如 self_ref_、refpic_、memimg_、genimg_、doc_、img_）或工具名。'
+              ? '只有在你真的有具体想分享或想问 YZ 的事时，才直接输出一条简短自然的消息（80字内，不要带 [SILENT]）发给他。'
+              : '本次保持静默思考，请勿发消息，最终直接输出 [SILENT]。')
+          : '【对话方式】像真实聊天一样自然交流，不需要写第三人称旁白、舞台动作或剧本。默认发一条自然回复；只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。严禁向对方说出任何内部编号（如 self_ref_、refpic_、pimg_、memimg_、genimg_、doc_、img_）或工具名。'
       ]
 
       if (portrait) sysParts.push(portrait)
@@ -437,7 +501,7 @@ export class DirectChatEngine {
           .map((c) => `${c.id}（${c.model}，${c.width}×${c.height}${c.note ? '，' + c.note : ''}）`)
           .join('；')
         sysParts.push(
-          '【刚画好的图已展示给你】请基于实际画面自然评价：满意就调用 deliver_image 发给对方（也可顺手 collect_mind_sticker 或 archive_memory_image）；画崩或不合适就调用 discard_image 放弃，并说明或调用 generate_image 重画一次。切勿把图片编号说给对方。可操作图片：' +
+          '【刚画好的图已展示给你】请基于实际画面自然评价：满意必须先调用 deliver_image 绑定编号发给对方（也可顺手 collect_mind_sticker 或 archive_memory_image）；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。切勿把图片编号说给对方。可操作图片：' +
             brief
         )
       }
@@ -446,14 +510,13 @@ export class DirectChatEngine {
         const brief = readyDocs
           .map((d) => `${d.id}《${d.title}》（${d.charCount}字）：${d.summary}`)
           .join('\n')
-        sysParts.push('【后台文档已就绪】请先调用 deliver_document 绑定编号，再用一两句自然告知对方。\n' + brief)
+        sysParts.push('【后台文档已就绪】发给对方前必须先调用 deliver_document 绑定编号，再用一两句自然告知对方。\n' + brief)
       }
 
       if (stops.length) {
         sysParts.push(`已确认对方要求停止的后台任务已结束（${stops.join('、')}），请简短自然地告诉对方一声。`)
       }
 
-      // Sticker catalog
       const stickerTools =
         !isSelfAwakening && (userEvents.length > 0 || readyImages.length > 0) ? this.deps.stickers : undefined
       let mindStickerCount = 0
@@ -473,7 +536,7 @@ export class DirectChatEngine {
         sysParts.push('工具联网暂时停用，实时外部信息无法查证时请如实说明。')
       }
 
-      // Build messages array: [system, ...real history, current user/event turn]
+      // Build messages array: [system, ...settled history, current turn]
       const messages: any[] = [{ role: 'system', content: sysParts.filter(Boolean).join('\n\n') }]
       const history = await this.loadRecentHistory(batch.id, 28)
       for (const h of history) messages.push(h)
@@ -507,23 +570,29 @@ export class DirectChatEngine {
         }
       }
 
-      let currentPromptText = userText
+      // Always include receipt summaries even in mixed batches alongside user messages.
+      const receiptSummaries = receiptEvents.map((e) => {
+        const p = payloadObj(e.payload)
+        const taskTag = typeof p.taskId === 'string' ? `任务 ${p.taskId}` : e.source
+        const statusTag = typeof p.status === 'string' ? `（${p.status}）` : ''
+        const raw = typeof p.summary === 'string' ? p.summary : JSON.stringify(e.payload ?? {})
+        let text = raw.slice(0, 800)
+        try {
+          const parsed = JSON.parse(raw)
+          if (typeof parsed?.summary === 'string') text = parsed.summary.slice(0, 800)
+        } catch {}
+        return `- ${taskTag}${statusTag}：${text}`
+      })
+
+      let currentPromptText = ''
       if (isSelfAwakening) {
         const seed = String(payloadObj(events[0]?.payload).seedTopic ?? '自由思考')
         currentPromptText = `[独处清醒触发 · 引子：${seed}]`
-      } else if (!currentPromptText && receiptEvents.length) {
-        const summaries = receiptEvents.map((e) => {
-          const p = payloadObj(e.payload)
-          const raw = typeof p.summary === 'string' ? p.summary : JSON.stringify(e.payload ?? {})
-          try {
-            const parsed = JSON.parse(raw)
-            if (typeof parsed?.summary === 'string') return parsed.summary
-          } catch {}
-          return raw.slice(0, 600)
-        })
-        currentPromptText = `[后台任务回执]\n${summaries.join('\n')}`
-      } else if (!currentPromptText) {
-        currentPromptText = '[收到消息]'
+      } else {
+        const sections: string[] = []
+        if (userText) sections.push(userText)
+        if (receiptSummaries.length) sections.push(`[后台任务回执]\n${receiptSummaries.join('\n')}`)
+        currentPromptText = sections.join('\n\n') || '[收到消息]'
       }
 
       if (mediaParts.length) {
@@ -674,12 +743,12 @@ export class DirectChatEngine {
             }
           })
         }
-        if (hasPermanent || archived.size) {
+        if (hasPermanent || hasGeneratedImages || archived.size) {
           tools.push({
             type: 'function',
             function: {
               name: 'view_memory_image',
-              description: '查看长期记忆中留存的参考图（传入本轮 refpic_ 代号或先用 recall_cognition 查编号）。',
+              description: '查看长期记忆中留存的参考图或近期自画图（传入本轮 refpic_ 代号或先用 recall_cognition 查编号）。',
               parameters: {
                 type: 'object',
                 properties: { assetId: { type: 'string' } },
@@ -799,8 +868,12 @@ export class DirectChatEngine {
         const tool = String(call.function?.name ?? 'unknown')
         let args: Record<string, string> = {}
         try {
-          const { markdown, ...other } = JSON.parse(call.function.arguments ?? '{}')
-          args = markdown ? { ...other, characters: String(markdown.length) } : other
+          const parsed = JSON.parse(call.function.arguments ?? '{}')
+          const { markdown, ...other } = parsed && typeof parsed === 'object' ? parsed : {}
+          for (const [k, v] of Object.entries(other)) {
+            args[k] = sanitizeOutboundText(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 120)
+          }
+          if (typeof markdown === 'string') args.characters = String(markdown.length)
         } catch {}
         await this.store.audit({
           tool,
@@ -809,17 +882,13 @@ export class DirectChatEngine {
           requestId,
           durationMs: Date.now() - start,
           status: failed ? 'failed' : 'completed',
-          resultPreview: typeof result === 'string' ? result.slice(0, 500) : JSON.stringify(result ?? null).slice(0, 500)
+          resultPreview: safeAuditPreview(tool, result)
         })
       }
 
-      const seenActions = new Set<string>()
-      const repeated = (name: string, fields: Record<string, unknown>) => {
-        const k = JSON.stringify([name, Object.keys(fields).sort().map((f) => [f, normalized(String(fields[f]))])])
-        if (seenActions.has(k)) return true
-        seenActions.add(k)
-        return false
-      }
+      const seenWrites = new Map<string, unknown>()
+      const writeSignature = (name: string, fields: Record<string, unknown>) =>
+        JSON.stringify([name, Object.keys(fields).sort().map((f) => [f, normalized(String(fields[f]))])])
 
       const evidence: Evidence[] = userEvents.map((e) => ({
         kind: '用户陈述' as const,
@@ -831,17 +900,27 @@ export class DirectChatEngine {
       let finalText = ''
       let lastPooled: ModelPoolResponse | undefined
       let httpFailoverFrom: { model?: string; reason?: string } | undefined
-      let claimCheckRetried = false
+      let sawVisionFallback = false
+      let retriedWithoutMaxTokens = false
+      let claimCheckCount = 0
+      let deliveryCheckRetried = false
       const limitReached = new Error('Daily exploration budget exhausted')
 
-      for (let round = 0; round < this.maxActions + 3; round++) {
+      for (let round = 0; round < this.maxActions + 4; round++) {
         this.deps.onProgress?.(batch.id, 'model_request')
-        const tools = buildTools()
+        // Once tool budget is exhausted, disable tools so the model cleanly finishes its reply in 1 closing turn.
+        const budgetExhausted = actions >= this.maxActions
+        const pendingDocs = readyDocs.filter((d) => !selectedDocs.has(d.id))
+        const pendingImages = readyImages.filter((c) => !deliveredImages.has(c.id) && !discardedImages.has(c.id))
+        const mustFinishReceipts = pendingDocs.length > 0 || pendingImages.length > 0
+        const offeredList = !budgetExhausted || mustFinishReceipts ? buildTools() : []
+        const offeredNames = new Set<string>(offeredList.map((t) => String(t.function?.name ?? '')))
+
         const reqBody: any = {
           messages,
           temperature: 0.7,
-          max_tokens: 2048,
-          ...(tools.length ? { tools, tool_choice: 'auto', parallel_tool_calls: true } : {})
+          ...(retriedWithoutMaxTokens ? {} : { max_tokens: 2048 }),
+          ...(offeredList.length ? { tools: offeredList, tool_choice: 'auto', parallel_tool_calls: true } : {})
         }
 
         let pooled: ModelPoolResponse
@@ -875,27 +954,57 @@ export class DirectChatEngine {
           pooled.vision === false &&
           messages.some((m) => Array.isArray(m.content) && m.content.some((p: any) => p.type === 'image_url'))
         ) {
-          this.deps.onVisionFallback?.()
+          sawVisionFallback = true
         }
 
         const choice = pooled.payload?.choices?.[0]
-        const msg = choice?.message
+        if (!choice) throw new Error('主模型返回空响应')
+        if (choice.finish_reason === 'length') {
+          if (!retriedWithoutMaxTokens) {
+            retriedWithoutMaxTokens = true
+            continue
+          }
+          throw new Error('主模型输出被长度截断')
+        }
+
+        const msg = choice.message
         const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : []
         const text = typeof msg?.content === 'string' ? msg.content : ''
 
         if (toolCalls.length === 0) {
+          // Enforce pending ready document / generated image delivery decision before committing
+          if (!isSelfAwakening && (pendingDocs.length > 0 || pendingImages.length > 0)) {
+            if (!deliveryCheckRetried) {
+              deliveryCheckRetried = true
+              const hints: string[] = []
+              if (pendingDocs.length) hints.push(`待交付文档：${pendingDocs.map((d) => d.id).join('、')}（请调用 deliver_document）`)
+              if (pendingImages.length) {
+                hints.push(
+                  `待处理生成图：${pendingImages.map((c) => c.id).join('、')}（满意请调用 deliver_image，不合适请调用 discard_image）`
+                )
+              }
+              messages.push(assistantHistoryMessage(msg, text), {
+                role: 'system',
+                content: `你尚未完成本轮后台产物的工具绑定，请先调用对应工具再回复：${hints.join('；')}。`
+              })
+              continue
+            }
+            throw new Error('后台产物尚未绑定交付或放弃')
+          }
+
           // Guard against false permanent-image archive claims
-          if (!isSelfAwakening && !claimCheckRetried && archived.size === 0 && claimsPermanentImage(text)) {
-            claimCheckRetried = true
-            messages.push(
-              assistantHistoryMessage(msg, text),
-              {
+          if (!isSelfAwakening && archived.size === 0 && claimsPermanentImage(text)) {
+            if (claimCheckCount < 2) {
+              claimCheckCount++
+              messages.push(assistantHistoryMessage(msg, text), {
                 role: 'system',
                 content: '你尚未调用 archive_memory_image 完成永久留档。若要永久保存请先调用该工具，否则请据实回复不要声称已永久保存。'
-              }
-            )
-            continue
+              })
+              continue
+            }
+            throw new Error('回复声称已永久存图但未执行存档动作')
           }
+
           finalText = text
           break
         }
@@ -916,10 +1025,16 @@ export class DirectChatEngine {
 
           let result: unknown
           let failed = false
+          let auditedByStore = false
 
           try {
-            if (!permitted(name)) throw new Error('独处时不可执行此工具')
-            if (name !== 'open_toolset' && ++actions > this.maxActions) throw new Error('本轮工具调用次数已达上限')
+            if (!permitted(name) || !offeredNames.has(name)) {
+              throw new Error('当前轮次不可执行该工具')
+            }
+            const isReceiptAction = name === 'deliver_document' || name === 'deliver_image' || name === 'discard_image'
+            if (name !== 'open_toolset' && !isReceiptAction && ++actions > this.maxActions) {
+              throw new Error('本轮工具调用次数已达上限')
+            }
 
             if (name === 'open_toolset') {
               const target = String(args.toolset ?? args.name ?? '').trim()
@@ -936,7 +1051,11 @@ export class DirectChatEngine {
                 }
               }
             } else if (name === 'view_persona_image') {
-              const { anchor, buffer } = await this.deps.characterCard.readAnchorImage(String(args.refId ?? ''))
+              const { anchor, buffer } = await this.deps.characterCard.readAnchorImage(
+                String(args.refId ?? ''),
+                false,
+                anchorSnapshot
+              )
               injectedImages.push({
                 label: `人物设定卡视觉参考 ${anchor.refId}（${anchor.label}${anchor.description ? '：' + anchor.description : ''}）`,
                 buffer
@@ -945,24 +1064,35 @@ export class DirectChatEngine {
             } else if (name === 'view_memory_image') {
               const rawRef = String(args.assetId ?? '').trim()
               if (/^self_ref_\d{1,2}$/i.test(rawRef) || /^pimg_[0-9a-f]{32}$/i.test(rawRef)) {
-                const { anchor, buffer } = await this.deps.characterCard.readAnchorImage(rawRef)
+                const { anchor, buffer } = await this.deps.characterCard.readAnchorImage(rawRef, false, anchorSnapshot)
                 injectedImages.push({ label: `人物设定卡视觉参考 ${anchor.refId}（${anchor.label}）`, buffer })
                 result = { ok: true, refId: anchor.refId, label: anchor.label }
-              } else if (!assets) {
-                throw new Error('未启用永久参考图库')
               } else {
                 const resolvedId = resolveRef(rawRef)
-                const buffer = await assets.readForScene(resolvedId)
-                injectedImages.push({ label: `长期记忆参考图（${rawRef}）`, buffer })
-                result = { ok: true, shown: true }
+                if (GENERATED_IMAGE_ID_RE.test(resolvedId) && this.deps.imageGen?.store) {
+                  const buffer = await this.deps.imageGen.store.read(resolvedId)
+                  injectedImages.push({ label: `近期自画图（${rawRef}）`, buffer })
+                  result = { ok: true, shown: true }
+                } else if (!assets) {
+                  throw new Error('未启用永久参考图库')
+                } else {
+                  const buffer = await assets.readForScene(resolvedId)
+                  injectedImages.push({ label: `长期记忆参考图（${rawRef}）`, buffer })
+                  result = { ok: true, shown: true }
+                }
               }
             } else if (name === 'archive_memory_image') {
               if (!assets) throw new Error('未启用永久参考图库')
-              if (repeated(name, args)) throw new Error('本轮已保存该图片')
-              const sourceId = resolveRef(args.sourceMediaId)
-              const assetId = await assets.archive(sourceId, String(args.label ?? '参考图'))
-              archived.add(assetId)
-              result = { ok: true, refId: shortRef(assetId), note: '已永久保存为参考图' }
+              const sig = writeSignature(name, args)
+              if (seenWrites.has(sig)) {
+                result = seenWrites.get(sig)
+              } else {
+                const sourceId = resolveRef(args.sourceMediaId)
+                const assetId = await assets.archive(sourceId, String(args.label ?? '参考图'))
+                archived.add(assetId)
+                result = { ok: true, refId: shortRef(assetId), note: '已永久保存为参考图' }
+                seenWrites.set(sig, result)
+              }
             } else if (name === 'view_chat_image') {
               if (!this.deps.media) throw new Error('未启用聊天图片库')
               if (!args.id) {
@@ -979,7 +1109,17 @@ export class DirectChatEngine {
             } else if (name === 'generate_image') {
               if (!this.deps.imageGen) throw new Error('当前未启用生图能力')
               if (startedImageJob) throw new Error('本轮已提交生图任务')
-              const rawRefs = Array.isArray(args.refIds) ? args.refIds.map((r: unknown) => resolveRef(r)) : []
+              const rawRefs = Array.isArray(args.refIds)
+                ? args.refIds.map((r: unknown) => {
+                    const s = resolveRef(r)
+                    if (/^self_ref_\d{1,2}$/i.test(s) || /^pimg_[0-9a-f]{32}$/i.test(s)) {
+                      const anchor = anchorSnapshot.resolve(s)
+                      if (!anchor) throw new Error(`未找到人物设定参考图：${s}`)
+                      return anchor.assetId
+                    }
+                    return s
+                  })
+                : []
               result = await this.deps.imageGen.startJob({
                 requestId,
                 prompt: String(args.prompt ?? ''),
@@ -1023,12 +1163,23 @@ export class DirectChatEngine {
             } else if (name === 'collect_mind_sticker') {
               if (!stickerTools) throw new Error('表情包库未启用')
               if (args.sourceType === 'url' && this.deps.operations?.networkPaused) throw new Error('联网已暂停')
-              const resolvedSource = resolveRef(args.sourceRef)
-              result = await stickerTools.collectForMind(args.sourceType, resolvedSource, args.note, args.replaceId)
-              mindStickerCount++
+              const sig = writeSignature(name, args)
+              if (seenWrites.has(sig)) {
+                result = seenWrites.get(sig)
+              } else {
+                const resolvedSource = resolveRef(args.sourceRef)
+                result = await stickerTools.collectForMind(args.sourceType, resolvedSource, args.note, args.replaceId)
+                seenWrites.set(sig, result)
+                mindStickerCount++
+              }
             } else if (name === 'manage_mind_sticker') {
               if (!stickerTools) throw new Error('表情包库未启用')
-              result = await stickerTools.manage(args.action, args.stickerId, args.note)
+              const sig = writeSignature(name, args)
+              if (seenWrites.has(sig)) result = seenWrites.get(sig)
+              else {
+                result = await stickerTools.manage(args.action, args.stickerId, args.note)
+                seenWrites.set(sig, result)
+              }
             } else if (name === 'send_mind_sticker') {
               if (!stickerTools) throw new Error('表情包库未启用')
               if (stagedStickerId && stagedStickerId !== args.stickerId) throw new Error('每轮限发一张表情包')
@@ -1036,24 +1187,32 @@ export class DirectChatEngine {
               stagedStickerId = String(args.stickerId)
               result = { ok: true }
             } else {
-              // Route to SceneActionStore tools (cognition, exploration, background_work, weather, market, notes, persona)
+              // Route to SceneActionStore tools (single audit handled inside SceneActionStore.execute!)
               const strFields: Record<string, string> = {}
               for (const [k, v] of Object.entries(args)) {
                 if (v !== undefined && v !== null) strFields[k] = typeof v === 'string' ? v : JSON.stringify(v)
               }
-              const observation = await this.store.execute(
-                batch.id,
-                actions,
-                { name, fields: strFields },
-                controller.signal,
-                requestId,
-                evidence
-              )
-              result = observation
-              if (observation.startsWith('失败：')) failed = true
-              // Rewrite any memimg_ IDs in cognition recall results into short refpic_ aliases
-              if (name === 'recall_cognition' && typeof result === 'string') {
-                result = result.replace(/memimg_[0-9a-f]{32}/gi, (m) => shortRef(m))
+              const descriptor = this.store.resolve(name, activeToolsets)
+              const isWrite = descriptor ? !this.store.isReadAction(descriptor, strFields) : true
+              const sig = isWrite ? writeSignature(descriptor?.name ?? name, strFields) : ''
+              if (isWrite && seenWrites.has(sig)) {
+                result = seenWrites.get(sig)
+              } else {
+                auditedByStore = true
+                const observation = await this.store.execute(
+                  batch.id,
+                  actions,
+                  { name, fields: strFields },
+                  controller.signal,
+                  requestId,
+                  evidence
+                )
+                result = observation
+                if (observation.startsWith('失败：')) failed = true
+                else if (isWrite) seenWrites.set(sig, observation)
+                if (name === 'recall_cognition' && typeof result === 'string') {
+                  result = result.replace(/memimg_[0-9a-f]{32}/gi, (m) => shortRef(m))
+                }
               }
             }
           } catch (err) {
@@ -1061,7 +1220,9 @@ export class DirectChatEngine {
             result = { ok: false, error: (err as Error)?.message?.slice(0, 160) || '工具执行失败' }
           }
 
-          await auditDirect(call, started, result, failed)
+          if (!auditedByStore) {
+            await auditDirect(call, started, result, failed)
+          }
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
@@ -1069,7 +1230,6 @@ export class DirectChatEngine {
           })
         }
 
-        // Inject any newly viewed images temporarily into the next vision round
         if (injectedImages.length) {
           const parts: any[] = []
           for (const img of injectedImages) {
@@ -1090,11 +1250,6 @@ export class DirectChatEngine {
       }
       for (const name of touchedToolsets) this.recentToolsets.set(name, 2)
 
-      // Acknowledge one-time capability notice once delivered
-      if (capabilityNotice?.ids?.length && finalText.trim() && !isSelfAwakening) {
-        await this.deps.actionsOptions.acknowledgeCapabilityNotice?.(capabilityNotice.ids).catch(() => {})
-      }
-
       const deliveryMeta: DeliveryMeta | undefined = lastPooled
         ? {
             failover: Boolean(httpFailoverFrom),
@@ -1105,31 +1260,29 @@ export class DirectChatEngine {
           }
         : undefined
 
-      // Handle awakening silence vs outbound bubbles
+      // Strict silent-by-default awakening check
       const rawTrimmed = finalText.trim()
-      const isSilentAwakening =
-        isSelfAwakening &&
-        (!rawTrimmed ||
-          /^\[?SILENT\]?$/i.test(rawTrimmed) ||
-          !canContact() ||
-          Boolean(this.deps.operations?.contactPaused) ||
-          Boolean(this.deps.operations?.paused))
+      const hasSilentTag = /(?:^|\s)\[?SILENT\]?(?:\s|$|[。！!，,.])/i.test(rawTrimmed)
+      const isSilentAwakening = isSelfAwakening && (!rawTrimmed || hasSilentTag || !canContact())
 
       let bubbles: string[] = []
       let reflection = ''
       if (isSilentAwakening) {
-        reflection = rawTrimmed && !/^\[?SILENT\]?$/i.test(rawTrimmed) ? sanitizeOutboundText(rawTrimmed).slice(0, 300) : '静默独处思考完成。'
+        const cleanedRef = sanitizeOutboundText(rawTrimmed.replace(/\[?SILENT\]?/gi, '').trim())
+        reflection = cleanedRef ? cleanedRef.slice(0, 300) : '静默独处思考完成。'
       } else {
         bubbles = splitNativeBubbles(rawTrimmed, isSelfAwakening ? 1 : 2)
         if (bubbles.length === 0) {
           if (stagedStickerId) bubbles = ['[表情包]']
           else if (deliveredImages.size > 0) bubbles = ['画好了，你看看。']
           else if (selectedDocs.size > 0) bubbles = ['整理好了，放在文档里了。']
-          else if (!isSelfAwakening) bubbles = ['嗯。']
+          else if (!isSelfAwakening) {
+            throw new Error('主模型未生成有效回复')
+          }
         }
       }
 
-      // Persist dialogue log + outbox bubbles atomically
+      // Stage attachments on the final bubble before committing atomically
       const now = Date.now()
       let dialogueEntryId: number | null = null
       const anchorId = batch.anchorId
@@ -1146,11 +1299,13 @@ export class DirectChatEngine {
         }
       }
 
+      // Single atomic transaction: dialogue log + deterministic outbox + attachments + outer batch settlement
       await this.deps.db.transaction(async (q) => {
         for (const ev of userEvents) {
           const txt = String(payloadObj(ev.payload).text ?? '').trim()
           if (!txt) continue
-          await this.logEntry(q, 'user-message', txt, now, {
+          const evTs = typeof ev.occurredAt === 'number' && Number.isFinite(ev.occurredAt) ? ev.occurredAt : now
+          await this.logEntry(q, 'user-message', txt, evTs, {
             eventId: ev.eventId,
             eventBatchId: batch.id,
             source: ev.source
@@ -1171,7 +1326,8 @@ export class DirectChatEngine {
           })
           for (let i = 0; i < bubbles.length; i++) {
             const content = bubbles[i]
-            const key = `${batch.id}:${i}:${hash(content).slice(0, 16)}`
+            // Deterministic per-batch slot key prevents duplicate bubbles even across crash recovery.
+            const key = `${batch.id}:${i}`
             const metaJson = deliveryMeta ? JSON.stringify(deliveryMeta) : null
             const res = await q(
               'INSERT INTO outbox (key,inbox_id,content,created,batch_id,meta) VALUES (?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING',
@@ -1184,7 +1340,6 @@ export class DirectChatEngine {
             )
             if (res.changes) {
               if (this.deps.exploration) await this.deps.exploration.delivered(q, batch.id, content)
-              // Bind attachments on the last bubble (or first if single)
               if (i === bubbles.length - 1) {
                 const documents = this.deps.documents ? await this.deps.documents.bind(q, batch.id, content, key) : []
                 const sticker =
@@ -1209,11 +1364,17 @@ export class DirectChatEngine {
               }
             }
           }
-          if (anchorId) {
-            await q("UPDATE inbox SET status='delivered' WHERE id=? AND status <> 'completed'", anchorId)
-          }
+        }
+
+        if (onCommit) {
+          await onCommit(q, { bubbles, silent: isSilentAwakening, reflection, dialogueEntryId })
         }
       })
+
+      if (sawVisionFallback) this.deps.onVisionFallback?.()
+      if (capabilityNotice?.ids?.length && bubbles.length > 0 && !isSelfAwakening) {
+        await this.deps.actionsOptions.acknowledgeCapabilityNotice?.(capabilityNotice.ids).catch(() => {})
+      }
 
       return {
         bubbles,
