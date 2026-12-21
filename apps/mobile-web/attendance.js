@@ -1,4 +1,4 @@
-// Owner-only attendance & overtime dashboard module (integrates with Android native bridge when available).
+// Owner-only attendance & overtime dashboard module (minimalist layout + Android native bridge).
 async function mountAttendance(host, headers = {}) {
   const node = (tag, text, cls) => {
     const e = document.createElement(tag)
@@ -6,7 +6,7 @@ async function mountAttendance(host, headers = {}) {
     if (cls) e.className = cls
     return e
   }
-  const statusEl = node('p', '正在读取工时记录…', 'fm-att-status')
+  const statusEl = node('p', '正在读取…', 'fm-att-toast')
   statusEl.setAttribute('role', 'status')
   const body = node('div', null, 'fm-att-body')
   host.replaceChildren(statusEl, body)
@@ -29,6 +29,14 @@ async function mountAttendance(host, headers = {}) {
     const m = n % 60
     return m ? `${h} 小时 ${m} 分` : `${h} 小时`
   }
+  const fmtShortMinutes = (mins) => {
+    const n = Math.max(0, Math.round(mins || 0))
+    if (!n) return '—'
+    if (n < 60) return n + 'm'
+    const h = Math.floor(n / 60)
+    const m = n % 60
+    return m ? `${h}h ${m}m` : `${h}h`
+  }
   const fmtMinuteOfDay = (min) => pad2(Math.floor(min / 60)) + ':' + pad2(min % 60)
   const parseMinuteOfDay = (str) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(str || '').trim())
@@ -37,24 +45,23 @@ async function mountAttendance(host, headers = {}) {
     if (h < 0 || h > 23 || mm < 0 || mm > 59) return null
     return h * 60 + mm
   }
-  const sourceLabel = (src) => {
-    if (!src) return ''
-    const map = {
-      'wifi+wallet': 'Wi-Fi + 钱包校准',
-      'geofence+wallet': '围栏 + 钱包校准',
-      wifi: '公司 Wi-Fi',
-      geofence: '地理围栏',
-      nfc: '实体工卡 NFC',
-      manual: '手动记录',
-      auto: '自动感知'
-    }
-    return map[src] || src
+  const fmtDayLabel = (dayKey) => {
+    const [y, mo, d] = dayKey.split('-').map(Number)
+    const dow = new Date(Date.UTC(y, mo - 1, d)).getUTCDay()
+    const names = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+    return `${pad2(mo)}-${pad2(d)} ${names[dow]}`
   }
-  const stateLabel = (day) => {
-    if (day.presenceState === 'at_office') return '在公司'
-    if (day.presenceState === 'leaving') return '离场确认中（' + (day.pendingLeaveAt ? fmtClock(day.pendingLeaveAt) + ' 离开' : '防抖中') + '）'
-    if (day.presenceState === 'left') return '已下班'
-    return '今日尚未到岗'
+  const sourceLabel = (src) => {
+    const map = {
+      'wifi+wallet': 'Wi-Fi · 钱包校准',
+      'geofence+wallet': '围栏 · 钱包校准',
+      wifi: 'Wi-Fi 自动',
+      geofence: '定位自动',
+      nfc: '工卡记录',
+      manual: '手动记录',
+      auto: '自动记录'
+    }
+    return map[src] || ''
   }
   const parseDayTime = (dayKey, hhmm) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim())
@@ -63,9 +70,20 @@ async function mountAttendance(host, headers = {}) {
     if (h < 0 || h > 23 || mm < 0 || mm > 59) return null
     const [y, mo, d] = dayKey.split('-').map(Number)
     let ts = Date.UTC(y, mo - 1, d, h, mm, 0, 0) - 8 * 3600000
-    // Times between 00:00 and 03:59 belong to the next calendar morning of this attendance day.
     if (h < 4) ts += 24 * 3600000
     return ts
+  }
+
+  let toastTimer = null
+  const showToast = (msg, isError = false) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    statusEl.textContent = msg || ''
+    statusEl.className = isError ? 'fm-att-toast is-error' : 'fm-att-toast'
+    if (msg && !isError) {
+      toastTimer = setTimeout(() => {
+        if (statusEl.textContent === msg) statusEl.textContent = ''
+      }, 3600)
+    }
   }
 
   async function api(path, payload) {
@@ -90,15 +108,13 @@ async function mountAttendance(host, headers = {}) {
       try {
         await onClick()
       } catch (e) {
-        statusEl.textContent = e.message || '操作失败'
+        showToast(e.message || '操作失败', true)
       } finally {
         b.disabled = false
       }
     }
     return b
   }
-
-  let latestData = null
 
   function getNativeStatus() {
     if (!nativeBridge) return null
@@ -116,69 +132,38 @@ async function mountAttendance(host, headers = {}) {
     } catch {}
   }
 
-  window.__familaOnNfcBound = async (uid) => {
-    if (!uid || !latestData) return
-    const list = [...new Set([...(latestData.config.nfcCardUids || []), String(uid).toUpperCase()])]
-    try {
-      statusEl.textContent = '已读取工卡编号，正在保存…'
-      const cfg = await api('/config', { nfcCardUids: list })
-      syncNativeConfig(cfg)
-      await load()
-      statusEl.textContent = '已绑定实体工卡（' + String(uid).slice(-6) + '）'
-    } catch (e) {
-      statusEl.textContent = e.message || '工卡绑定失败'
-    }
-  }
-
   window.__familaOnAttendanceUpdated = () => {
     void load()
   }
 
+  function makeField(label, inputEl) {
+    const wrap = node('label', null, 'fm-att-field')
+    wrap.append(node('span', label), inputEl)
+    return wrap
+  }
+
+  function renderBigDuration(mins) {
+    const wrap = node('div', null, 'fm-att-hero-val')
+    const n = Math.max(0, Math.round(mins || 0))
+    if (!n) {
+      wrap.append(document.createTextNode('0'), node('span', '分钟', 'fm-unit'))
+      return wrap
+    }
+    const h = Math.floor(n / 60)
+    const m = n % 60
+    if (h > 0) wrap.append(document.createTextNode(String(h)), node('span', '小时', 'fm-unit'))
+    if (m > 0) wrap.append(document.createTextNode(String(m)), node('span', h > 0 ? '分' : '分钟', 'fm-unit'))
+    return wrap
+  }
+
   function render(data) {
-    latestData = data
     syncNativeConfig(data.config)
     const { today, config, days } = data
     const nativeInfo = getNativeStatus()
     body.replaceChildren()
 
-    // 1. Today summary card
-    const summaryCard = node('section', null, 'fm-sect fm-att-card')
-    const head = node('div', null, 'fm-pair fm-att-head')
-    head.append(
-      node('strong', stateLabel(today)),
-      node('span', today.effectiveDayType === 'overtime_day' ? '加班日（全天算加班）' : '工作日（' + fmtMinuteOfDay(config.overtimeStartMinute) + ' 后算加班）', 'fm-att-tag')
-    )
-    summaryCard.append(head)
-
-    const addRow = (parent, label, val) => {
-      const r = node('div', null, 'fm-rule fm-pair')
-      r.append(node('span', label), node('span', val))
-      parent.append(r)
-    }
-    addRow(summaryCard, '今日上班', fmtClock(today.clockIn) + (today.clockInSource ? ' · ' + sourceLabel(today.clockInSource) : ''))
-    addRow(
-      summaryCard,
-      '今日下班',
-      today.clockOut
-        ? fmtClock(today.clockOut) + (today.clockOutSource ? ' · ' + sourceLabel(today.clockOutSource) : '')
-        : today.pendingLeaveAt
-          ? '待确认（' + fmtClock(today.pendingLeaveAt) + ' 离开）'
-          : '—'
-    )
-    addRow(summaryCard, '今日加班', fmtMinutes(today.liveOvertimeMinutes))
-    addRow(summaryCard, '本周累计加班', fmtMinutes(data.weekOvertimeMinutes))
-    addRow(summaryCard, '本月累计加班', fmtMinutes(data.monthOvertimeMinutes) + (data.monthOvertimeDays ? `（${data.monthOvertimeDays} 天）` : ''))
-
-    const quickRow = node('div', null, 'fm-att-actions')
-    const todayEditor = node('div', null, 'fm-att-day-edit')
-    todayEditor.hidden = true
-
-    const makeField = (label, inputEl) => {
-      const wrap = node('label', null, 'fm-att-field')
-      wrap.append(node('span', label), inputEl)
-      return wrap
-    }
-    const buildDayEditor = (targetEl, dayRec, onSaved) => {
+    const buildDayEditor = (targetEl, dayRec, onCancel) => {
+      targetEl.replaceChildren()
       const inInput = node('input')
       inInput.type = 'time'
       inInput.value = dayRec.clockIn ? fmtClock(dayRec.clockIn) : ''
@@ -187,9 +172,9 @@ async function mountAttendance(host, headers = {}) {
       outInput.value = dayRec.clockOut ? fmtClock(dayRec.clockOut) : ''
       const typeSelect = node('select')
       for (const [val, label] of [
-        ['', '默认（按星期）'],
-        ['workday', `强制工作日（${fmtMinuteOfDay(config.overtimeStartMinute)} 后算加班）`],
-        ['overtime_day', '强制加班日（全天算加班）']
+        ['', '按星期默认'],
+        ['workday', `工作日（${fmtMinuteOfDay(config.overtimeStartMinute)} 后算加班）`],
+        ['overtime_day', '加班日（全天算加班）']
       ]) {
         const opt = node('option', label)
         opt.value = val
@@ -198,7 +183,7 @@ async function mountAttendance(host, headers = {}) {
       }
       const btnRow = node('div', null, 'fm-att-actions')
       btnRow.append(
-        actionBtn('保存时间修改', async () => {
+        actionBtn('保存修改', async () => {
           const patch = { dayTypeOverride: typeSelect.value || null }
           if (inInput.value) {
             const parsedIn = parseDayTime(dayRec.dayKey, inInput.value)
@@ -216,74 +201,248 @@ async function mountAttendance(host, headers = {}) {
           }
           await api('/days/' + dayRec.dayKey, patch)
           await load()
-          statusEl.textContent = `已更新 ${dayRec.dayKey} 上下班时间`
-          if (onSaved) onSaved()
-        })
+          showToast('已更新上下班时间')
+        }, 'fm-att-btn is-primary')
       )
       if (dayRec.clockOut != null) {
         btnRow.append(
-          actionBtn('清除下班时间', async () => {
+          actionBtn('清除下班', async () => {
             await api('/days/' + dayRec.dayKey, { clockOut: null })
             await load()
-            statusEl.textContent = `已清除 ${dayRec.dayKey} 下班时间`
-            if (onSaved) onSaved()
-          }, 'fm-att-btn is-muted')
+            showToast('已清除下班时间')
+          }, 'fm-att-btn is-ghost')
         )
+      }
+      if (onCancel) {
+        const cancelBtn = node('button', '取消', 'fm-att-btn is-ghost')
+        cancelBtn.type = 'button'
+        cancelBtn.onclick = onCancel
+        btnRow.append(cancelBtn)
       }
       targetEl.append(
         makeField('上班时间', inInput),
-        makeField('下班时间（未下班可留空）', outInput),
-        makeField('当天计费类型', typeSelect),
+        makeField('下班时间（未下班留空）', outInput),
+        makeField('当天类型', typeSelect),
         btnRow
       )
+      return { inInput, outInput }
     }
 
-    buildDayEditor(todayEditor, today)
-    const editTodayBtn = node('button', '修改今日时间', 'fm-att-btn is-muted')
-    editTodayBtn.type = 'button'
-    editTodayBtn.onclick = () => {
-      todayEditor.hidden = !todayEditor.hidden
-      editTodayBtn.textContent = todayEditor.hidden ? '修改今日时间' : '收起修改'
-    }
-
-    quickRow.append(
-      actionBtn('手动打上班', async () => {
-        await api('/event', { kind: 'manual_in', source: 'manual', eventAt: Date.now() })
-        await load()
-        statusEl.textContent = '已记录上班时间'
-      }),
-      actionBtn('手动打下班', async () => {
-        await api('/event', { kind: 'manual_out', source: 'manual', eventAt: Date.now() })
-        await load()
-        statusEl.textContent = '已记录下班时间'
-      }),
-      editTodayBtn
+    // ─── 1. 今日总览（极简主卡） ───
+    const heroCard = node('section', null, 'fm-att-hero')
+    const stateRow = node('div', null, 'fm-pair')
+    const stateTone =
+      today.presenceState === 'at_office'
+        ? 'fm-green'
+        : today.presenceState === 'leaving'
+          ? 'fm-amber'
+          : 'fm-att-muted'
+    const stateText =
+      today.presenceState === 'at_office'
+        ? '在公司'
+        : today.presenceState === 'leaving'
+          ? `离场确认中（${today.pendingLeaveAt ? fmtClock(today.pendingLeaveAt) : ''}）`
+          : today.presenceState === 'left'
+            ? '已下班'
+            : '今日未到岗'
+    const statBadge = node('span', null, `fm-stat ${stateTone}`)
+    statBadge.append(node('i', null, 'fm-status'), document.createTextNode(stateText))
+    const rulePill = node(
+      'span',
+      today.effectiveDayType === 'overtime_day'
+        ? '加班日 · 全天'
+        : `工作日 · ${fmtMinuteOfDay(config.overtimeStartMinute)} 起算`,
+      'fm-att-pill'
     )
-    summaryCard.append(quickRow, todayEditor)
-    body.append(summaryCard)
+    stateRow.append(statBadge, rulePill)
+    heroCard.append(stateRow)
 
-    // 2. Android native sensor & permission card
-    const nativeCard = node('section', null, 'fm-sect fm-att-card')
-    nativeCard.append(node('h3', '手机原生感知与校准', 'fm-att-title'))
-    if (!nativeBridge) {
-      nativeCard.append(node('p', '当前在普通浏览器中打开。安装新版 Famila Android App 后，可在这里一键绑定公司 Wi-Fi、地理围栏与钱包弹起校准。', 'fm-att-hint'))
-    } else if (nativeInfo) {
-      const perms = nativeInfo.permissions || {}
-      addRow(nativeCard, '后台考勤监测', config.enabled ? (nativeInfo.monitoringRunning ? '运行中' : '已开启（待权限）') : '未开启')
-      addRow(nativeCard, '定位与后台定位', perms.location ? (perms.backgroundLocation ? '已授权' : '仅前台（建议改“始终允许”）') : '未授权')
-      addRow(nativeCard, '钱包校准（使用情况权限）', perms.usageStats ? '已授权' : '未授权')
-      addRow(nativeCard, '电池无限制', perms.batteryIgnored ? '已加入白名单' : '受系统省电限制')
-      addRow(nativeCard, '当前 Wi-Fi', nativeInfo.currentWifi || '未连接 / 需定位权限')
-      if (nativeInfo.pendingQueueCount > 0) addRow(nativeCard, '待补传事件', nativeInfo.pendingQueueCount + ' 条')
+    const metricBox = node('div', null, 'fm-att-metric')
+    metricBox.append(renderBigDuration(today.liveOvertimeMinutes), node('p', '今日加班时长', 'fm-att-hero-sub'))
+    heroCard.append(metricBox)
 
-      const permRow = node('div', null, 'fm-att-actions')
-      permRow.append(
-        actionBtn(config.enabled ? '暂停自动监测' : '开启自动监测', async () => {
-          const cfg = await api('/config', { enabled: !config.enabled })
-          syncNativeConfig(cfg)
+    // Two-column week / month strip
+    const totals = node('div', null, 'fm-att-totals')
+    const mkTotal = (label, value) => {
+      const box = node('div', null, 'fm-att-total')
+      box.append(node('span', label, 'fm-att-total-label'), node('strong', value, 'fm-att-total-val'))
+      return box
+    }
+    totals.append(
+      mkTotal('本周加班', fmtMinutes(data.weekOvertimeMinutes)),
+      mkTotal(
+        '本月加班',
+        fmtMinutes(data.monthOvertimeMinutes) + (data.monthOvertimeDays ? ` · ${data.monthOvertimeDays}天` : '')
+      )
+    )
+    heroCard.append(totals)
+
+    // Clickable clock-in / clock-out tiles
+    const todayEditor = node('div', null, 'fm-att-editor')
+    todayEditor.hidden = true
+    let editorInputs = null
+    const openEditor = (focusField) => {
+      if (todayEditor.hidden) {
+        editorInputs = buildDayEditor(todayEditor, today, () => {
+          todayEditor.hidden = true
+        })
+        todayEditor.hidden = false
+      }
+      if (focusField === 'in' && editorInputs?.inInput) editorInputs.inInput.focus()
+      if (focusField === 'out' && editorInputs?.outInput) editorInputs.outInput.focus()
+    }
+
+    const clocks = node('div', null, 'fm-att-clocks')
+    const mkClockTile = (label, timeText, subText, focusField) => {
+      const tile = node('button', null, 'fm-att-clock')
+      tile.type = 'button'
+      tile.append(
+        node('span', label, 'fm-att-clock-label'),
+        node('strong', timeText, 'fm-att-clock-time'),
+        node('span', subText, 'fm-att-clock-sub')
+      )
+      tile.onclick = () => openEditor(focusField)
+      return tile
+    }
+    const inSub = today.clockIn ? sourceLabel(today.clockInSource) || '点此修改' : '点此补录'
+    const outSub = today.clockOut
+      ? sourceLabel(today.clockOutSource) || '点此修改'
+      : today.pendingLeaveAt
+        ? `待确认 ${fmtClock(today.pendingLeaveAt)}`
+        : today.clockIn
+          ? '在岗中 · 点此修改'
+          : '—'
+    clocks.append(
+      mkClockTile('上班', fmtClock(today.clockIn), inSub, 'in'),
+      mkClockTile('下班', fmtClock(today.clockOut), outSub, 'out')
+    )
+    heroCard.append(clocks)
+
+    // Single contextual CTA row
+    const ctaRow = node('div', null, 'fm-att-cta')
+    if (today.presenceState === 'none') {
+      ctaRow.append(
+        actionBtn('现在打上班', async () => {
+          await api('/event', { kind: 'manual_in', source: 'manual', eventAt: Date.now() })
           await load()
-          statusEl.textContent = cfg.enabled ? '已开启后台自动监测' : '已暂停后台自动监测'
-        }),
+          showToast('已记录上班时间')
+        }, 'fm-att-btn is-primary')
+      )
+    } else if (today.presenceState === 'at_office' || today.presenceState === 'leaving') {
+      ctaRow.append(
+        actionBtn('现在打下班', async () => {
+          await api('/event', { kind: 'manual_out', source: 'manual', eventAt: Date.now() })
+          await load()
+          showToast('已记录下班时间')
+        }, 'fm-att-btn is-primary')
+      )
+    }
+    const editBtn = node('button', '修改今日时间', 'fm-att-btn is-ghost')
+    editBtn.type = 'button'
+    editBtn.onclick = () => {
+      if (todayEditor.hidden) openEditor('in')
+      else todayEditor.hidden = true
+    }
+    ctaRow.append(editBtn)
+    heroCard.append(ctaRow, todayEditor)
+    body.append(heroCard)
+
+    // ─── 2. 近期记录（第二位，清晰流水） ───
+    const histHead = node('div', null, 'fm-pair fm-group')
+    histHead.append(node('span', '近期记录'), node('span', '点日期可修改', 'fm-att-group-tip'))
+    body.append(histHead)
+
+    const listWrap = node('section', null, 'fm-sect')
+    if (!days.length) {
+      listWrap.append(node('p', '暂无考勤记录，打一次卡或绑定公司 Wi-Fi 后会自动累计。', 'fm-att-empty'))
+    } else {
+      for (const d of days) {
+        const item = node('details', null, 'fm-att-day')
+        const sumEl = node('summary', null, 'fm-att-day-row')
+        const left = node('span', null, 'fm-att-day-date')
+        left.append(document.createTextNode(fmtDayLabel(d.dayKey)))
+        if (d.effectiveDayType === 'overtime_day') left.append(node('em', '加班日', 'fm-att-mini-tag'))
+
+        const rangeText = d.clockIn
+          ? `${fmtClock(d.clockIn)} – ${d.clockOut ? fmtClock(d.clockOut) : d.dayKey === data.todayKey ? '在岗' : '未结'}`
+          : '未记录'
+        const otMins = d.dayKey === data.todayKey ? d.liveOvertimeMinutes : d.overtimeMinutes
+        const otEl = node('span', fmtShortMinutes(otMins), otMins > 0 ? 'fm-att-day-ot has-ot' : 'fm-att-day-ot')
+        sumEl.append(left, node('span', rangeText, 'fm-att-day-range'), otEl)
+        item.append(sumEl)
+
+        const editor = node('div', null, 'fm-att-editor is-in-list')
+        item.addEventListener('toggle', () => {
+          if (item.open && !editor.childElementCount) {
+            buildDayEditor(editor, d, () => {
+              item.open = false
+            })
+          }
+        })
+        item.append(editor)
+        listWrap.append(item)
+      }
+    }
+    body.append(listWrap)
+
+    // ─── 3. 自动打卡与规则（平时收起，缺少关键配置时自动展开） ───
+    const perms = nativeInfo?.permissions || {}
+    const hasOfficeTarget = (config.officeWifiSsids && config.officeWifiSsids.length > 0) || config.officeLat != null
+    const needsSetup = Boolean(
+      nativeBridge &&
+        (!hasOfficeTarget || !perms.location || !perms.backgroundLocation || !perms.usageStats || !perms.batteryIgnored)
+    )
+    const settingsFold = node('details', null, 'fm-att-settings')
+    if (needsSetup) settingsFold.open = true
+
+    const sumRow = node('summary', null, 'fm-pair')
+    let summaryStatus = '展开设置'
+    let summaryTone = 'fm-att-muted'
+    if (nativeBridge) {
+      if (needsSetup) {
+        summaryStatus = '待完成配置'
+        summaryTone = 'fm-amber'
+      } else if (config.enabled) {
+        summaryStatus = '自动记录中'
+        summaryTone = 'fm-green'
+      } else {
+        summaryStatus = '已暂停'
+      }
+    }
+    const rightMeta = node('span', null, 'fm-tail')
+    rightMeta.append(
+      node('span', summaryStatus, `fm-att-settings-state ${summaryTone}`),
+      node('i', null, 'fm-ar')
+    )
+    sumRow.append(node('span', '自动打卡与规则', 'fm-att-settings-title'), rightMeta)
+    settingsFold.append(sumRow)
+
+    const settingsBody = node('div', null, 'fm-att-settings-body')
+
+    if (nativeBridge && nativeInfo) {
+      const autoBox = node('div', null, 'fm-att-subbox')
+      const officeDesc = hasOfficeTarget
+        ? [
+            config.officeWifiSsids?.length ? `Wi-Fi：${config.officeWifiSsids.join(' / ')}` : '',
+            config.officeLat != null ? '已记公司定位' : ''
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : '尚未绑定公司位置（在公司点下方按钮即可）'
+      autoBox.append(node('p', officeDesc, 'fm-att-note'))
+
+      // Compact single-line permission pills (friendly Chinese only)
+      const chips = node('div', null, 'fm-att-chips')
+      const addChip = (label, ok) => {
+        chips.append(node('span', `${label} ${ok ? '✓' : '待开'}`, ok ? 'fm-att-chip is-ok' : 'fm-att-chip is-warn'))
+      }
+      addChip('定位权限', Boolean(perms.location && perms.backgroundLocation))
+      addChip('钱包校准', Boolean(perms.usageStats))
+      addChip('后台保活', Boolean(perms.batteryIgnored))
+      autoBox.append(chips)
+
+      const nativeBtns = node('div', null, 'fm-att-actions')
+      nativeBtns.append(
         actionBtn('一键设为公司位置与 Wi-Fi', async () => {
           const snap = JSON.parse(nativeBridge.captureOfficeSnapshot())
           if (snap.error) throw Error(snap.error)
@@ -293,44 +452,47 @@ async function mountAttendance(host, headers = {}) {
             patch.officeLat = Number(snap.lat.toFixed(6))
             patch.officeLng = Number(snap.lng.toFixed(6))
           }
-          if (!patch.officeWifiSsids && patch.officeLat == null) throw Error('未能读取到当前 Wi-Fi 或定位，请先授予位置权限')
+          if (!patch.officeWifiSsids && patch.officeLat == null) throw Error('未能读取 Wi-Fi 或定位，请先开启定位权限')
           const cfg = await api('/config', patch)
           syncNativeConfig(cfg)
           await load()
-          statusEl.textContent = '已登记公司位置' + (snap.wifiSsid ? '与 Wi-Fi（' + snap.wifiSsid + '）' : '')
-        })
+          showToast('已绑定公司位置' + (snap.wifiSsid ? `与 Wi-Fi（${snap.wifiSsid}）` : ''))
+        }, 'fm-att-btn is-primary'),
+        actionBtn(config.enabled ? '暂停自动打卡' : '开启自动打卡', async () => {
+          const cfg = await api('/config', { enabled: !config.enabled })
+          syncNativeConfig(cfg)
+          await load()
+          showToast(cfg.enabled ? '已开启自动打卡' : '已暂停自动打卡')
+        }, 'fm-att-btn is-ghost')
       )
-      nativeCard.append(permRow)
-
-      const authRow = node('div', null, 'fm-att-actions')
       if (!perms.location || !perms.backgroundLocation) {
-        authRow.append(actionBtn('授权定位', async () => {
-          nativeBridge.requestLocationPermission()
-          statusEl.textContent = '请在系统弹窗中选择“始终允许”定位'
-        }, 'fm-att-btn is-muted'))
+        nativeBtns.append(
+          actionBtn('开启定位（始终允许）', async () => {
+            nativeBridge.requestLocationPermission()
+            showToast('请在弹窗中选择“始终允许”定位')
+          }, 'fm-att-btn is-warn')
+        )
       }
       if (!perms.usageStats) {
-        authRow.append(actionBtn('开启使用情况权限（钱包校准）', async () => {
-          nativeBridge.openUsageAccessSettings()
-          statusEl.textContent = '请在系统设置中开启 Famila 的使用情况访问权限'
-        }, 'fm-att-btn is-muted'))
+        nativeBtns.append(
+          actionBtn('开启钱包校准权限', async () => {
+            nativeBridge.openUsageAccessSettings()
+            showToast('请在系统设置里允许 Famila 访问使用情况')
+          }, 'fm-att-btn is-warn')
+        )
       }
       if (!perms.batteryIgnored) {
-        authRow.append(actionBtn('关闭省电限制', async () => {
-          nativeBridge.requestIgnoreBatteryOptimization()
-        }, 'fm-att-btn is-muted'))
+        nativeBtns.append(
+          actionBtn('允许后台运行', async () => {
+            nativeBridge.requestIgnoreBatteryOptimization()
+          }, 'fm-att-btn is-warn')
+        )
       }
-      if (authRow.childElementCount) nativeCard.append(authRow)
-
-      if (Array.isArray(nativeInfo.installedWallets) && nativeInfo.installedWallets.length) {
-        nativeCard.append(node('p', '已识别本机钱包应用：' + nativeInfo.installedWallets.join('、'), 'fm-att-hint'))
-      }
+      autoBox.append(nativeBtns)
+      settingsBody.append(autoBox)
     }
-    body.append(nativeCard)
 
-    // 3. Rules & settings collapsible
-    const settingsDetails = node('details', null, 'fm-sect fm-att-card fm-att-fold')
-    settingsDetails.append(node('summary', '考勤与联动规则设置'))
+    // Rule form
     const form = node('div', null, 'fm-att-form')
     const startInput = node('input')
     startInput.type = 'time'
@@ -350,31 +512,19 @@ async function mountAttendance(host, headers = {}) {
 
     const wifiInput = node('input')
     wifiInput.type = 'text'
-    wifiInput.placeholder = '多个 Wi-Fi 用逗号隔开'
+    wifiInput.placeholder = '多个用逗号隔开'
     wifiInput.value = (config.officeWifiSsids || []).join(', ')
-
-    const radiusInput = node('input')
-    radiusInput.type = 'number'
-    radiusInput.min = '50'
-    radiusInput.max = '2000'
-    radiusInput.value = String(config.officeRadiusMeters)
 
     const shareCheck = node('input')
     shareCheck.type = 'checkbox'
     shareCheck.checked = config.shareWithFamila !== false
 
     form.append(
-      makeField('工作日加班起算时间', startInput),
-      makeField('离场防抖确认（分钟）', debounceInput),
-      makeField('双休日扣除午休（分钟）', dedInput),
-      makeField('公司 Wi-Fi 名称', wifiInput),
-      makeField('公司地理围栏半径（米）', radiusInput),
-      makeField('让 Famila 轻度感知今日上下班状态', shareCheck)
-    )
-    if (config.officeLat != null && config.officeLng != null) {
-      form.append(node('p', `已登记公司坐标：${config.officeLat}, ${config.officeLng}`, 'fm-att-hint'))
-    }
-    form.append(
+      makeField('工作日加班起算', startInput),
+      makeField('外出防抖（分钟）', debounceInput),
+      makeField('双休扣午休（分钟）', dedInput),
+      makeField('公司 Wi-Fi', wifiInput),
+      makeField('让 Famila 知道今日状态', shareCheck),
       actionBtn('保存规则', async () => {
         const startMin = parseMinuteOfDay(startInput.value)
         if (startMin == null) throw Error('请输入有效的加班起算时间')
@@ -383,47 +533,25 @@ async function mountAttendance(host, headers = {}) {
           leaveDebounceMinutes: Number(debounceInput.value) || 40,
           weekendDeductMinutes: Number(dedInput.value) || 0,
           officeWifiSsids: wifiInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-          officeRadiusMeters: Number(radiusInput.value) || 200,
           shareWithFamila: shareCheck.checked
         })
         syncNativeConfig(cfg)
         await load()
-        statusEl.textContent = '考勤规则已保存'
-      })
+        showToast('规则已保存')
+      }, 'fm-att-btn is-ghost')
     )
-    settingsDetails.append(form)
-    body.append(settingsDetails)
-
-    // 4. Recent 30 days history
-    const listWrap = node('section', null, 'fm-sect fm-att-card')
-    listWrap.append(node('h3', '近期记录（点击可微调）', 'fm-att-title'))
-    if (!days.length) {
-      listWrap.append(node('p', '还没有考勤记录，设置公司 Wi-Fi/位置或手动打一次卡即可开始统计。', 'fm-att-hint'))
-    } else {
-      for (const d of days) {
-        const item = node('details', null, 'fm-att-day')
-        const sumEl = node('summary', null, 'fm-pair')
-        const leftTxt = `${d.dayKey} ${d.effectiveDayType === 'overtime_day' ? '· 加班日' : ''}`
-        const rightTxt = `${fmtClock(d.clockIn)}–${fmtClock(d.clockOut)} · 加班 ${fmtMinutes(d.dayKey === data.todayKey ? d.liveOvertimeMinutes : d.overtimeMinutes)}`
-        sumEl.append(node('span', leftTxt), node('span', rightTxt, 'fm-att-day-meta'))
-        item.append(sumEl)
-
-        const editor = node('div', null, 'fm-att-day-edit')
-        buildDayEditor(editor, d)
-        item.append(editor)
-        listWrap.append(item)
-      }
-    }
-    body.append(listWrap)
+    settingsBody.append(form)
+    settingsFold.append(settingsBody)
+    body.append(settingsFold)
   }
 
   async function load() {
     try {
       const data = await api('?days=31')
-      statusEl.textContent = ''
+      if (statusEl.textContent === '正在读取…') statusEl.textContent = ''
       render(data)
     } catch (e) {
-      statusEl.textContent = e.message || '无法读取工时记录'
+      showToast(e.message || '无法读取工时记录', true)
     }
   }
 
