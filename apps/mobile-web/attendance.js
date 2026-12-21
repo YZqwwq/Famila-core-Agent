@@ -170,6 +170,82 @@ async function mountAttendance(host, headers = {}) {
     addRow(summaryCard, '本月累计加班', fmtMinutes(data.monthOvertimeMinutes) + (data.monthOvertimeDays ? `（${data.monthOvertimeDays} 天）` : ''))
 
     const quickRow = node('div', null, 'fm-att-actions')
+    const todayEditor = node('div', null, 'fm-att-day-edit')
+    todayEditor.hidden = true
+
+    const makeField = (label, inputEl) => {
+      const wrap = node('label', null, 'fm-att-field')
+      wrap.append(node('span', label), inputEl)
+      return wrap
+    }
+    const buildDayEditor = (targetEl, dayRec, onSaved) => {
+      const inInput = node('input')
+      inInput.type = 'time'
+      inInput.value = dayRec.clockIn ? fmtClock(dayRec.clockIn) : ''
+      const outInput = node('input')
+      outInput.type = 'time'
+      outInput.value = dayRec.clockOut ? fmtClock(dayRec.clockOut) : ''
+      const typeSelect = node('select')
+      for (const [val, label] of [
+        ['', '默认（按星期）'],
+        ['workday', `强制工作日（${fmtMinuteOfDay(config.overtimeStartMinute)} 后算加班）`],
+        ['overtime_day', '强制加班日（全天算加班）']
+      ]) {
+        const opt = node('option', label)
+        opt.value = val
+        if ((dayRec.dayTypeOverride || '') === val) opt.selected = true
+        typeSelect.append(opt)
+      }
+      const btnRow = node('div', null, 'fm-att-actions')
+      btnRow.append(
+        actionBtn('保存时间修改', async () => {
+          const patch = { dayTypeOverride: typeSelect.value || null }
+          if (inInput.value) {
+            const parsedIn = parseDayTime(dayRec.dayKey, inInput.value)
+            if (parsedIn == null) throw Error('上班时间格式无效')
+            patch.clockIn = parsedIn
+          } else if (dayRec.clockIn != null) {
+            patch.clockIn = null
+          }
+          if (outInput.value) {
+            const parsedOut = parseDayTime(dayRec.dayKey, outInput.value)
+            if (parsedOut == null) throw Error('下班时间格式无效')
+            patch.clockOut = parsedOut
+          } else if (dayRec.clockOut != null) {
+            patch.clockOut = null
+          }
+          await api('/days/' + dayRec.dayKey, patch)
+          await load()
+          statusEl.textContent = `已更新 ${dayRec.dayKey} 上下班时间`
+          if (onSaved) onSaved()
+        })
+      )
+      if (dayRec.clockOut != null) {
+        btnRow.append(
+          actionBtn('清除下班时间', async () => {
+            await api('/days/' + dayRec.dayKey, { clockOut: null })
+            await load()
+            statusEl.textContent = `已清除 ${dayRec.dayKey} 下班时间`
+            if (onSaved) onSaved()
+          }, 'fm-att-btn is-muted')
+        )
+      }
+      targetEl.append(
+        makeField('上班时间', inInput),
+        makeField('下班时间（未下班可留空）', outInput),
+        makeField('当天计费类型', typeSelect),
+        btnRow
+      )
+    }
+
+    buildDayEditor(todayEditor, today)
+    const editTodayBtn = node('button', '修改今日时间', 'fm-att-btn is-muted')
+    editTodayBtn.type = 'button'
+    editTodayBtn.onclick = () => {
+      todayEditor.hidden = !todayEditor.hidden
+      editTodayBtn.textContent = todayEditor.hidden ? '修改今日时间' : '收起修改'
+    }
+
     quickRow.append(
       actionBtn('手动打上班', async () => {
         await api('/event', { kind: 'manual_in', source: 'manual', eventAt: Date.now() })
@@ -180,16 +256,17 @@ async function mountAttendance(host, headers = {}) {
         await api('/event', { kind: 'manual_out', source: 'manual', eventAt: Date.now() })
         await load()
         statusEl.textContent = '已记录下班时间'
-      })
+      }),
+      editTodayBtn
     )
-    summaryCard.append(quickRow)
+    summaryCard.append(quickRow, todayEditor)
     body.append(summaryCard)
 
     // 2. Android native sensor & permission card
     const nativeCard = node('section', null, 'fm-sect fm-att-card')
     nativeCard.append(node('h3', '手机原生感知与校准', 'fm-att-title'))
     if (!nativeBridge) {
-      nativeCard.append(node('p', '当前在普通浏览器中打开。安装新版 Famila Android App 后，可在这里一键绑定公司 Wi-Fi、地理围栏、钱包弹起校准与实体工卡 NFC。', 'fm-att-hint'))
+      nativeCard.append(node('p', '当前在普通浏览器中打开。安装新版 Famila Android App 后，可在这里一键绑定公司 Wi-Fi、地理围栏与钱包弹起校准。', 'fm-att-hint'))
     } else if (nativeInfo) {
       const perms = nativeInfo.permissions || {}
       addRow(nativeCard, '后台考勤监测', config.enabled ? (nativeInfo.monitoringRunning ? '运行中' : '已开启（待权限）') : '未开启')
@@ -243,12 +320,6 @@ async function mountAttendance(host, headers = {}) {
           nativeBridge.requestIgnoreBatteryOptimization()
         }, 'fm-att-btn is-muted'))
       }
-      if (perms.nfcAvailable) {
-        authRow.append(actionBtn('绑定实体工卡 NFC', async () => {
-          nativeBridge.startNfcBindMode()
-          statusEl.textContent = '请把实体工卡贴到手机背面 NFC 区域…'
-        }, 'fm-att-btn is-muted'))
-      }
       if (authRow.childElementCount) nativeCard.append(authRow)
 
       if (Array.isArray(nativeInfo.installedWallets) && nativeInfo.installedWallets.length) {
@@ -261,11 +332,6 @@ async function mountAttendance(host, headers = {}) {
     const settingsDetails = node('details', null, 'fm-sect fm-att-card fm-att-fold')
     settingsDetails.append(node('summary', '考勤与联动规则设置'))
     const form = node('div', null, 'fm-att-form')
-    const makeField = (label, inputEl) => {
-      const wrap = node('label', null, 'fm-att-field')
-      wrap.append(node('span', label), inputEl)
-      return wrap
-    }
     const startInput = node('input')
     startInput.type = 'time'
     startInput.value = fmtMinuteOfDay(config.overtimeStartMinute)
@@ -308,9 +374,6 @@ async function mountAttendance(host, headers = {}) {
     if (config.officeLat != null && config.officeLng != null) {
       form.append(node('p', `已登记公司坐标：${config.officeLat}, ${config.officeLng}`, 'fm-att-hint'))
     }
-    if (config.nfcCardUids?.length) {
-      form.append(node('p', `已绑定实体工卡：${config.nfcCardUids.map((u) => '···' + u.slice(-6)).join('、')}`, 'fm-att-hint'))
-    }
     form.append(
       actionBtn('保存规则', async () => {
         const startMin = parseMinuteOfDay(startInput.value)
@@ -346,38 +409,7 @@ async function mountAttendance(host, headers = {}) {
         item.append(sumEl)
 
         const editor = node('div', null, 'fm-att-day-edit')
-        const inInput = node('input')
-        inInput.type = 'time'
-        inInput.value = d.clockIn ? fmtClock(d.clockIn) : ''
-        const outInput = node('input')
-        outInput.type = 'time'
-        outInput.value = d.clockOut ? fmtClock(d.clockOut) : ''
-        const typeSelect = node('select')
-        for (const [val, label] of [
-          ['', '默认（按星期）'],
-          ['workday', '强制工作日（17:45 后算加班）'],
-          ['overtime_day', '强制加班日（全天算加班）']
-        ]) {
-          const opt = node('option', label)
-          opt.value = val
-          if ((d.dayTypeOverride || '') === val) opt.selected = true
-          typeSelect.append(opt)
-        }
-        editor.append(
-          makeField('上班时间', inInput),
-          makeField('下班时间', outInput),
-          makeField('当天计费类型', typeSelect),
-          actionBtn('保存当天修正', async () => {
-            const patch = {
-              dayTypeOverride: typeSelect.value || null
-            }
-            if (inInput.value) patch.clockIn = parseDayTime(d.dayKey, inInput.value)
-            if (outInput.value) patch.clockOut = parseDayTime(d.dayKey, outInput.value)
-            await api('/days/' + d.dayKey, patch)
-            await load()
-            statusEl.textContent = `已更新 ${d.dayKey} 记录`
-          })
-        )
+        buildDayEditor(editor, d)
         item.append(editor)
         listWrap.append(item)
       }
