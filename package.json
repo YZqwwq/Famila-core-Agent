@@ -36,6 +36,7 @@
     "dist",
     "resources",
     "apps/mobile-web/memory.js",
+    "apps/mobile-web/attendance.js",
     "README.md",
     "docs",
     "examples",

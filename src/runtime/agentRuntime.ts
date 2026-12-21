@@ -23,6 +23,7 @@ export interface AgentRuntime {
   memory?: import('./hdsi/memoryOrganizer').MemoryOrganizer
   media?: import('./hdsi/mediaStore').MediaStore
   generatedMedia?: import('./hdsi/imageGeneration').GeneratedMediaStore
+  attendance?: import('./hdsi/attendance').AttendanceStore
   resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
   dashboardMetrics?(identity: RuntimeIdentity): Promise<import('./hdsi/dashboard').DashboardMetrics>

@@ -68,6 +68,7 @@ export type SceneActionsOptions = {
   restorationNotice?: () => string
   capabilityNotice?: () => Promise<{ text: string; ids: string[] } | null>
   acknowledgeCapabilityNotice?: (ids: string[]) => Promise<void>
+  attendanceContext?: () => Promise<string | undefined>
   onAudit?: (entry: SceneActionAudit) => void | Promise<void>
 }
 export type SceneCatalogItem = {

@@ -1,11 +1,20 @@
 package app.famila.chat;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
 import android.provider.MediaStore;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -30,7 +39,11 @@ public final class ChatActivity extends Activity {
     private File cameraFile;
     private Uri cameraUri;
     private OnBackInvokedCallback backCallback;
+    private NfcAdapter nfcAdapter;
+    private boolean nfcBindMode = false;
     private static final int PICK_IMAGES = 702;
+    private static final int REQ_LOC_FG = 703;
+    private static final int REQ_LOC_BG = 704;
 
     private void handleBackNavigation() {
         if (web == null) {
@@ -162,6 +175,8 @@ public final class ChatActivity extends Activity {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        web.addJavascriptInterface(new AttendanceBridge(this, web, origin), "FamilaNative");
+        nfcAdapter = NfcAdapter.getDefaultAdapter(this);
         updater = new AppUpdate(this, origin);
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " FamilaAndroid/ManualUpdate");
         web.setWebChromeClient(new WebChromeClient() {
@@ -312,6 +327,119 @@ public final class ChatActivity extends Activity {
         }
         web.loadUrl(origin.toString());
         updater.check(false);
+        AttendanceService.syncServiceState(this);
+    }
+
+    void requestAttendanceLocationPermissions() {
+        boolean hasFg = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (!hasFg) {
+            ArrayList<String> perms = new ArrayList<>();
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+            ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), REQ_LOC_FG);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, new String[] { Manifest.permission.ACCESS_BACKGROUND_LOCATION }, REQ_LOC_BG);
+            return;
+        }
+        AttendanceService.syncServiceState(this);
+        notifyWebAttendanceUpdated();
+    }
+
+    void enableNfcBindMode() {
+        if (nfcAdapter == null) {
+            Toast.makeText(this, "当前设备不支持 NFC", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        nfcBindMode = true;
+        Toast.makeText(this, "请将实体工卡贴近手机背面 NFC 区域", Toast.LENGTH_SHORT).show();
+    }
+
+    private void notifyWebAttendanceUpdated() {
+        if (web == null) return;
+        runOnUiThread(() -> web.evaluateJavascript("if(window.__familaOnAttendanceUpdated)window.__familaOnAttendanceUpdated()", null));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        AttendanceService.syncServiceState(this);
+        AttendanceClient.flush(this, this::notifyWebAttendanceUpdated);
+        if (nfcAdapter != null && nfcAdapter.isEnabled()) {
+            try {
+                Intent intent = new Intent(this, getClass()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0;
+                PendingIntent pi = PendingIntent.getActivity(this, 0, intent, flags);
+                nfcAdapter.enableForegroundDispatch(this, pi, null, null);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override protected void onPause() {
+        if (nfcAdapter != null) {
+            try { nfcAdapter.disableForegroundDispatch(this); } catch (Throwable ignored) {}
+        }
+        super.onPause();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (!NfcAdapter.ACTION_TAG_DISCOVERED.equals(action)
+            && !NfcAdapter.ACTION_TECH_DISCOVERED.equals(action)
+            && !NfcAdapter.ACTION_NDEF_DISCOVERED.equals(action)) return;
+        Tag tag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag.class)
+            : intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
+        if (tag == null || tag.getId() == null || tag.getId().length == 0) return;
+        StringBuilder sb = new StringBuilder();
+        for (byte b : tag.getId()) sb.append(String.format(Locale.ROOT, "%02X", b));
+        String uid = sb.toString();
+        if (nfcBindMode) {
+            nfcBindMode = false;
+            if (web != null) {
+                web.evaluateJavascript("if(window.__familaOnNfcBound)window.__familaOnNfcBound('" + uid + "')", null);
+            }
+            return;
+        }
+        AttendancePrefs prefs = new AttendancePrefs(this);
+        List<String> bound = prefs.getNfcCardUids();
+        boolean matched = false;
+        for (String item : bound) {
+            if (uid.equalsIgnoreCase(item)) { matched = true; break; }
+        }
+        if (matched) {
+            long now = System.currentTimeMillis();
+            AttendanceClient.enqueueAndFlush(
+                this,
+                AttendanceClient.buildEvent("nfc", "nfc", now, now, 0L, "badge_" + uid.substring(Math.max(0, uid.length() - 6))),
+                this::notifyWebAttendanceUpdated
+            );
+            Toast.makeText(this, "已记录实体工卡打卡", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOC_FG) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && AttendanceService.hasLocationPermission(this)
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[] { Manifest.permission.ACCESS_BACKGROUND_LOCATION }, REQ_LOC_BG);
+            } else {
+                AttendanceService.syncServiceState(this);
+                notifyWebAttendanceUpdated();
+            }
+        } else if (requestCode == REQ_LOC_BG) {
+            AttendanceService.syncServiceState(this);
+            notifyWebAttendanceUpdated();
+        }
     }
 
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {

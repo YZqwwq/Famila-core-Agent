@@ -113,6 +113,7 @@ export class SceneGateway {
   private readonly restorationNotice?: () => string
   private readonly capabilityNotice?: () => Promise<{ text: string; ids: string[] } | null>
   private readonly acknowledgeCapabilityNotice?: (ids: string[]) => Promise<void>
+  private readonly attendanceContext?: () => Promise<string | undefined>
 
   constructor(private model: { baseURL?: string; modelKey?: string; model?: string; vendor?: string }, file: string | HdsiDatabase, options: SceneActionsOptions,
     private readonly onProgress?: (batchId: string, stage: string) => void,
@@ -129,6 +130,7 @@ export class SceneGateway {
     this.restorationNotice = options.restorationNotice
     this.capabilityNotice = options.capabilityNotice
     this.acknowledgeCapabilityNotice = options.acknowledgeCapabilityNotice
+    this.attendanceContext = options.attendanceContext
     this.maxActions = options.maxActions ?? 4
     if (!Number.isInteger(this.maxActions) || this.maxActions < 1 || this.maxActions > 8) throw new Error('maxActions must be 1..8.')
     this.store = new SceneActionStore(file, options.tools, options.toolsets, options.onAudit)
@@ -355,13 +357,15 @@ export class SceneGateway {
         const recentGenerated = this.imageGen && !isSelfAwakening
           ? (await this.imageGen.store.recent(5)).filter((g: any) => g.status !== 'expired')
           : []
-        if (portrait || recalled.length || explorations.length || recentGenerated.length) {
+        const ownerSchedule = !isSelfAwakening ? await this.attendanceContext?.().catch(() => undefined) : undefined
+        if (portrait || recalled.length || explorations.length || recentGenerated.length || ownerSchedule) {
           // Keep derived material in the structured data channel, never in system instructions.
           const msg = messages.find((m: any) => m.role === 'user')
           const part = Array.isArray(msg.content) ? msg.content.find((p: any) => p.type === 'text') : null
           const data = JSON.parse(part ? part.text : msg.content)
           data.relevantEstablishedEpisodes ??= {}
           if (portrait) data.relevantEstablishedEpisodes.userPortrait = portrait
+          if (ownerSchedule) data.relevantEstablishedEpisodes.ownerSchedule = ownerSchedule
           if (recalled.length) data.relevantEstablishedEpisodes.cognition = recalled.map(item => ({
             title: item.title, summary: item.summary, appearance: item.appearance, impression: item.impression,
             update: item.update, occurredAt: item.occurredAt, stage: item.stage,

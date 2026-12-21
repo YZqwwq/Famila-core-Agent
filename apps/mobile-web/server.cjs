@@ -363,9 +363,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
-  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js')
+  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js'), attendanceJs = asset('attendance.js')
   app.get('/dashboard.css', (_, res) => res.type('text/css').send(boardCss))
   app.get('/dashboard.js', (_, res) => res.type('application/javascript').send(boardJs))
+  app.get('/attendance.js', (_, res) => res.type('application/javascript').send(attendanceJs))
   app.get('/chat.css', (_, res) => res.type('text/css').send(styles))
   app.get('/chat.js', (_, res) => res.type('application/javascript').send(client))
 
@@ -623,7 +624,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <template id="board-update">${update}</template>
       <div id="toast" class="toast" role="status" hidden></div>
     </main>`
-    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/dashboard.js" defer></script>'
+    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/attendance.js" defer></script><script src="/dashboard.js" defer></script>'
     return res.type('text/html').send(layout(body, scripts, 'page-overview'))
   })
 
@@ -674,6 +675,42 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.post('/api/memory',memoryProxy)
   app.get('/api/memory/:id',memoryProxy)
   app.get('/api/memory/images/:id',memoryProxy)
+  async function attendanceProxy(req, res) {
+    if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
+    if (legacy) return res.code(503).send({ error: 'Attendance unavailable' })
+    const route = req.routeOptions.url
+    let path = '/api/attendance'
+    let method = 'GET'
+    let body
+    if (route === '/api/attendance') {
+      const days = Number(req.query?.days)
+      path = '/api/attendance' + (Number.isInteger(days) && days >= 1 && days <= 90 ? '?days=' + days : '')
+    } else if (route === '/api/attendance/event') {
+      path = '/api/attendance/event'
+      method = 'POST'
+      body = JSON.stringify(req.body || {})
+    } else if (route === '/api/attendance/config') {
+      path = '/api/attendance/config'
+      method = 'PATCH'
+      body = JSON.stringify(req.body || {})
+    } else if (route === '/api/attendance/days/:dayKey') {
+      const dayKey = String(req.params.dayKey || '')
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return res.code(400).send({ error: '日期格式无效' })
+      path = '/api/attendance/days/' + dayKey
+      method = 'PATCH'
+      body = JSON.stringify(req.body || {})
+    }
+    try {
+      const r = await upstream(path, method === 'GET' ? { signal: AbortSignal.timeout(8000) } : { method, body, signal: AbortSignal.timeout(8000) }, req.identity)
+      return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+    } catch {
+      return res.code(503).send({ error: '考勤服务暂不可用' })
+    }
+  }
+  app.get('/api/attendance', attendanceProxy)
+  app.post('/api/attendance/event', attendanceProxy)
+  app.post('/api/attendance/config', attendanceProxy)
+  app.post('/api/attendance/days/:dayKey', attendanceProxy)
   app.get('/api/documents/:id', async(req,res)=>{
     if (!/^doc_[a-f0-9]{32}$/.test(req.params.id)) return res.code(404).send()
     const response = await upstream('/api/documents/'+req.params.id, {}, req.identity)

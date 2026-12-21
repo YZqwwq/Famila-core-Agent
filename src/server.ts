@@ -103,6 +103,30 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if(action==='reflect')return memory.run(true)
     return memory.store.manage(action,id,version,value)
   })
+  const attendanceFor = async (req: Parameters<typeof runtimeFor>[0]) => {
+    if (!hasIdentityHeaders(req.headers)) throw Object.assign(Error('Explicit identity required'), { statusCode: 400 })
+    const { identity, target } = await runtimeFor(req)
+    if (identity.role !== 'owner' || identity.userId !== 'yz') throw Object.assign(Error('Owner only'), { statusCode: 403 })
+    if (!target.attendance || !target.attendance.owner) throw Object.assign(Error('Attendance unavailable'), { statusCode: 503 })
+    return target.attendance
+  }
+  app.get<{ Querystring: { days?: string } }>('/api/attendance', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const days = req.query?.days ? Number(req.query.days) : 31
+    return (await attendanceFor(req)).overview(days)
+  })
+  app.post<{ Body: import('./runtime/hdsi/attendance').AttendanceEventInput }>('/api/attendance/event', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await attendanceFor(req)).recordEvent(req.body)
+  })
+  app.patch<{ Body: Partial<import('./runtime/hdsi/attendance').AttendanceConfig> }>('/api/attendance/config', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await attendanceFor(req)).updateConfig(req.body ?? {})
+  })
+  app.patch<{ Params: { dayKey: string }; Body: { clockIn?: number | null; clockOut?: number | null; dayTypeOverride?: 'workday' | 'overtime_day' | null; note?: string } }>('/api/attendance/days/:dayKey', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await attendanceFor(req)).updateDay(req.params.dayKey, req.body ?? {})
+  })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})
     const {target}=await runtimeFor(req)

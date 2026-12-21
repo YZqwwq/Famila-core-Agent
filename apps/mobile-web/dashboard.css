@@ -756,3 +756,100 @@ body.page-overview {
 #board-screen .fm-budget-note.is-error {
   color: var(--error);
 }
+#board-screen .fm-att-status {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--violet);
+  min-height: 18px;
+}
+#board-screen .fm-att-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#board-screen .fm-att-card {
+  padding: 12px 0;
+}
+#board-screen .fm-att-head {
+  padding-bottom: 8px;
+  align-items: center;
+}
+#board-screen .fm-att-tag {
+  font-size: 12px;
+  color: var(--weak);
+}
+#board-screen .fm-att-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--ink);
+}
+#board-screen .fm-att-hint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--weak);
+}
+#board-screen .fm-att-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+#board-screen .fm-att-btn {
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--violet);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-height: 36px;
+}
+#board-screen .fm-att-btn.is-muted {
+  color: var(--ink);
+}
+#board-screen .fm-att-fold > summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 540;
+  padding: 4px 0;
+}
+#board-screen .fm-att-form,
+#board-screen .fm-att-day-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+#board-screen .fm-att-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink);
+}
+#board-screen .fm-att-field input:not([type='checkbox']),
+#board-screen .fm-att-field select {
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 14px;
+  color: inherit;
+  background: var(--surface);
+  min-width: 130px;
+}
+#board-screen .fm-att-day {
+  border-top: 1px solid var(--hair);
+  padding: 8px 0;
+}
+#board-screen .fm-att-day > summary {
+  cursor: pointer;
+  font-size: 14px;
+  min-height: 34px;
+  align-items: center;
+}
+#board-screen .fm-att-day-meta {
+  font-size: 12px;
+  color: var(--weak);
+}

@@ -58,6 +58,8 @@ export { GeneratedMediaStore, BackgroundImageGenerator, resolveImageGenConfig, c
 import { BackgroundImageGenerator, GeneratedMediaStore, resolveImageGenConfig, DEFAULT_GEMINI_IMAGE_GEN_BASE_URL, DEFAULT_GEMINI_IMAGE_GEN_MODEL, DEFAULT_GEMINI_IMAGE_GEN_PRECISION_MODEL, DEFAULT_IMAGE_GEN_BASE_URL, DEFAULT_IMAGE_GEN_MODEL, DEFAULT_IMAGE_GEN_PRECISION_MODEL, type ImageGenConfig, type ImageGenProviderFn } from './imageGeneration'
 export { CapabilityNoticeStore, loadCapabilityUpdates, DEFAULT_CAPABILITY_UPDATES_PATH, type CapabilityUpdateEntry, type PendingCapabilityNotice } from './capabilityUpdates'
 import { CapabilityNoticeStore } from './capabilityUpdates'
+export { AttendanceStore, attendanceDayKey, defaultDayTypeForKey, computeDurations, DEFAULT_ATTENDANCE_CONFIG, type AttendanceConfig, type AttendanceDayRecord, type AttendanceOverview } from './attendance'
+import { AttendanceStore } from './attendance'
 export type HdsiExecutionOptions = {
   mediaRoot?: string
   mediaUserId?: string
@@ -145,6 +147,7 @@ export class HdsiRuntime implements AgentRuntime {
   documents?: DocumentStore
   media?: MediaStore
   generatedMedia?: GeneratedMediaStore
+  attendance?: AttendanceStore
   private imageGen?: BackgroundImageGenerator
   private capabilityNotices?: CapabilityNoticeStore
   private incidents?: IncidentLog
@@ -244,6 +247,10 @@ export class HdsiRuntime implements AgentRuntime {
         if(userId==='yz' && (process.env.FAMILA_STICKERS ?? (stage?'1':'0')) === '1'){
           this.stickers=new StickerStore(this.db,resolve(root,'stickers'),this.media,!!stage,this.generatedMedia)
           await this.stickers.initialize()
+        }
+        if (userId === 'yz') {
+          this.attendance = new AttendanceStore(this.db, true)
+          await this.attendance.initialize()
         }
         this.documents = new DocumentStore(this.db)
         await this.documents.initialize()
@@ -472,6 +479,7 @@ export class HdsiRuntime implements AgentRuntime {
           restorationNotice: () => this.selfPersona?.restorationNotice() ?? '',
           capabilityNotice: () => this.capabilityNotices!.pendingNotice(),
           acknowledgeCapabilityNotice: ids => this.capabilityNotices!.markSeen(ids),
+          attendanceContext: () => this.attendance?.contextLine() ?? Promise.resolve(undefined),
           onAudit: async entry => {
             await prevAudit?.(entry)
             const statusLabel = entry.status === 'completed' ? '成功' : (entry.status === 'unknown' ? '结果未知' : '失败')
