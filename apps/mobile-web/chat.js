@@ -29,15 +29,17 @@ const TASK_STATUS_LABELS = {
   failed: '已失败',
   cancelled: '已取消',
 }
-// Suppress native Android WebView text selection & system context menu everywhere
-// except inside explicit editable inputs, the opt-in partial-selection sheet, or desktop shell.
+// Suppress native Android WebView text selection & system context menu on touch devices,
+// while keeping natural mouse text selection on desktop browsers and Famila Desktop.
 const isDesktopShell = typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke)
+const isFinePointer = typeof window !== 'undefined' && Boolean(window.matchMedia && window.matchMedia('(pointer: fine)').matches)
+const allowNativeSelection = isDesktopShell || (isFinePointer && !/FamilaAndroid\//.test(navigator.userAgent || ''))
 const isSelectableTarget = target => Boolean(target && target.closest && target.closest('input, textarea, .selectable-text'))
 document.addEventListener('contextmenu', event => {
-  if (!isDesktopShell && !isSelectableTarget(event.target)) event.preventDefault()
+  if (!allowNativeSelection && !isSelectableTarget(event.target)) event.preventDefault()
 })
 document.addEventListener('selectstart', event => {
-  if (!isDesktopShell && !isSelectableTarget(event.target)) event.preventDefault()
+  if (!allowNativeSelection && !isSelectableTarget(event.target)) event.preventDefault()
 })
 
 function formatClock(ms) {
@@ -1063,6 +1065,24 @@ if (byId('compose')) {
   const taskDrawer = byId('task-drawer')
   const taskDrawerTitle = byId('task-drawer-title')
   const taskDrawerBody = byId('task-drawer-body')
+  const sidebarToggle = byId('sidebar-toggle')
+  const sidebarPresenceDot = byId('sidebar-presence-dot')
+  const sidebarActivityEl = byId('sidebar-activity')
+  const sidebarTaskBody = byId('sidebar-task-body')
+  const sidebarFoot = byId('sidebar-foot')
+  if (sidebarToggle) {
+    const sbKey = 'famila-sidebar-collapsed'
+    const applySidebar = collapsed => {
+      document.body.classList.toggle('sidebar-collapsed', collapsed)
+      sidebarToggle.setAttribute('aria-expanded', String(!collapsed))
+    }
+    try { applySidebar(localStorage.getItem(sbKey) === '1') } catch {}
+    sidebarToggle.onclick = () => {
+      const next = !document.body.classList.contains('sidebar-collapsed')
+      applySidebar(next)
+      try { localStorage.setItem(sbKey, next ? '1' : '0') } catch {}
+    }
+  }
   const toggleTaskDrawer = forceOpen => {
     if (!taskPill || !taskDrawer) return
     const nextHidden = forceOpen === true ? false : !taskDrawer.hidden
@@ -1192,6 +1212,38 @@ if (byId('compose')) {
       appendTaskItems(active, '')
     }
     if (recent.length) appendTaskItems(recent, '最近结束')
+
+    if (sidebarTaskBody) {
+      sidebarTaskBody.replaceChildren()
+      const preview = active.length ? active.slice(0, 3) : recent.slice(0, 2)
+      if (!agentOnline) {
+        const p = document.createElement('p')
+        p.className = 'sidebar-task-empty'
+        p.textContent = '服务暂不可用'
+        sidebarTaskBody.append(p)
+      } else if (!preview.length) {
+        const p = document.createElement('p')
+        p.className = 'sidebar-task-empty'
+        p.textContent = '当前没有进行中的任务'
+        sidebarTaskBody.append(p)
+      } else {
+        for (const task of preview) {
+          const item = document.createElement('a')
+          item.className = 'sidebar-task-card task-' + task.status
+          item.href = '/dashboard#tasks'
+          const title = document.createElement('span')
+          title.className = 'sidebar-task-title'
+          title.textContent = cleanTaskTitle(task.instruction, task.id)
+          const meta = document.createElement('span')
+          meta.className = 'sidebar-task-meta'
+          const label = TASK_STATUS_LABELS[task.status] || task.status
+          const clock = task.updatedAt ? ' · ' + formatClock(task.updatedAt) : ''
+          meta.textContent = label + clock
+          item.append(title, meta)
+          sidebarTaskBody.append(item)
+        }
+      }
+    }
   }
 
   let activityTimer = null
@@ -1246,9 +1298,14 @@ if (byId('compose')) {
           }
         }
         if (presenceDot) presenceDot.className = 'presence-dot ' + stateKind
+        if (sidebarPresenceDot) sidebarPresenceDot.className = 'presence-dot ' + stateKind
         if (activityEl) {
           activityEl.textContent = subtitle
           activityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
+        }
+        if (sidebarActivityEl) {
+          sidebarActivityEl.textContent = subtitle
+          sidebarActivityEl.className = 'activity ' + (stateKind === 'online' ? '' : stateKind)
         }
         if (processingNow) {
           wasProcessing = true
@@ -1844,9 +1901,11 @@ if (byId('compose')) {
       if (!info) return
       pinned = Boolean(info.alwaysOnTop)
       syncDesktopUi()
-      hint.textContent = info.platform === 'macos'
+      const tip = info.platform === 'macos'
         ? '⌥Space 呼出 · ⌘⇧S 截屏'
         : 'Alt+Space 呼出 · Ctrl+Shift+S 截屏'
+      hint.textContent = tip
+      if (sidebarFoot) sidebarFoot.textContent = '桌面端已连接 · ' + tip
     }).catch(() => {})
 
     void listen('famila-quick-screenshot', () => void triggerQuickScreenshot())

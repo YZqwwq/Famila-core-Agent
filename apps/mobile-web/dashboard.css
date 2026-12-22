@@ -1129,3 +1129,46 @@ body.page-overview {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Widescreen Desktop Adaptive Layout for Dashboard, Memory, Persona & Attendance */
+@media (min-width: 860px) {
+  #dashboard {
+    max-width: min(980px, calc(100vw - 48px));
+    padding: 12px 24px 56px;
+  }
+  #board-screen {
+    --padding: 28px;
+  }
+  #board-screen .fm-nav {
+    height: 60px;
+    border-bottom: 1px solid var(--hair);
+    margin-bottom: 8px;
+  }
+  #board-screen .fm-nav a[href='/'] {
+    padding: 0 14px;
+    height: 34px;
+    border-radius: 999px;
+    background: var(--quiet);
+    color: var(--ink);
+    font-weight: 560;
+  }
+  #board-screen .fm-nav a[href='/']:hover {
+    background: var(--hair);
+  }
+  #board-screen .fm-bigchart {
+    height: 185px;
+  }
+  #board-screen .fm-per-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  #board-screen .fm-per-picker {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 10px;
+  }
+  #board-screen .fm-per-thumb {
+    width: 82px;
+    height: 82px;
+  }
+}
