@@ -408,12 +408,14 @@ export class HdsiRuntime implements AgentRuntime {
           await this.cognition.initialize()
           actions = { ...actions, tools: [...(actions.tools ?? []), ...this.cognition.tools()] }
         }
-        this.characterCard = new CharacterCardStore(
-          this.db,
-          memoryAssets,
-          this.execution.storyDefaults ?? defaultOwnerStory
-        )
-        await this.characterCard.initialize()
+        if (this.isDirectMode()) {
+          this.characterCard = new CharacterCardStore(
+            this.db,
+            memoryAssets,
+            this.execution.storyDefaults ?? defaultOwnerStory
+          )
+          await this.characterCard.initialize()
+        }
         const provider = actions.tools?.find(t => t.name === '搜索公开信息' && t.readOnly)
         if (provider && this.tasks) {
           this.search = new BackgroundSearch(this.db, this.tasks, provider,()=>this.operations.networkPaused)
@@ -590,7 +592,7 @@ export class HdsiRuntime implements AgentRuntime {
             db: this.db,
             postgres: !!this.execution.databaseStage,
             pool: this.modelPool,
-            characterCard: this.characterCard,
+            characterCard: this.characterCard!,
             actionsOptions: actions,
             contextBudget: this.contextBudget,
             operations: this.operations,
@@ -1022,8 +1024,12 @@ export class HdsiRuntime implements AgentRuntime {
           batch.events.length > 0 &&
           batch.events.every(e => e.type !== 'user_message') &&
           batch.events.some(e => e.source !== 'self_awakening')
+        const retryableReceipts = batch.events.filter(
+          e => e.type !== 'user_message' && e.source !== 'self_awakening' && (e.receiptRetries ?? 0) < 2
+        )
         const retryKey = nonUserOnly ? batch.events.map(e => e.id).sort().join(',') : ''
         let nextDelay = 0
+        let partialRetriedIds: Set<string> | undefined
 
         if (errorMsg && nonUserOnly) {
           const attempts = Math.max(...batch.events.map(e => e.receiptRetries ?? 0))
@@ -1073,6 +1079,13 @@ export class HdsiRuntime implements AgentRuntime {
             modelFrom: activeProvider?.model ?? null,
             relatedId: batch.id
           })
+          // If a mixed batch failed, requeue eligible non-user receipts so background deliverables retry independently.
+          if (retryableReceipts.length > 0) {
+            const attempts = Math.max(...retryableReceipts.map(e => e.receiptRetries ?? 0))
+            nextDelay = attempts === 0 ? 5000 : 25000
+            partialRetriedIds = new Set(retryableReceipts.map(e => e.id))
+            for (const event of retryableReceipts) this.pending.add(event.id)
+          }
         } else if (retryKey) {
           const hadRetry = batch.events.some(e => e.receiptRetries)
           if (hadRetry) void this.incidents?.markRecoveredByRelated(retryKey, 'subagent_receipt')
@@ -1081,7 +1094,7 @@ export class HdsiRuntime implements AgentRuntime {
 
         // Only run error settlement separately (successful batches already settled atomically inside runBatch).
         if (errorMsg) {
-          await this.pool!.settle(batch, errorMsg, async query => {
+          const logError = async (query: import('./hdsiDatabase').Query) => {
             await this.activity?.record(
               {
                 kind: 'scene_commit',
@@ -1097,12 +1110,18 @@ export class HdsiRuntime implements AgentRuntime {
               { scriptEntryId: null, replied: false, scriptPreview: '', batchId: batch.id, error: errorMsg, mixed },
               query
             )
-          })
+          }
+          if (partialRetriedIds && partialRetriedIds.size > 0) {
+            await this.pool!.settlePartialRetry(batch, errorMsg, partialRetriedIds, logError)
+          } else {
+            await this.pool!.settle(batch, errorMsg, logError)
+          }
         }
 
         if (result && result.bubbles.length > 0) this.wakeDeliveryReaders()
         this.lastReceipt.settledAt = Date.now()
         for (const event of batch.events) {
+          if (partialRetriedIds?.has(event.id)) continue
           if (errorMsg) this.failRequest(event.id, new Error(errorMsg))
           else await this.finish(event.id)
         }

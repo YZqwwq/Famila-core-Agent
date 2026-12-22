@@ -329,7 +329,7 @@ async function mountAttendance(host, headers = {}) {
       ctaRow.append(
         actionBtn('现在打上班', async () => {
           pendingManualInId = pendingManualInId || makeEventId('manual_in')
-          await api('/event', { eventId: pendingManualInId, kind: 'manual_in', source: 'manual', eventAt: Date.now() })
+          await api('/event', { id: pendingManualInId, kind: 'manual_in', source: 'manual', eventAt: Date.now() })
           pendingManualInId = null
           await load()
           showToast('已记录上班时间')
@@ -339,7 +339,7 @@ async function mountAttendance(host, headers = {}) {
       ctaRow.append(
         actionBtn('现在打下班', async () => {
           pendingManualOutId = pendingManualOutId || makeEventId('manual_out')
-          await api('/event', { eventId: pendingManualOutId, kind: 'manual_out', source: 'manual', eventAt: Date.now() })
+          await api('/event', { id: pendingManualOutId, kind: 'manual_out', source: 'manual', eventAt: Date.now() })
           pendingManualOutId = null
           await load()
           showToast('已记录下班时间')

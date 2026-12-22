@@ -200,20 +200,33 @@ export class MemoryOrganizer {
           }
           const lastBatch = parseMeta(rows.at(-1))?.eventBatchId
           if (lastBatch) {
-            const extra = this.directMode
-              ? await this.db.all(
-                  `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
-                   WHERE id>? ORDER BY id LIMIT 30`,
-                  Number(rows.at(-1).id)
-                )
-              : await this.db.all(
-                  `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
-                  WHERE id>? ORDER BY id LIMIT 30`,
-                  Number(rows.at(-1).id)
-                )
-            for (const ex of extra) {
-              if (parseMeta(ex)?.eventBatchId === lastBatch) rows.push(ex)
-              else break
+            // Pull all remaining entries of the trailing batch (bounded at 200 extra rows) so extreme batches never drop their reply.
+            let fetchedExtra = 0
+            while (fetchedExtra < 200) {
+              const tailId = Number(rows.at(-1).id)
+              const extra = this.directMode
+                ? await this.db.all(
+                    `SELECT id, kind, content, occurred_at AS "occurredAt", metadata_json AS metadata FROM famila_dialogue_log
+                     WHERE id>? ORDER BY id LIMIT 30`,
+                    tailId
+                  )
+                : await this.db.all(
+                    `SELECT id,kind,content,"occurredAt",metadata FROM interlude_script_entry
+                    WHERE id>? ORDER BY id LIMIT 30`,
+                    tailId
+                  )
+              if (!extra.length) break
+              let hitDifferent = false
+              for (const ex of extra) {
+                if (parseMeta(ex)?.eventBatchId === lastBatch) {
+                  rows.push(ex)
+                  fetchedExtra++
+                } else {
+                  hitDifferent = true
+                  break
+                }
+              }
+              if (hitDifferent) break
             }
           } else if (rows.at(-1)?.kind === 'user-message' && rows.some((r) => r.kind !== 'user-message')) {
             while (rows.at(-1)?.kind === 'user-message') rows.pop()

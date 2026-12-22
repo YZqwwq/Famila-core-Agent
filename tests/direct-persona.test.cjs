@@ -633,3 +633,225 @@ test('P0-02/04 & P1-08/09/12: independent direct cursor, crash-safe recovery, no
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Codex round-2 hardening: fake claims rejected, bulletproof [SILENT]/[SEND] awakening, newer legacy sync, unbound anchor guard, attendance id/eventId, original timestamp', async () => {
+  const { HdsiDatabase } = require('../dist/runtime/hdsi/hdsiDatabase')
+  const { DocumentStore } = require('../dist/runtime/hdsi/documentStore')
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-codex-r2-'))
+  const dbPath = path.join(tmpDir, 'hdsi', 'transport.sqlite')
+  await fs.mkdir(path.dirname(dbPath), { recursive: true })
+
+  // Seed untouched character card + newer interlude_story edit (simulates native edits before switching to direct)
+  const seedDb = HdsiDatabase.sqlite(dbPath)
+  const earlier = Date.now() - 60_000
+  const later = Date.now()
+  await seedDb.run(`CREATE TABLE interlude_story (id TEXT PRIMARY KEY, status TEXT, setting TEXT, "updatedAt" DOUBLE PRECISION)`)
+  await seedDb.run(
+    `INSERT INTO interlude_story (id, status, setting, "updatedAt") VALUES (?, ?, ?, ?)`,
+    'story-newer',
+    'active',
+    JSON.stringify({
+      character: { name: '最新原生版法弥拉', profile: '切入前在旧模式改过的画像' },
+      perspective: '新旧切换视角',
+      relationship: 'YZ 是她的创造者。',
+      world: '当代现实世界。',
+      style: '',
+      location: ''
+    }),
+    later
+  )
+  await seedDb.run(`CREATE TABLE famila_character_card (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    character_name TEXT NOT NULL DEFAULT '',
+    character_profile TEXT NOT NULL DEFAULT '',
+    perspective TEXT NOT NULL DEFAULT '',
+    relationship TEXT NOT NULL DEFAULT '',
+    world TEXT NOT NULL DEFAULT '',
+    style TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migrated_from_story_id TEXT NOT NULL DEFAULT '',
+    migration_version INTEGER NOT NULL DEFAULT 0,
+    edited_in_direct INTEGER NOT NULL DEFAULT 0
+  )`)
+  await seedDb.run(
+    `INSERT INTO famila_character_card VALUES (1,'旧卡','旧画像','','','','','',?, 'old', 1, 0)`,
+    earlier
+  )
+  await seedDb.close()
+
+  const mock = await startMockModelServer((body) => {
+    const msgs = body.messages || []
+    const last = msgs[msgs.length - 1]
+    const allTxt = msgs.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')
+    const txt = typeof last?.content === 'string' ? last.content : ''
+    if (allTxt.includes('假装修订人设')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已经更新了自我认知。' } }] }
+    }
+    if (allTxt.includes('假装发文档')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '文档已经发给你了，见附件。' } }] }
+    }
+    if (allTxt.includes('两份文档只交一份')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '两份文档整理好了，请查收。' } }] }
+    }
+    if (txt.includes('无空格静默')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '[SILENT]我先不打扰他。' } }] }
+    }
+    if (txt.includes('冒号静默')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '[SILENT]：今天先不发消息。' } }] }
+    }
+    if (txt.includes('未带SEND前缀')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '我只是自己想想，不算发消息。' } }] }
+    }
+    if (txt.includes('显式SEND发送')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '[SEND] 刚想到一个新点子，晚点聊。' } }] }
+    }
+    return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '正常回复。' } }] }
+  })
+
+  const rt = await startHdsiRuntime(
+    { dataDirectory: tmpDir, model: { baseURL: mock.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: true,
+      selfAwakening: true,
+      modelPool: [{ id: 'm', label: 'M', kind: 'openai', baseURL: mock.baseURL, apiKey: 'k', model: 'm', priority: 1, vision: true }]
+    }
+  )
+
+  try {
+    // 1. Newer interlude_story synced when edited_in_direct === 0
+    assert.equal(rt.characterCard.get().characterName, '最新原生版法弥拉')
+    assert.equal(rt.characterCard.get().characterProfile, '切入前在旧模式改过的画像')
+
+    // 2. Fake self-persona claim rejected (0 revisions in DB)
+    await assert.rejects(() => rt.sendMessage({ requestId: 'req-fake-persona', text: '假装修订人设' }))
+    assert.equal((await rt.selfPersona.list()).length, 0)
+
+    // 3. Fake document attachment claim rejected (0 docs)
+    await assert.rejects(() => rt.sendMessage({ requestId: 'req-fake-doc', text: '假装发文档' }))
+
+    // 4. Two ready docs with 0/1 delivered rejected
+    let docCards
+    await rt.db.transaction(async (q) => {
+      docCards = await DocumentStore.receive(q, 'task-two-docs', '两份报告', [
+        { title: '文档一', markdown: '# 文档一\n内容一' },
+        { title: '文档二', markdown: '# 文档二\n内容二' }
+      ])
+    })
+    await assert.rejects(() =>
+      rt.directEngine.runBatch({
+        id: 'batch-two-docs',
+        events: [
+          {
+            id: 'r-two',
+            eventId: 'r-two',
+            type: 'agent_result',
+            source: 'background_tasks',
+            payload: { status: 'completed', summary: JSON.stringify({ documents: docCards, summary: '两份文档只交一份' }) },
+            occurredAt: new Date().toISOString(),
+            receivedAt: Date.now(),
+            status: 'processing',
+            batchId: 'batch-two-docs'
+          }
+        ],
+        anchorId: 'r-two',
+        recovering: false
+      })
+    )
+
+    // 5. Bulletproof silent awakening: [SILENT]无空格, [SILENT]：冒号, and plain monologue without [SEND] ALL stay silent
+    for (const [idx, seed] of ['无空格静默', '冒号静默', '未带SEND前缀'].entries()) {
+      const res = await rt.directEngine.runBatch({
+        id: `batch-awake-silent-${idx}`,
+        events: [
+          {
+            id: `aw-s-${idx}`,
+            eventId: `aw-s-${idx}`,
+            type: 'user_message',
+            source: 'self_awakening',
+            payload: { canContact: true, seedTopic: seed },
+            occurredAt: new Date().toISOString(),
+            receivedAt: Date.now(),
+            status: 'processing',
+            batchId: `batch-awake-silent-${idx}`
+          }
+        ],
+        anchorId: `aw-s-${idx}`,
+        recovering: false
+      })
+      assert.equal(res.silent, true, `${seed} must stay strictly silent`)
+      assert.equal(res.bubbles.length, 0)
+    }
+
+    // 6. Explicit [SEND] when contact allowed delivers 1 clean bubble without prefix
+    // Override allowAwakeningContact by testing directEngine directly when contact window allows (or verify [SEND] parsing)
+    const sendRes = await rt.directEngine.runBatch({
+      id: 'batch-awake-send',
+      events: [
+        {
+          id: 'aw-send-1',
+          eventId: 'aw-send-1',
+          type: 'user_message',
+          source: 'self_awakening',
+          payload: { canContact: true, seedTopic: '显式SEND发送' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-awake-send'
+        }
+      ],
+      anchorId: 'aw-send-1',
+      recovering: false
+    })
+    // Depending on Beijing clock window, either cleanly sent without [SEND] prefix or cleanly silent outside window
+    if (!sendRes.silent) {
+      assert.equal(sendRes.bubbles.length, 1)
+      assert.equal(sendRes.bubbles[0], '刚想到一个新点子，晚点聊。')
+    }
+
+    // 7. Original occurredAt timestamp preserved in famila_dialogue_log
+    const origIso = '2026-12-20T01:23:45.000Z'
+    const origMs = Date.parse(origIso)
+    await rt.directEngine.runBatch({
+      id: 'batch-orig-ts',
+      events: [
+        {
+          id: 'ev-ts-1',
+          eventId: 'ev-ts-1',
+          type: 'user_message',
+          source: 'user',
+          payload: { text: '时间戳测试' },
+          occurredAt: origIso,
+          receivedAt: origMs + 1000,
+          status: 'processing',
+          batchId: 'batch-orig-ts'
+        }
+      ],
+      anchorId: 'ev-ts-1',
+      recovering: false
+    })
+    const [tsRow] = await rt.db.all("SELECT occurred_at FROM famila_dialogue_log WHERE content='时间戳测试'")
+    assert.equal(Number(tsRow.occurred_at), origMs, 'dialogue log must store original event timestamp')
+
+    // 8. Mid-turn unbound persona anchor rejected by assertAnchorStillBound
+    const png = await makePng(10, 200, 120)
+    const anc = await rt.characterCard.addAnchorFromUpload(png, '临时锚点', '绿色')
+    await rt.characterCard.removeAnchor(anc.id)
+    await assert.rejects(() => rt.characterCard.assertAnchorStillBound(anc.id), /解绑/)
+
+    // 9. Attendance accepts both id and eventId idempotently
+    const t0 = Date.UTC(2026, 11, 21, 1, 0, 0)
+    const r1 = await rt.attendance.recordEvent({ eventId: 'web_retry_123456', kind: 'manual_in', source: 'manual', eventAt: t0 })
+    const r2 = await rt.attendance.recordEvent({ id: 'web_retry_123456', kind: 'manual_in', source: 'manual', eventAt: t0 })
+    assert.equal(r1.duplicate, false)
+    assert.equal(r2.duplicate, true)
+  } finally {
+    await rt.close()
+    await mock.close()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

@@ -11,12 +11,47 @@ import { GENERATED_IMAGE_ID_RE, type BackgroundImageGenerator, type GeneratedIma
 import type { MediaStore } from './mediaStore'
 import type { ModelProviderPool, ModelPoolResponse } from './modelPool'
 import { ActivitySuspended, normalized, type RuntimeOperations } from './runtimeOperations'
-import { SceneActionStore, type SceneActionsOptions } from './sceneActions'
+import { claimsWrite, SceneActionStore, type SceneActionsOptions } from './sceneActions'
 import { claimsPermanentImage, type DeliveryMeta } from './sceneGateway'
 import type { StickerStore } from './stickerStore'
 
 function payloadObj(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+}
+
+function eventTimestampMs(ev: { occurredAt?: unknown; receivedAt?: unknown }, fallback: number): number {
+  if (typeof ev.occurredAt === 'number' && Number.isFinite(ev.occurredAt)) return ev.occurredAt
+  if (typeof ev.occurredAt === 'string' && ev.occurredAt.trim()) {
+    const parsed = Date.parse(ev.occurredAt)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  if (typeof ev.receivedAt === 'number' && Number.isFinite(ev.receivedAt)) return ev.receivedAt
+  return fallback
+}
+
+function claimsDocumentDelivery(reply: string): boolean {
+  return claimsWrite(
+    reply,
+    /(?:文档|报告|资料|附件)(?:卡片)?(?:已经|已)?(?:附上|发给你|发过去|发送|整理好|交付|见附件)|(?:已经|已)?(?:发给你|附上|发过去).{0,8}(?:文档|报告|资料|附件)|(?:请查收文档|见文档卡片|见附件)/
+  )
+}
+
+function claimsMultipleDocs(reply: string): boolean {
+  return claimsWrite(
+    reply,
+    /(?:两份|两篇|2份|2篇|这两份|这两篇).{0,10}(?:文档|报告|资料)|(?:文档|报告|资料).{0,8}(?:两份|两篇|2份|2篇).{0,8}(?:已|整理好|发|附|交付)/
+  )
+}
+
+function claimsImageDelivery(reply: string): boolean {
+  return claimsWrite(
+    reply,
+    /(?:画好了|图已经|图片已经|刚画的图|头像已经).{0,8}(?:发给你|附上|发过去|送过去)/
+  )
+}
+
+function claimsStickerDelivery(reply: string): boolean {
+  return /\[表情包\]/.test(reply) || claimsWrite(reply, /(?:发给你|发了|附上)(?:一张|个)?表情包/)
 }
 
 const INTERNAL_ID_LEAK_RE =
@@ -68,6 +103,11 @@ function extractReceiptDocIds(batch: EventBatch): string[] {
     if (ev.type !== 'agent_result' && ev.type !== 'tool_result') continue
     const p = payloadObj(ev.payload)
     if (p.status && p.status !== 'completed') continue
+    if (Array.isArray(p.documents)) {
+      for (const doc of p.documents as any[]) {
+        if (doc && typeof doc.id === 'string') seen.add(doc.id)
+      }
+    }
     const summary = typeof p.summary === 'string' ? p.summary : ''
     if (!summary) continue
     try {
@@ -88,6 +128,11 @@ function extractReceiptImageIds(batch: EventBatch): string[] {
     if (ev.type !== 'agent_result' && ev.type !== 'tool_result') continue
     const p = payloadObj(ev.payload)
     if (p.status && p.status !== 'completed') continue
+    if (Array.isArray(p.generatedImages)) {
+      for (const img of p.generatedImages as any[]) {
+        if (img && typeof img.id === 'string' && GENERATED_IMAGE_ID_RE.test(img.id)) seen.add(img.id)
+      }
+    }
     const summary = typeof p.summary === 'string' ? p.summary : ''
     if (!summary) continue
     try {
@@ -447,10 +492,10 @@ export class DirectChatEngine {
         cardPrompt,
         `当前时间：${formatBeijingNow(startedBatchAt)}。`,
         isSelfAwakening
-          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；不需要联系对方时请直接输出 [SILENT] 结束。' +
+          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；默认保持静默，直接回复 [SILENT] 即可结束。' +
             (canContact()
-              ? '只有在你真的有具体想分享或想问 YZ 的事时，才直接输出一条简短自然的消息（80字内，不要带 [SILENT]）发给他。'
-              : '本次保持静默思考，请勿发消息，最终直接输出 [SILENT]。')
+              ? '只有当你明确决定此刻要发一条聊天消息给 YZ 时，才必须在回复最开头写 [SEND] 紧跟消息正文（80字内）；没有 [SEND] 前缀的任何内容都不会发给对方。'
+              : '本次保持静默思考，请勿发消息，直接回复 [SILENT]。')
           : '【对话方式】像真实聊天一样自然交流，不需要写第三人称旁白、舞台动作或剧本。默认发一条自然回复；只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。严禁向对方说出任何内部编号（如 self_ref_、refpic_、pimg_、memimg_、genimg_、doc_、img_）或工具名。'
       ]
 
@@ -902,11 +947,11 @@ export class DirectChatEngine {
       let httpFailoverFrom: { model?: string; reason?: string } | undefined
       let sawVisionFallback = false
       let retriedWithoutMaxTokens = false
-      let claimCheckCount = 0
-      let deliveryCheckRetried = false
+      let guardRetries = 0
+      const observations: Array<{ tool: string; result: unknown }> = []
       const limitReached = new Error('Daily exploration budget exhausted')
 
-      for (let round = 0; round < this.maxActions + 4; round++) {
+      for (let round = 0; round < this.maxActions + 5; round++) {
         this.deps.onProgress?.(batch.id, 'model_request')
         // Once tool budget is exhausted, disable tools so the model cleanly finishes its reply in 1 closing turn.
         const budgetExhausted = actions >= this.maxActions
@@ -972,37 +1017,68 @@ export class DirectChatEngine {
         const text = typeof msg?.content === 'string' ? msg.content : ''
 
         if (toolCalls.length === 0) {
-          // Enforce pending ready document / generated image delivery decision before committing
+          let guardError: string | undefined
+
+          // 1. Enforce pending ready document / generated image delivery decision before committing
           if (!isSelfAwakening && (pendingDocs.length > 0 || pendingImages.length > 0)) {
-            if (!deliveryCheckRetried) {
-              deliveryCheckRetried = true
-              const hints: string[] = []
-              if (pendingDocs.length) hints.push(`待交付文档：${pendingDocs.map((d) => d.id).join('、')}（请调用 deliver_document）`)
-              if (pendingImages.length) {
-                hints.push(
-                  `待处理生成图：${pendingImages.map((c) => c.id).join('、')}（满意请调用 deliver_image，不合适请调用 discard_image）`
-                )
-              }
-              messages.push(assistantHistoryMessage(msg, text), {
-                role: 'system',
-                content: `你尚未完成本轮后台产物的工具绑定，请先调用对应工具再回复：${hints.join('；')}。`
-              })
-              continue
+            const hints: string[] = []
+            if (pendingDocs.length) hints.push(`待交付文档：${pendingDocs.map((d) => d.id).join('、')}（请调用 deliver_document 全部绑定）`)
+            if (pendingImages.length) {
+              hints.push(
+                `待处理生成图：${pendingImages.map((c) => c.id).join('、')}（满意请调用 deliver_image，不合适请调用 discard_image）`
+              )
             }
-            throw new Error('后台产物尚未绑定交付或放弃')
+            guardError = `你尚未完成本轮全部后台产物的工具绑定，请先调用对应工具再回复：${hints.join('；')}。`
           }
 
-          // Guard against false permanent-image archive claims
-          if (!isSelfAwakening && archived.size === 0 && claimsPermanentImage(text)) {
-            if (claimCheckCount < 2) {
-              claimCheckCount++
-              messages.push(assistantHistoryMessage(msg, text), {
-                role: 'system',
-                content: '你尚未调用 archive_memory_image 完成永久留档。若要永久保存请先调用该工具，否则请据实回复不要声称已永久保存。'
-              })
+          // 2. Guard against claiming document / image / sticker / permanent archive delivery without actual tool execution
+          if (!guardError && !isSelfAwakening && selectedDocs.size === 0 && claimsDocumentDelivery(text)) {
+            guardError = '你尚未调用 author_document 或 deliver_document 绑定任何文档。请先真实调用工具生成/绑定文档，否则不要声称文档已附上或已发送。'
+          }
+          if (!guardError && !isSelfAwakening && claimsMultipleDocs(text) && selectedDocs.size < 2) {
+            guardError = `当前仅绑定了 ${selectedDocs.size} 份文档，不能声称已交付两份文档。请先将剩余文档全部调用 deliver_document 绑定，或据实说明当前只附带了 ${selectedDocs.size} 份。`
+          }
+          if (
+            !guardError &&
+            !isSelfAwakening &&
+            this.deps.imageGen &&
+            deliveredImages.size === 0 &&
+            !startedImageJob &&
+            !stagedStickerId &&
+            claimsImageDelivery(text)
+          ) {
+            guardError = '你尚未调用 deliver_image 绑定图片或 generate_image 提交生图。请先调用对应工具，否则不要声称图片已发给对方。'
+          }
+          if (!guardError && !isSelfAwakening && stickerTools && !stagedStickerId && claimsStickerDelivery(text)) {
+            guardError = '你尚未调用 send_mind_sticker 发送表情包。请先调用工具，否则不要声称已发表情包。'
+          }
+          if (!guardError && !isSelfAwakening && archived.size === 0 && claimsPermanentImage(text)) {
+            guardError = '你尚未调用 archive_memory_image 完成永久留档。若要永久保存请先调用该工具，否则请据实回复不要声称已永久保存。'
+          }
+
+          // 3. Full SceneActionStore host-side evidence validation (catches fake self-persona revision, fake note save, fake background dispatch, etc.)
+          if (!guardError && !isSelfAwakening) {
+            const evidenceFailure = this.store.validateReply({
+              userMessage: userText,
+              reply: text,
+              observations
+            })
+            if (evidenceFailure) {
+              if (evidenceFailure.toolset) {
+                activeToolsets.add(evidenceFailure.toolset)
+                touchedToolsets.add(evidenceFailure.toolset)
+              }
+              guardError = evidenceFailure.error
+            }
+          }
+
+          if (guardError) {
+            if (guardRetries < 2) {
+              guardRetries++
+              messages.push(assistantHistoryMessage(msg, text), { role: 'system', content: guardError })
               continue
             }
-            throw new Error('回复声称已永久存图但未执行存档动作')
+            throw new Error(guardError.slice(0, 180))
           }
 
           finalText = text
@@ -1109,17 +1185,19 @@ export class DirectChatEngine {
             } else if (name === 'generate_image') {
               if (!this.deps.imageGen) throw new Error('当前未启用生图能力')
               if (startedImageJob) throw new Error('本轮已提交生图任务')
-              const rawRefs = Array.isArray(args.refIds)
-                ? args.refIds.map((r: unknown) => {
-                    const s = resolveRef(r)
-                    if (/^self_ref_\d{1,2}$/i.test(s) || /^pimg_[0-9a-f]{32}$/i.test(s)) {
-                      const anchor = anchorSnapshot.resolve(s)
-                      if (!anchor) throw new Error(`未找到人物设定参考图：${s}`)
-                      return anchor.assetId
-                    }
-                    return s
-                  })
-                : []
+              const rawRefs: string[] = []
+              for (const r of Array.isArray(args.refIds) ? args.refIds : []) {
+                const s = resolveRef(r)
+                if (/^self_ref_\d{1,2}$/i.test(s) || /^pimg_[0-9a-f]{32}$/i.test(s)) {
+                  const anchor = anchorSnapshot.resolve(s)
+                  if (!anchor) throw new Error(`未找到人物设定参考图：${s}`)
+                  // Verify anchor is still bound right before submitting image generation.
+                  await this.deps.characterCard.assertAnchorStillBound(anchor.id)
+                  rawRefs.push(anchor.assetId)
+                } else {
+                  rawRefs.push(s)
+                }
+              }
               result = await this.deps.imageGen.startJob({
                 requestId,
                 prompt: String(args.prompt ?? ''),
@@ -1214,6 +1292,17 @@ export class DirectChatEngine {
                   result = result.replace(/memimg_[0-9a-f]{32}/gi, (m) => shortRef(m))
                 }
               }
+              // Record structured observation for host-side validateReply checks
+              let parsedObs: unknown = result
+              if (typeof result === 'string') {
+                const jsonStart = result.indexOf('{')
+                if (jsonStart >= 0) {
+                  try {
+                    parsedObs = JSON.parse(result.slice(jsonStart))
+                  } catch {}
+                }
+              }
+              observations.push({ tool: descriptor?.name ?? name, result: parsedObs })
             }
           } catch (err) {
             failed = true
@@ -1222,6 +1311,7 @@ export class DirectChatEngine {
 
           if (!auditedByStore) {
             await auditDirect(call, started, result, failed)
+            observations.push({ tool: name, result })
           }
           messages.push({
             role: 'tool',
@@ -1239,6 +1329,15 @@ export class DirectChatEngine {
             )
           }
           messages.push({ role: 'user', content: parts })
+        }
+      }
+
+      // Post-loop invariant: never silently commit if batch-ready documents or images remain unbound.
+      if (!isSelfAwakening) {
+        const remainingDocs = readyDocs.filter((d) => !selectedDocs.has(d.id))
+        const remainingImages = readyImages.filter((c) => !deliveredImages.has(c.id) && !discardedImages.has(c.id))
+        if (remainingDocs.length > 0 || remainingImages.length > 0) {
+          throw new Error('后台产物尚未全部绑定交付或放弃')
         }
       }
 
@@ -1260,18 +1359,23 @@ export class DirectChatEngine {
           }
         : undefined
 
-      // Strict silent-by-default awakening check
+      // Bulletproof opt-in awakening: ANY [SILENT] tag (regardless of spacing/punctuation) OR any output lacking explicit [SEND] stays strictly internal.
       const rawTrimmed = finalText.trim()
-      const hasSilentTag = /(?:^|\s)\[?SILENT\]?(?:\s|$|[。！!，,.])/i.test(rawTrimmed)
-      const isSilentAwakening = isSelfAwakening && (!rawTrimmed || hasSilentTag || !canContact())
+      const hasSilentMarker = /\[\s*SILENT\s*\]/i.test(rawTrimmed) || /^SILENT(?:\s|$|[：:。！!，,.])/i.test(rawTrimmed)
+      const explicitSendMatch = /^\s*\[\s*SEND\s*\][：:\s]*([\s\S]+)$/i.exec(rawTrimmed)
+      const shouldSendAwakening = isSelfAwakening && canContact() && !hasSilentMarker && Boolean(explicitSendMatch)
+      const isSilentAwakening = isSelfAwakening && !shouldSendAwakening
 
       let bubbles: string[] = []
       let reflection = ''
       if (isSilentAwakening) {
-        const cleanedRef = sanitizeOutboundText(rawTrimmed.replace(/\[?SILENT\]?/gi, '').trim())
+        const cleanedRef = sanitizeOutboundText(
+          rawTrimmed.replace(/\[\s*(?:SILENT|SEND)\s*\][：:]?/gi, '').trim()
+        )
         reflection = cleanedRef ? cleanedRef.slice(0, 300) : '静默独处思考完成。'
       } else {
-        bubbles = splitNativeBubbles(rawTrimmed, isSelfAwakening ? 1 : 2)
+        const outboundRaw = shouldSendAwakening && explicitSendMatch ? explicitSendMatch[1] : rawTrimmed
+        bubbles = splitNativeBubbles(outboundRaw, isSelfAwakening ? 1 : 2)
         if (bubbles.length === 0) {
           if (stagedStickerId) bubbles = ['[表情包]']
           else if (deliveredImages.size > 0) bubbles = ['画好了，你看看。']
@@ -1304,7 +1408,7 @@ export class DirectChatEngine {
         for (const ev of userEvents) {
           const txt = String(payloadObj(ev.payload).text ?? '').trim()
           if (!txt) continue
-          const evTs = typeof ev.occurredAt === 'number' && Number.isFinite(ev.occurredAt) ? ev.occurredAt : now
+          const evTs = eventTimestampMs(ev, now)
           await this.logEntry(q, 'user-message', txt, evTs, {
             eventId: ev.eventId,
             eventBatchId: batch.id,

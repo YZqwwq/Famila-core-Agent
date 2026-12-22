@@ -153,6 +153,21 @@ export class EventPool {
     })
   }
 
+  /** Settle failed user events in a mixed batch while requeuing eligible non-user receipt events for independent retry. */
+  async settlePartialRetry(batch: EventBatch, error: string, retryIds: Set<string>, onSettled?: (query: Query) => Promise<void>) {
+    await this.db.transaction(async query => {
+      await onSettled?.(query)
+      for (const event of batch.events) {
+        if (retryIds.has(event.id)) {
+          await query("UPDATE inbox SET status='queued',batch_id=NULL,receipt_retries=receipt_retries+1 WHERE id=?", event.id)
+        } else {
+          await query("UPDATE inbox SET status='failed' WHERE id=?", event.id)
+        }
+      }
+      await query('UPDATE event_batches SET status=?,completed=?,error=? WHERE id=?', 'failed', Date.now(), error, batch.id)
+    })
+  }
+
   async pendingIds() { return (await this.db.all("SELECT id FROM inbox WHERE status IN ('queued','processing') OR batch_id IN (SELECT id FROM event_batches WHERE status='processing') ORDER BY created,rowid")).map(r => r.id as string) }
   async snapshot() {
     return { events: (await this.db.all('SELECT * FROM inbox ORDER BY created,rowid')).map(fromRow),

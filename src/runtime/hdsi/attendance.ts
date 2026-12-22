@@ -469,9 +469,10 @@ export class AttendanceStore {
     if (eventAt < Date.UTC(2020, 0, 1) || eventAt > nowMs + 10 * 60000) {
       throw mediaError(400, '打卡时间超出合理范围')
     }
+    const rawId = typeof input.id === 'string' ? input.id : typeof (input as any).eventId === 'string' ? (input as any).eventId : ''
     const id =
-      typeof input.id === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(input.id.trim())
-        ? input.id.trim()
+      /^[a-zA-Z0-9_-]{8,80}$/.test(rawId.trim())
+        ? rawId.trim()
         : 'att_' + randomUUID().replaceAll('-', '')
     const source = typeof input.source === 'string' && input.source.trim()
       ? input.source.trim().slice(0, 40)

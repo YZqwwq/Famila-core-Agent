@@ -141,7 +141,7 @@ export class CharacterCardStore {
     return r.rows.length > 0
   }
 
-  private async loadActiveLegacyStory(q: Query): Promise<{ id: string; fields: Omit<CharacterCardFields, 'updatedAt'> } | null> {
+  private async loadActiveLegacyStory(q: Query): Promise<{ id: string; updatedAtMs: number; fields: Omit<CharacterCardFields, 'updatedAt'> } | null> {
     if (!(await this.tableExists(q, 'interlude_story'))) return null
     const cols = this.db.isPostgres
       ? (
@@ -162,7 +162,16 @@ export class CharacterCardStore {
     }
     const fields = parseLegacyStorySetting(row, this.defaults)
     if (!fields) return null
-    return { id: String(row.id ?? ''), fields }
+    let updatedAtMs = 0
+    if (row?.updatedAt != null) {
+      if (row.updatedAt instanceof Date) updatedAtMs = row.updatedAt.getTime()
+      else if (typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt)) updatedAtMs = row.updatedAt
+      else {
+        const parsed = Date.parse(String(row.updatedAt))
+        if (Number.isFinite(parsed)) updatedAtMs = parsed
+      }
+    }
+    return { id: String(row.id ?? ''), updatedAtMs, fields }
   }
 
   async initialize() {
@@ -178,7 +187,8 @@ export class CharacterCardStore {
         location TEXT NOT NULL DEFAULT '',
         updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
         migrated_from_story_id TEXT NOT NULL DEFAULT '',
-        migration_version INTEGER NOT NULL DEFAULT 0
+        migration_version INTEGER NOT NULL DEFAULT 0,
+        edited_in_direct INTEGER NOT NULL DEFAULT 0
       )`)
       const cardCols = this.db.isPostgres
         ? (
@@ -192,6 +202,9 @@ export class CharacterCardStore {
       }
       if (!cardCols.includes('migration_version')) {
         await q('ALTER TABLE famila_character_card ADD COLUMN migration_version INTEGER NOT NULL DEFAULT 0')
+      }
+      if (!cardCols.includes('edited_in_direct')) {
+        await q('ALTER TABLE famila_character_card ADD COLUMN edited_in_direct INTEGER NOT NULL DEFAULT 0')
       }
 
       await q(`CREATE TABLE IF NOT EXISTS famila_persona_anchors (
@@ -217,10 +230,13 @@ export class CharacterCardStore {
       if (existing) {
         this.card = this.rowToCard(existing)
         const migVer = Number(existing.migration_version ?? 0)
-        if (migVer < 1 && matchesDefaults(this.card, this.defaults)) {
+        const editedInDirect = Number(existing.edited_in_direct ?? 0) > 0
+        if (!editedInDirect) {
           const legacy = await this.loadActiveLegacyStory(q)
-          if (legacy) {
-            const now = Date.now()
+          const legacyIsNewer = legacy && legacy.updatedAtMs > Number(existing.updated_at ?? 0)
+          const needsInitialBackfill = migVer < 1 && matchesDefaults(this.card, this.defaults) && Boolean(legacy)
+          if (legacy && (needsInitialBackfill || legacyIsNewer)) {
+            const syncTs = Math.max(Date.now(), legacy.updatedAtMs)
             await q(
               `UPDATE famila_character_card
                SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?,
@@ -233,11 +249,11 @@ export class CharacterCardStore {
               legacy.fields.world,
               legacy.fields.style,
               legacy.fields.location,
-              now,
+              syncTs,
               legacy.id
             )
-            this.card = { ...legacy.fields, updatedAt: now }
-          } else {
+            this.card = { ...legacy.fields, updatedAt: syncTs }
+          } else if (migVer < 1) {
             await q('UPDATE famila_character_card SET migration_version=1 WHERE id=1')
           }
         }
@@ -254,11 +270,11 @@ export class CharacterCardStore {
         style: cleanText(this.defaults.style, FIELD_LIMITS.style),
         location: cleanText(this.defaults.location, FIELD_LIMITS.location)
       }
-      const now = Date.now()
+      const now = Math.max(Date.now(), legacy?.updatedAtMs ?? 0)
       await q(
         `INSERT INTO famila_character_card
-         (id, character_name, character_profile, perspective, relationship, world, style, location, updated_at, migrated_from_story_id, migration_version)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+         (id, character_name, character_profile, perspective, relationship, world, style, location, updated_at, migrated_from_story_id, migration_version, edited_in_direct)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
         seed.characterName,
         seed.characterProfile,
         seed.perspective,
@@ -301,7 +317,7 @@ export class CharacterCardStore {
     const cleanAfter = cleanText(after, FIELD_LIMITS.perspective)
     const now = Date.now()
     const res = await q(
-      'UPDATE famila_character_card SET perspective=?, updated_at=? WHERE id=1 AND perspective=?',
+      'UPDATE famila_character_card SET perspective=?, updated_at=?, edited_in_direct=1 WHERE id=1 AND perspective=?',
       cleanAfter,
       now,
       before
@@ -335,7 +351,7 @@ export class CharacterCardStore {
     }
     await this.db.run(
       `UPDATE famila_character_card
-       SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?, updated_at=?, migration_version=1
+       SET character_name=?, character_profile=?, perspective=?, relationship=?, world=?, style=?, location=?, updated_at=?, migration_version=1, edited_in_direct=1
        WHERE id=1`,
       next.characterName,
       next.characterProfile,
@@ -551,6 +567,11 @@ export class CharacterCardStore {
       return anchors.find((a) => a.assetId.toLowerCase() === clean.toLowerCase())
     }
     return undefined
+  }
+
+  async assertAnchorStillBound(anchorId: string): Promise<void> {
+    const rows = await this.db.all('SELECT id FROM famila_persona_anchors WHERE id=?', anchorId)
+    if (!rows.length) throw mediaError(404, '该人物参考图已被解绑，无法再用于生图或查看')
   }
 
   async readAnchorImage(
