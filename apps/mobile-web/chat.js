@@ -457,7 +457,7 @@ async function openDocument(card, headers = {}) {
   } catch { article.textContent = '文档暂时无法打开，请稍后重试。' }
 }
 
-if (byId('compose')) {
+if (byId('compose')) (() => {
   const list = byId('messages'), input = byId('text'), button = byId('compose').querySelector('button[type="submit"]')
   const isOwner = list.dataset.role === 'owner'
   const jumpBtn = byId('jump-bottom'), jumpDot = byId('jump-dot'), activityEl = byId('activity'), presenceDot = byId('presence-dot')
@@ -2067,4 +2067,4 @@ if (byId('compose')) {
     }
     finally { button.disabled = input.disabled = false }
   }
-}
+})()
