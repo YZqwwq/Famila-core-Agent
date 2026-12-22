@@ -960,10 +960,18 @@ if (byId('compose')) (() => {
     input.style.height = Math.min(input.scrollHeight, 140) + 'px'
     syncSendButton()
   }
+  let composing = false
+  let compositionEndedAt = 0
+  input.addEventListener('compositionstart', () => { composing = true })
+  input.addEventListener('compositionend', () => {
+    composing = false
+    compositionEndedAt = Date.now()
+  })
   input.addEventListener('input', autoResize)
   input.addEventListener('keydown', event => {
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches
-    if (!coarse && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    const inIme = event.isComposing || composing || event.keyCode === 229 || (Date.now() - compositionEndedAt < 100)
+    if (!coarse && event.key === 'Enter' && !event.shiftKey && !inIme) {
       event.preventDefault()
       const form = byId('compose')
       if (typeof form.requestSubmit === 'function') form.requestSubmit()
@@ -1790,31 +1798,55 @@ if (byId('compose')) (() => {
     const fileBtn = makeIconBtn('desktop-file', DESKTOP_ICONS.file, '附文件', '附带本地文件或图片')
     const screenBtn = makeIconBtn('desktop-screen', DESKTOP_ICONS.screen, '屏幕感知', '屏幕感知：关闭（点击开启）')
     const pinBtn = makeIconBtn('desktop-pin', DESKTOP_ICONS.pin, '窗口置顶', '窗口置顶')
+    bar.append(shotBtn, fileBtn, screenBtn, pinBtn)
+    composeForm.prepend(bar)
+
+    // Unobtrusive update entry: completely hidden unless a newer desktop version exists,
+    // placed quietly at the bottom of the left sidebar instead of the chat composer.
     const updateBtn = document.createElement('button')
     updateBtn.type = 'button'
     updateBtn.id = 'desktop-update'
-    updateBtn.className = 'desktop-pill desktop-update-pill'
-    updateBtn.title = '下载并安装新版 Famila 桌面端'
+    updateBtn.className = 'sidebar-update-btn'
     updateBtn.hidden = true
-    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, updateBtn)
-    composeForm.prepend(bar)
+    if (sidebarFoot && sidebarFoot.parentNode) {
+      sidebarFoot.parentNode.insertBefore(updateBtn, sidebarFoot)
+    } else {
+      bar.append(updateBtn)
+    }
 
+    let pendingUpdateVersion = ''
     const showUpdateOffer = info => {
-      if (!info || !info.available || !info.version) return
-      updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>v${info.version}</span>`
-      updateBtn.title = info.notes || `点击更新到 v${info.version} 并重启`
+      if (!info || !info.available || !info.version) {
+        pendingUpdateVersion = ''
+        updateBtn.hidden = true
+        return
+      }
+      pendingUpdateVersion = info.version
+      updateBtn.disabled = false
+      updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>新版本 v${info.version} · 点击更新</span>`
+      updateBtn.title = info.notes || `下载并安装 v${info.version} 后自动重启`
       updateBtn.hidden = false
     }
     updateBtn.onclick = async () => {
+      if (!pendingUpdateVersion) {
+        updateBtn.hidden = true
+        return
+      }
       updateBtn.disabled = true
-      updateBtn.textContent = '更新中…'
+      updateBtn.textContent = '正在后台下载更新…'
       try {
         await invoke('install_desktop_update')
-        updateBtn.textContent = '重启中…'
+        updateBtn.textContent = '更新完成，即将重启…'
       } catch (err) {
+        const msg = typeof err === 'string' ? err : '更新失败，请稍后再试'
+        if (msg.includes('已是最新')) {
+          pendingUpdateVersion = ''
+          updateBtn.hidden = true
+          return
+        }
         updateBtn.disabled = false
-        updateBtn.textContent = '重试'
-        showToast(typeof err === 'string' ? err : '更新失败，请稍后再试', 4500)
+        updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>v${pendingUpdateVersion} · 重试更新</span>`
+        showToast(msg, 4500)
       }
     }
 
@@ -1962,9 +1994,6 @@ if (byId('compose')) (() => {
     })
     void listen('famila-update-available', event => {
       showUpdateOffer(event?.payload)
-      if (event?.payload?.version) {
-        showToast(`发现桌面端新版 v${event.payload.version}，可点击输入框上方一键更新`, 4500)
-      }
     })
     void listen('famila-update-status', event => {
       const msg = typeof event?.payload === 'string' ? event.payload : ''

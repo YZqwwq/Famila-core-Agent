@@ -1840,17 +1840,45 @@ dialog img {max-width:90vw;max-height:85vh}
   border-color: var(--accent);
   color: var(--accent);
 }
-.desktop-update-pill {
-  margin-left: auto;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 600;
+.desktop-pill[hidden],
+.sidebar-update-btn[hidden] {
+  display: none !important;
 }
-.desktop-update-pill:hover {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: #fff;
+.sidebar-update-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  width: 100%;
+  margin-top: auto;
+  padding: .46rem .65rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: .76rem;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.sidebar-update-btn svg {
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.sidebar-update-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.sidebar-update-btn:disabled {
+  opacity: .6;
+  cursor: default;
+}
+.sidebar-update-btn:not([hidden]) + .sidebar-foot {
+  margin-top: 0;
 }
 .desktop-pill:disabled { opacity: .5; cursor: default; }
 .file-tray {
