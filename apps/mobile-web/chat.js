@@ -1100,8 +1100,19 @@ if (byId('compose')) {
     }
   }
 
+  for (const link of document.querySelectorAll('.sidebar-link')) {
+    link.addEventListener('click', () => {
+      for (const other of document.querySelectorAll('.sidebar-link')) other.classList.remove('is-active')
+      link.classList.add('is-active')
+      if (link.getAttribute('href') !== '/') statusText('正在切换…')
+    })
+  }
+  let lastTasksSignature = ''
   function renderTaskDrawer(agentOnline, allTasks) {
     if (!taskDrawerTitle || !taskDrawerBody) return
+    const sig = JSON.stringify([Boolean(agentOnline), Array.isArray(allTasks) ? allTasks.slice(0, 12).map(t => [t.id, t.status, t.updatedAt, t.summary]) : null])
+    if (sig === lastTasksSignature) return
+    lastTasksSignature = sig
     taskDrawerBody.textContent = ''
     if (!agentOnline) {
       taskDrawerTitle.textContent = 'Agent 暂不可用'

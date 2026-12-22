@@ -4,6 +4,7 @@ const { existsSync, readFileSync, statSync } = require('node:fs')
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Readable } = require('node:stream')
+const { gzipSync } = require('node:zlib')
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const digest = value => createHash('sha256').update(value).digest()
@@ -34,8 +35,44 @@ function normalizeIdentityList(entries) {
   assertUniqueSchemas(list)
   return { list, byId }
 }
-const asset = name => readFileSync(join(__dirname, name), 'utf8')
-const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="/chat.css">' + (pageClass === 'page-overview' ? '<link rel="stylesheet" href="/dashboard.css">' : '') + '</head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
+const loadStaticAsset = (name, mime) => {
+  const raw = readFileSync(join(__dirname, name))
+  const gz = gzipSync(raw, { level: 6 })
+  const version = createHash('sha256').update(raw).digest('hex').slice(0, 10)
+  return { raw, gz, mime, version, etag: `"${version}"` }
+}
+const STATIC_ASSETS = {
+  'chat.css': loadStaticAsset('chat.css', 'text/css; charset=utf-8'),
+  'chat.js': loadStaticAsset('chat.js', 'application/javascript; charset=utf-8'),
+  'dashboard.css': loadStaticAsset('dashboard.css', 'text/css; charset=utf-8'),
+  'dashboard.js': loadStaticAsset('dashboard.js', 'application/javascript; charset=utf-8'),
+  'memory.js': loadStaticAsset('memory.js', 'application/javascript; charset=utf-8'),
+  'attendance.js': loadStaticAsset('attendance.js', 'application/javascript; charset=utf-8'),
+  'persona.js': loadStaticAsset('persona.js', 'application/javascript; charset=utf-8'),
+}
+const assetUrl = name => '/' + name + '?v=' + STATIC_ASSETS[name].version
+const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
+  const item = STATIC_ASSETS[name]
+  const matchedVersion = req.query?.v === item.version
+  const cacheControl = isPrivate
+    ? (matchedVersion ? 'private, max-age=31536000, immutable' : 'private, max-age=3600')
+    : (matchedVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=3600')
+  res.header('Cache-Control', cacheControl).header('ETag', item.etag).header('Vary', 'Accept-Encoding')
+  if (req.headers['if-none-match'] === item.etag) return res.code(304).send()
+  const ae = String(req.headers['accept-encoding'] || '')
+  if (ae.includes('gzip')) {
+    return res.header('Content-Encoding', 'gzip').type(item.mime).send(item.gz)
+  }
+  return res.type(item.mime).send(item.raw)
+}
+const sendHtml = (req, res, statusCode, html) => {
+  const ae = String(req.headers['accept-encoding'] || '')
+  if (ae.includes('gzip') && html.length >= 1024) {
+    return res.code(statusCode).header('Content-Encoding', 'gzip').header('Vary', 'Accept-Encoding').type('text/html; charset=utf-8').send(gzipSync(Buffer.from(html, 'utf8'), { level: 5 }))
+  }
+  return res.code(statusCode).type('text/html; charset=utf-8').send(html)
+}
+const layout = (body, script = '', pageClass = '') => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)"><title>Famila</title><link rel="stylesheet" href="' + assetUrl('chat.css') + '">' + (pageClass === 'page-overview' ? '<link rel="stylesheet" href="' + assetUrl('dashboard.css') + '">' : '') + '</head><body' + (pageClass ? ' class="' + pageClass + '"' : '') + '>' + body + script + '</body></html>'
 
 // Shared inline marks keep WebView controls available without additional network requests.
 const AVATAR = `<svg class="famila-mark" viewBox="0 0 64 64" aria-hidden="true">
@@ -302,7 +339,6 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   const revoked = new Map()
   const ttl = 7 * 86400000
   let failures = 0, resetAt = 0
-  const styles = asset('chat.css'), client = asset('chat.js')
   const upstream = (path, options = {}, identity) => {
     const headers = {
       authorization: 'Bearer ' + agentToken,
@@ -357,19 +393,18 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     if (expected && expected !== req.identity?.userId) return res.code(401).send()
     if ((route === '/' || route === '/chat') && !req.identity) {
       const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">${AVATAR}</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
-      return res.code(401).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-login'))
+      return sendHtml(req, res, 401, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-login'))
     }
     if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
-  const boardCss = asset('dashboard.css'), boardJs = asset('dashboard.js'), attendanceJs = asset('attendance.js'), personaJs = asset('persona.js')
-  app.get('/dashboard.css', (_, res) => res.type('text/css').send(boardCss))
-  app.get('/dashboard.js', (_, res) => res.type('application/javascript').send(boardJs))
-  app.get('/attendance.js', (_, res) => res.type('application/javascript').send(attendanceJs))
-  app.get('/persona.js', (_, res) => res.type('application/javascript').send(personaJs))
-  app.get('/chat.css', (_, res) => res.type('text/css').send(styles))
-  app.get('/chat.js', (_, res) => res.type('application/javascript').send(client))
+  app.get('/dashboard.css', serveStaticAsset('dashboard.css', true))
+  app.get('/dashboard.js', serveStaticAsset('dashboard.js', true))
+  app.get('/attendance.js', serveStaticAsset('attendance.js', true))
+  app.get('/persona.js', serveStaticAsset('persona.js', true))
+  app.get('/chat.css', serveStaticAsset('chat.css', false))
+  app.get('/chat.js', serveStaticAsset('chat.js', false))
 
   app.post('/session', async (req, res) => {
     if (Date.now() >= resetAt) { failures = 0; resetAt = Date.now() + 60000 }
@@ -601,7 +636,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const sidebarNav = `<aside id="desktop-sidebar" class="desktop-sidebar" aria-label="工作区导航"><div class="sidebar-head"><a class="sidebar-brand" href="/dashboard"><div class="avatar avatar-sm" aria-hidden="true">${AVATAR}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="sidebar-presence-dot"></span></div><div class="sidebar-brand-text"><strong>Famila</strong><span id="sidebar-activity" class="activity ${unavailable ? 'offline' : ''}">${unavailable ? '暂不可用' : '在线'}</span></div></a></div><nav class="sidebar-nav" aria-label="主要视图"><a class="sidebar-link is-active" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>对话</span></a><a class="sidebar-link" href="/dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>仪表盘</span></a><a class="sidebar-link" href="/dashboard#memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.7 1.5 5 3.8 6.2L9 20h6l.2-4.8A7 7 0 0 0 12 2z"/><path d="M9.5 22h5"/></svg><span>关键记忆</span></a>${isOwner ? '<a class="sidebar-link" href="/dashboard#persona"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span>人物设定卡</span></a><a class="sidebar-link" href="/dashboard#attendance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>工时与加班</span></a>' : ''}<a class="sidebar-link" href="/dashboard#tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 17l2 2 4-4M13 17h7"/></svg><span>任务与交付</span></a></nav><section class="sidebar-section" aria-label="后台任务速览"><div class="sidebar-section-head"><span>后台任务</span><a href="/dashboard#tasks">全部</a></div><div id="sidebar-task-body" class="sidebar-task-body"><p class="sidebar-task-empty">当前没有进行中的任务</p></div></section><div class="sidebar-foot" id="sidebar-foot"></div></aside>`
     const sidebarToggleBtn = `<button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="收起或展开侧边栏" title="收起 / 展开侧边栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>`
     const body = `<div class="chat-shell">${sidebarNav}<div class="chat-main"><header class="top-bar chat-header"><div class="header-left">${sidebarToggleBtn}<a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm" aria-hidden="true">${AVATAR}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a></div><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '任务'}</span></button></div></header><div id="owner-alert" class="owner-alert" hidden role="status"><span id="owner-alert-text"></span><a class="owner-alert-link" href="/dashboard#system">查看</a><button type="button" id="owner-alert-close" class="owner-alert-close" aria-label="关闭提醒">×</button></div><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">后台任务</strong><a class="task-drawer-link" href="/dashboard#tasks">任务与交付 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">目前没有进行中的任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" data-role="${escape(req.identity.role)}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="msg-menu-backdrop" class="msg-menu-backdrop" hidden></div><div id="msg-menu" class="msg-menu" hidden role="menu" aria-label="消息操作"></div><div id="select-modal" class="select-modal" hidden role="dialog" aria-modal="true" aria-label="自由选词"><div class="select-sheet"><div class="select-head"><strong>自由选词</strong><button type="button" id="select-close" class="select-close" aria-label="关闭">完成</button></div><div id="select-body" class="select-body selectable-text"></div></div></div>${isOwner?'<section id="sticker-drawer" hidden><header><strong id="sticker-count">我的表情包</strong><button id="sticker-upload" type="button">上传</button><button id="sticker-manage" type="button">管理</button></header><div id="sticker-grid"></div><input id="sticker-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></section>':''}<div id="image-tray"></div><input id="image-picker" data-limit="${Number(process.env.FAMILA_MEDIA_PER_MESSAGE)||4}" data-bytes="${Number(process.env.FAMILA_MEDIA_UPLOAD_BYTES)||10485760}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>${QUICK_MENU}<form id="compose" class="composer"><div id="quote-bar" class="quote-bar" hidden><span id="quote-text" class="quote-text"></span><button type="button" id="quote-clear" class="quote-clear" aria-label="取消引用">×</button></div><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button>${isOwner?'<button type="button" id="sticker-open" class="plus-btn sticker-open-btn" aria-label="我的表情包" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg></button>':''}<textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form></div></div>`
-    return res.code(200).type('text/html').send(layout(body, '<script src="/chat.js" defer></script>', 'page-chat'))
+    return sendHtml(req, res, 200, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-chat'))
   }
 
   app.get('/', renderChatPage)
@@ -619,7 +654,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
           <div><dt>移动服务</dt><dd>在线</dd></div><div><dt>Famila</dt><dd>${status.agentOnline ? '在线' : '暂不可用'}</dd></div>
           <div><dt>Android 最新构建</dt><dd>${status.androidBuild ?? '—'}</dd></div>
         </dl>${update}</section><a class="btn-link" href="/">登录</a><p class="checked">北京时间 ${time} 更新</p></main>`
-      return res.type('text/html').send(layout(body, '', 'page-dashboard'))
+      return sendHtml(req, res, 200, layout(body, '', 'page-dashboard'))
     }
     const body = `<main id="dashboard" data-user-id="${escape(req.identity.userId)}" data-state="${escape(JSON.stringify(dashboardState(status)))}">
       <div id="board-screen"><nav class="fm-nav"><a href="/">对话</a><b>仪表盘</b><a href="/dashboard">刷新</a></nav></div>
@@ -627,8 +662,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <template id="board-update">${update}</template>
       <div id="toast" class="toast" role="status" hidden></div>
     </main>`
-    const scripts = '<script src="/chat.js" defer></script><script src="/memory.js" defer></script><script src="/attendance.js" defer></script><script src="/persona.js" defer></script><script src="/dashboard.js" defer></script>'
-    return res.type('text/html').send(layout(body, scripts, 'page-overview'))
+    const scripts = ['chat.js', 'memory.js', 'attendance.js', 'persona.js', 'dashboard.js'].map(f => '<script src="' + assetUrl(f) + '" defer></script>').join('')
+    return sendHtml(req, res, 200, layout(body, scripts, 'page-overview'))
   })
 
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
@@ -660,8 +695,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
   app.get('/memory',async(req,res)=>res.type('text/html').send(layout(
     '<header class="top-bar dash-bar"><a href="/dashboard" class="back-btn">返回</a><h1>记忆</h1><a href="/memory">刷新</a></header><main class="dashboard" id="memory-page"></main>',
-    '<script src="/memory.js" defer></script>','page-dashboard')))
-  app.get('/memory.js',async(_,res)=>res.type('application/javascript').send(await readFile(join(__dirname,'memory.js'))))
+    '<script src="' + assetUrl('memory.js') + '" defer></script>','page-dashboard')))
+  app.get('/memory.js', serveStaticAsset('memory.js', true))
   async function memoryProxy(req,res) {
     const {id}=req.params
     const image=req.routeOptions.url==='/api/memory/images/:id'
@@ -783,7 +818,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     if(!/^img_[0-9a-f]{32}$/.test(req.params.id)) return res.code(404).send()
     const r=await upstream('/media/'+req.params.id+(req.query.thumb==='1'?'?thumb=1':''),{},req.identity)
     if(!r.ok){await r.body?.cancel();return res.code(r.status).send()}
-    return res.type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+    return res.header('Cache-Control', 'private, max-age=3600').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
   })
   app.get('/api/generated/:id',async(req,res)=>{
     if(!/^genimg_[0-9a-f]{32}$/.test(req.params.id)) return res.code(404).send()

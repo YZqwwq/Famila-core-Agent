@@ -523,19 +523,6 @@ async fn pick_local_files(window: WebviewWindow, app: AppHandle) -> Result<Vec<L
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared_state = Arc::new(DesktopState::default());
-    let tracker_state = Arc::clone(&shared_state);
-
-    // Lightweight background active-window tracker (remembers the last non-Famila app for screen context).
-    std::thread::spawn(move || loop {
-        if let Some(info) = query_frontmost_window_os() {
-            if !is_self_app(&info.app_name) {
-                if let Ok(mut guard) = tracker_state.last_external_window.lock() {
-                    *guard = info;
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(2500));
-    });
 
     tauri::Builder::default()
         .manage(Arc::clone(&shared_state))
@@ -622,14 +609,29 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<Arc<DesktopState>>();
                 if !state.quitting.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            WindowEvent::Focused(false) => {
+                // Capture the external app the user just switched to (event-driven, zero polling overhead).
+                let state = Arc::clone(window.state::<Arc<DesktopState>>().inner());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(350));
+                    if let Some(info) = query_frontmost_window_os() {
+                        if !is_self_app(&info.app_name) {
+                            if let Ok(mut guard) = state.last_external_window.lock() {
+                                *guard = info;
+                            }
+                        }
+                    }
+                });
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_desktop_info,

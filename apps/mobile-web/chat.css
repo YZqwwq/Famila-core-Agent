@@ -2082,6 +2082,10 @@ dialog img {max-width:90vw;max-height:85vh}
     height: 18px;
   }
 
+  .top-bar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .chat-header {
     padding: .55rem 1.35rem;
     margin-bottom: 0;
