@@ -1,0 +1,66 @@
+name: Build Famila Desktop (macOS & Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            artifact_name: Famila-macOS-universal
+            args: '--target universal-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin x86_64-apple-darwin'
+            bundle_paths: |
+              apps/desktop-shell/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              apps/desktop-shell/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app
+          - platform: windows-latest
+            artifact_name: Famila-Windows-x64
+            args: ''
+            rust_targets: ''
+            bundle_paths: |
+              apps/desktop-shell/src-tauri/target/release/bundle/nsis/*.exe
+              apps/desktop-shell/src-tauri/target/release/bundle/msi/*.msi
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './apps/desktop-shell/src-tauri -> target'
+
+      - name: Install desktop shell dependencies
+        working-directory: apps/desktop-shell
+        run: npm install
+
+      - name: Build Tauri application
+        working-directory: apps/desktop-shell
+        run: npm run tauri -- build ${{ matrix.args }}
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.bundle_paths }}
+          if-no-files-found: error

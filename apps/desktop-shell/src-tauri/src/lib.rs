@@ -1,0 +1,644 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde::Serialize;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+const TRUSTED_ORIGIN: &str = "https://famila.taliaterritory.com";
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_FILES_PER_PICK: usize = 4;
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveWindowInfo {
+    pub app_name: String,
+    pub window_title: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInfo {
+    pub platform: String,
+    pub version: String,
+    pub always_on_top: bool,
+    pub last_active_window: ActiveWindowInfo,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureResult {
+    pub cancelled: bool,
+    pub mime: String,
+    pub base64: String,
+    pub bytes: usize,
+    pub active_window: ActiveWindowInfo,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFilePayload {
+    pub kind: String, // "text" | "image" | "error"
+    pub name: String,
+    pub mime: String,
+    pub text: String,
+    pub base64: String,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub error: String,
+}
+
+struct DesktopState {
+    quitting: AtomicBool,
+    always_on_top: AtomicBool,
+    last_external_window: Mutex<ActiveWindowInfo>,
+}
+
+impl Default for DesktopState {
+    fn default() -> Self {
+        Self {
+            quitting: AtomicBool::new(false),
+            always_on_top: AtomicBool::new(false),
+            last_external_window: Mutex::new(ActiveWindowInfo::default()),
+        }
+    }
+}
+
+fn assert_trusted_window(window: &WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?;
+    let s = url.as_str();
+    if s.starts_with(TRUSTED_ORIGIN) {
+        Ok(())
+    } else {
+        Err("Untrusted origin".to_string())
+    }
+}
+
+fn is_self_app(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "famila" || lower == "famila-desktop" || lower == "famila desktop"
+}
+
+#[cfg(target_os = "macos")]
+fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+    let script = r#"
+        tell application "System Events"
+            set frontApp to first application process whose frontmost is true
+            set appName to name of frontApp
+            set winTitle to ""
+            try
+                set winTitle to name of front window of frontApp
+            end try
+            return appName & "|||" & winTitle
+        end tell
+    "#;
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut parts = raw.splitn(2, "|||");
+    let app_name = parts.next().unwrap_or("").trim().to_string();
+    let window_title = parts.next().unwrap_or("").trim().to_string();
+    if app_name.is_empty() {
+        return None;
+    }
+    Some(ActiveWindowInfo {
+        app_name,
+        window_title,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let ps = r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class WinFocus {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+}
+"@
+$h = [WinFocus]::GetForegroundWindow()
+if ($h -eq [IntPtr]::Zero) { exit 1 }
+$sb = New-Object System.Text.StringBuilder 512
+[void][WinFocus]::GetWindowText($h, $sb, 512)
+$pidOut = 0
+[void][WinFocus]::GetWindowThreadProcessId($h, [ref]$pidOut)
+$proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
+$name = if ($proc) { $proc.ProcessName } else { "" }
+Write-Output ("$name|||" + $sb.ToString())
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut parts = raw.splitn(2, "|||");
+    let app_name = parts.next().unwrap_or("").trim().to_string();
+    let window_title = parts.next().unwrap_or("").trim().to_string();
+    if app_name.is_empty() {
+        return None;
+    }
+    Some(ActiveWindowInfo {
+        app_name,
+        window_title,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+    None
+}
+
+fn temp_capture_path() -> PathBuf {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("famila-shot-{}-{}.png", std::process::id(), ts))
+}
+
+#[cfg(target_os = "macos")]
+fn capture_screen_bytes(interactive: bool) -> Result<Option<Vec<u8>>, String> {
+    let path = temp_capture_path();
+    let mut cmd = std::process::Command::new("/usr/sbin/screencapture");
+    if interactive {
+        cmd.arg("-i");
+    }
+    cmd.arg("-x").arg(&path);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("无法调用系统截屏：{e}"))?;
+    if !path.exists() {
+        // User pressed Esc in interactive mode, or screen recording permission was denied.
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取截屏失败：{e}"))?;
+    let _ = fs::remove_file(&path);
+    if !status.success() || bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(target_os = "windows")]
+fn capture_screen_bytes(_interactive: bool) -> Result<Option<Vec<u8>>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let path = temp_capture_path();
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$bmp.Save('{escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose()
+$bmp.Dispose()
+"#
+    );
+    let status = std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+        .status()
+        .map_err(|e| format!("无法调用系统截屏：{e}"))?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取截屏失败：{e}"))?;
+    let _ = fs::remove_file(&path);
+    if !status.success() || bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn capture_screen_bytes(_interactive: bool) -> Result<Option<Vec<u8>>, String> {
+    Err("当前系统暂不支持内置截屏".to_string())
+}
+
+fn show_and_focus_main(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(false);
+        let focused = win.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = win.hide();
+        } else {
+            show_and_focus_main(app);
+        }
+    }
+}
+
+fn detect_image_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn read_single_local_file(path: &Path) -> LocalFilePayload {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unnamed")
+        .to_string();
+
+    let meta = match fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return LocalFilePayload {
+                kind: "error".into(),
+                name,
+                mime: String::new(),
+                text: String::new(),
+                base64: String::new(),
+                bytes: 0,
+                truncated: false,
+                error: "仅支持读取普通文件".into(),
+            }
+        }
+    };
+    let total_bytes = meta.len() as usize;
+
+    if let Some(mime) = detect_image_mime(path) {
+        if total_bytes > MAX_IMAGE_BYTES {
+            return LocalFilePayload {
+                kind: "error".into(),
+                name,
+                mime: mime.into(),
+                text: String::new(),
+                base64: String::new(),
+                bytes: total_bytes,
+                truncated: false,
+                error: "图片体积超过 10 MB 上限".into(),
+            };
+        }
+        return match fs::read(path) {
+            Ok(data) => LocalFilePayload {
+                kind: "image".into(),
+                name,
+                mime: mime.into(),
+                text: String::new(),
+                base64: BASE64.encode(&data),
+                bytes: data.len(),
+                truncated: false,
+                error: String::new(),
+            },
+            Err(e) => LocalFilePayload {
+                kind: "error".into(),
+                name,
+                mime: mime.into(),
+                text: String::new(),
+                base64: String::new(),
+                bytes: 0,
+                truncated: false,
+                error: format!("读取图片失败：{e}"),
+            },
+        };
+    }
+
+    // Read up to MAX_TEXT_BYTES + 1 to detect truncation without loading giant files into RAM.
+    let mut buf = Vec::with_capacity(total_bytes.min(MAX_TEXT_BYTES + 1));
+    match File::open(path).and_then(|f| f.take((MAX_TEXT_BYTES + 1) as u64).read_to_end(&mut buf)) {
+        Ok(_) => {
+            let check_len = buf.len().min(2048);
+            if buf[..check_len].contains(&0) {
+                return LocalFilePayload {
+                    kind: "error".into(),
+                    name,
+                    mime: "application/octet-stream".into(),
+                    text: String::new(),
+                    base64: String::new(),
+                    bytes: total_bytes,
+                    truncated: false,
+                    error: "暂不支持直接读取二进制文件，请选文本/代码/文档或图片".into(),
+                };
+            }
+            let truncated = buf.len() > MAX_TEXT_BYTES || total_bytes > MAX_TEXT_BYTES;
+            if buf.len() > MAX_TEXT_BYTES {
+                buf.truncate(MAX_TEXT_BYTES);
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            LocalFilePayload {
+                kind: "text".into(),
+                name,
+                mime: "text/plain".into(),
+                text,
+                base64: String::new(),
+                bytes: total_bytes,
+                truncated,
+                error: String::new(),
+            }
+        }
+        Err(e) => LocalFilePayload {
+            kind: "error".into(),
+            name,
+            mime: String::new(),
+            text: String::new(),
+            base64: String::new(),
+            bytes: 0,
+            truncated: false,
+            error: format!("读取文件失败：{e}"),
+        },
+    }
+}
+
+#[tauri::command]
+fn get_desktop_info(window: WebviewWindow, state: State<'_, Arc<DesktopState>>) -> Result<DesktopInfo, String> {
+    assert_trusted_window(&window)?;
+    let last = state
+        .last_external_window
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Ok(DesktopInfo {
+        platform: std::env::consts::OS.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        always_on_top: state.always_on_top.load(Ordering::Relaxed),
+        last_active_window: last,
+    })
+}
+
+#[tauri::command]
+fn set_always_on_top(
+    window: WebviewWindow,
+    state: State<'_, Arc<DesktopState>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    assert_trusted_window(&window)?;
+    window.set_always_on_top(enabled).map_err(|e| e.to_string())?;
+    state.always_on_top.store(enabled, Ordering::Relaxed);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn notify_message(window: WebviewWindow, app: AppHandle, title: String, body: String) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    let clean_title = if title.trim().is_empty() {
+        "Famila".to_string()
+    } else {
+        title.trim().chars().take(48).collect()
+    };
+    let clean_body: String = body.trim().chars().take(180).collect();
+    if clean_body.is_empty() {
+        return Ok(());
+    }
+    app.notification()
+        .builder()
+        .title(&clean_title)
+        .body(&clean_body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_active_window(window: WebviewWindow, state: State<'_, Arc<DesktopState>>) -> Result<ActiveWindowInfo, String> {
+    assert_trusted_window(&window)?;
+    if let Some(cur) = query_frontmost_window_os() {
+        if !is_self_app(&cur.app_name) {
+            if let Ok(mut guard) = state.last_external_window.lock() {
+                *guard = cur.clone();
+            }
+            return Ok(cur);
+        }
+    }
+    Ok(state
+        .last_external_window
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+async fn capture_screenshot(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+    mode: String,
+) -> Result<CaptureResult, String> {
+    assert_trusted_window(&window)?;
+    let interactive = mode != "full";
+    let was_visible = window.is_visible().unwrap_or(true);
+    let active_window = state
+        .last_external_window
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    // Hide our own window briefly during full-screen or area capture so we capture the user's real workspace.
+    if was_visible {
+        let _ = window.hide();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+    }
+
+    let shot = tokio::task::spawn_blocking(move || capture_screen_bytes(interactive))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    if was_visible {
+        show_and_focus_main(&app);
+    }
+
+    match shot {
+        Some(bytes) => Ok(CaptureResult {
+            cancelled: false,
+            mime: "image/png".to_string(),
+            base64: BASE64.encode(&bytes),
+            bytes: bytes.len(),
+            active_window,
+        }),
+        None => Ok(CaptureResult {
+            cancelled: true,
+            mime: String::new(),
+            base64: String::new(),
+            bytes: 0,
+            active_window,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn pick_local_files(window: WebviewWindow, app: AppHandle) -> Result<Vec<LocalFilePayload>, String> {
+    assert_trusted_window(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("选择要发给 Famila 的本地文件或图片")
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
+    let picked = rx.await.map_err(|_| "文件选择已取消".to_string())?;
+    let Some(paths) = picked else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for fp in paths.into_iter().take(MAX_FILES_PER_PICK) {
+        if let Ok(path) = fp.into_path() {
+            out.push(read_single_local_file(&path));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let shared_state = Arc::new(DesktopState::default());
+    let tracker_state = Arc::clone(&shared_state);
+
+    // Lightweight background active-window tracker (remembers the last non-Famila app for screen context).
+    std::thread::spawn(move || loop {
+        if let Some(info) = query_frontmost_window_os() {
+            if !is_self_app(&info.app_name) {
+                if let Ok(mut guard) = tracker_state.last_external_window.lock() {
+                    *guard = info;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+    });
+
+    tauri::Builder::default()
+        .manage(Arc::clone(&shared_state))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let toggle_sc = Shortcut::new(Some(Modifiers::ALT), Code::Space);
+                    let shot_sc = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS);
+                    let shot_sc_ctrl = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS);
+                    if shortcut == &toggle_sc {
+                        toggle_main_window(app);
+                    } else if shortcut == &shot_sc || shortcut == &shot_sc_ctrl {
+                        let _ = app.emit("famila-quick-screenshot", ());
+                    }
+                })
+                .build(),
+        )
+        .setup(move |app| {
+            // System Tray / Menu Bar
+            let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
+            let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
+            let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &shot_item, &pin_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Famila 桌面伴侣")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => toggle_main_window(app),
+                    "shot" => {
+                        let _ = app.emit("famila-quick-screenshot", ());
+                    }
+                    "pin" => {
+                        let state = app.state::<Arc<DesktopState>>();
+                        let next = !state.always_on_top.load(Ordering::Relaxed);
+                        if let Some(win) = app.get_webview_window("main") {
+                            if win.set_always_on_top(next).is_ok() {
+                                state.always_on_top.store(next, Ordering::Relaxed);
+                                let _ = app.emit("famila-pin-changed", next);
+                            }
+                        }
+                    }
+                    "quit" => {
+                        let state = app.state::<Arc<DesktopState>>();
+                        state.quitting.store(true, Ordering::Relaxed);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
+
+            // Register global hotkeys cleanly (ignore if another app already claimed the hotkey).
+            let _ = app
+                .global_shortcut()
+                .register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
+            #[cfg(target_os = "macos")]
+            let _ = app
+                .global_shortcut()
+                .register(Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS));
+            #[cfg(not(target_os = "macos"))]
+            let _ = app
+                .global_shortcut()
+                .register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS));
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<Arc<DesktopState>>();
+                if !state.quitting.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_info,
+            set_always_on_top,
+            notify_message,
+            get_active_window,
+            capture_screenshot,
+            pick_local_files
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Famila desktop shell");
+}

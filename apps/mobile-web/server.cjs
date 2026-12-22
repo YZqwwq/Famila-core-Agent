@@ -345,7 +345,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
 
   app.addHook('onRequest', async (req, res) => {
     res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+      .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if (['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) return res.code(403).send()
     const session = parseSession(req.headers.cookie)
     req.sessionExpiry = session.expiry

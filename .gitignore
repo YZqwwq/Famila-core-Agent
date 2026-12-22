@@ -10,3 +10,6 @@ evals/companion_zh/reports/
 .env.*
 !.env.example
 .DS_Store
+apps/desktop-shell/node_modules/
+apps/desktop-shell/src-tauri/target/
+apps/desktop-shell/src-tauri/gen/

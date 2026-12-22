@@ -1,0 +1,14 @@
+{
+  "name": "famila-desktop-shell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform (macOS + Windows) Tauri 2 desktop shell for Famila",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

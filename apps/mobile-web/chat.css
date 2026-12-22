@@ -1761,3 +1761,78 @@ dialog img {max-width:90vw;max-height:85vh}
 .page-dashboard dialog { color: var(--text); background: var(--surface-elevated); border: 0; border-radius: 14px }
 .page-dashboard dialog::backdrop { background: #0009 }
 .page-dashboard dialog img { display: block; margin-bottom: 12px }
+
+/* Desktop Companion Bar & Local File Tray (rendered only inside Famila Desktop) */
+.desktop-bar {
+  display: flex;
+  align-items: center;
+  gap: .36rem;
+  flex-wrap: wrap;
+  padding: 0 .25rem .42rem;
+}
+.desktop-pill {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: .76rem;
+  font-weight: 550;
+  line-height: 1;
+  padding: .36rem .68rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.desktop-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.desktop-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.desktop-pill:disabled { opacity: .5; cursor: default; }
+.desktop-hint {
+  margin-left: auto;
+  font-size: .72rem;
+  color: var(--text-muted);
+  user-select: none;
+}
+.file-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .36rem;
+  padding: 0 1rem;
+}
+.file-tray:empty { display: none; }
+.file-tray:not(:empty) { padding-bottom: .4rem; }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  max-width: 100%;
+  padding: .28rem .56rem;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: .77rem;
+  color: var(--text);
+}
+.file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16rem;
+}
+.file-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: .95rem;
+  line-height: 1;
+  padding: 0 .1rem;
+  cursor: pointer;
+}
+.file-chip-remove:hover { color: var(--danger); }

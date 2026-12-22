@@ -30,13 +30,14 @@ const TASK_STATUS_LABELS = {
   cancelled: '已取消',
 }
 // Suppress native Android WebView text selection & system context menu everywhere
-// except inside explicit editable inputs and the opt-in partial-selection sheet.
+// except inside explicit editable inputs, the opt-in partial-selection sheet, or desktop shell.
+const isDesktopShell = typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke)
 const isSelectableTarget = target => Boolean(target && target.closest && target.closest('input, textarea, .selectable-text'))
 document.addEventListener('contextmenu', event => {
-  if (!isSelectableTarget(event.target)) event.preventDefault()
+  if (!isDesktopShell && !isSelectableTarget(event.target)) event.preventDefault()
 })
 document.addEventListener('selectstart', event => {
-  if (!isSelectableTarget(event.target)) event.preventDefault()
+  if (!isDesktopShell && !isSelectableTarget(event.target)) event.preventDefault()
 })
 
 function formatClock(ms) {
@@ -945,9 +946,12 @@ if (byId('compose')) {
   if (jumpBtn) jumpBtn.onclick = () => scrollToBottom(true)
 
   const picked = []
+  const attachedFiles = []
+  let desktopBridge = null
   const syncSendButton = () => {
-    input.required = picked.length === 0
-    button.classList.toggle('empty', !input.value.trim() && !picked.length)
+    const hasAttachment = picked.length > 0 || attachedFiles.length > 0
+    input.required = !hasAttachment
+    button.classList.toggle('empty', !input.value.trim() && !hasAttachment)
   }
   const autoResize = () => {
     input.style.height = 'auto'
@@ -1022,6 +1026,9 @@ if (byId('compose')) {
         list.dataset.cursor = String(latestCursor)
       }
       append('famila', String(bubble.cursor), bubble.content, Number(bubble.created) || Date.now(), false, { meta: bubble.meta })
+      if (desktopBridge && (!document.hasFocus() || document.hidden)) {
+        desktopBridge.notifyReply(bubble)
+      }
       statusText('')
     })
   }
@@ -1604,23 +1611,305 @@ if (byId('compose')) {
     }
     item.querySelector('.bubble')?.append(grid)
   }
-  function buildPayload() {
+  function formatAttachedFilesBlock(maxChars) {
+    if (!attachedFiles.length || maxChars <= 120) return ''
+    const parts = []
+    let remaining = maxChars
+    for (const f of attachedFiles) {
+      if (remaining < 120) break
+      const header = `[附带本地文件：${f.name}${f.truncated ? '（原文件较长，已截断）' : ''}]\n\`\`\`\n`
+      const footer = '\n```'
+      const budget = remaining - header.length - footer.length - 4
+      if (budget <= 40) break
+      let body = String(f.text || '')
+      if (body.length > budget) {
+        body = body.slice(0, Math.max(0, budget - 16)) + '\n...(已截断)'
+      }
+      const block = header + body + footer
+      parts.push(block)
+      remaining -= block.length + 2
+    }
+    return parts.join('\n\n')
+  }
+  function buildPayload(extraPrefix = '') {
     const raw = input.value.trim()
-    const text = !raw ? '[发来 ' + picked.length + ' 张图片]' : quotedText ? `「${quotedText}」\n${raw}` : raw
+    let head = ''
+    if (quotedText) head += `「${quotedText}」\n`
+    if (extraPrefix) head += `${extraPrefix}\n`
+    let base = raw
+    if (!base && !attachedFiles.length) base = '[发来 ' + picked.length + ' 张图片]'
+    else if (!base && attachedFiles.length) base = '请看我发来的本地文件：' + attachedFiles.map(f => f.name).join('、')
+    const mainText = (head + base).trim()
+    const fileBlock = formatAttachedFilesBlock(15800 - mainText.length - 2)
+    const text = (fileBlock ? `${mainText}\n\n${fileBlock}` : mainText).slice(0, 15950)
     const attachments = picked.map(p => p.attachment)
     const same = pending?.text === text && (pending.attachments?.length || 0) === picked.length &&
       attachments.every((a, i) => a.mediaId === pending.attachments[i].mediaId)
     return { id: same ? pending.id : crypto.randomUUID(), text, ...(attachments.length ? { attachments } : {}) }
   }
+
+  // Universal clipboard image paste support (desktop browsers + Tauri desktop shell)
+  input.addEventListener('paste', event => {
+    const items = event.clipboardData?.items
+    if (!items || button.disabled) return
+    const limit = Number(picker.dataset.limit) || 4
+    const maxBytes = Number(picker.dataset.bytes) || 10485760
+    let added = 0
+    for (const item of items) {
+      if (item.kind !== 'file' || !/^image\/(jpeg|png|webp|gif)$/.test(item.type)) continue
+      const file = item.getAsFile()
+      if (!file) continue
+      if (picked.length >= limit || file.size > maxBytes) {
+        showToast('已超过图片数量或大小限制')
+        break
+      }
+      addPhoto({ file, url: URL.createObjectURL(file) })
+      added++
+    }
+    if (added > 0) {
+      syncSendButton()
+      showToast(added > 1 ? `已粘贴 ${added} 张图片` : '已粘贴图片')
+    }
+  })
+
+  // Tauri 2 Desktop Companion Bridge (only activates inside Famila Desktop)
+  if (isDesktopShell) {
+    const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args)
+    const listen = (name, cb) => window.__TAURI__?.event?.listen ? window.__TAURI__.event.listen(name, cb) : null
+    const base64ToFile = (b64, mime, filename) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      return new File([bytes], filename, { type: mime || 'image/png' })
+    }
+
+    const composeForm = byId('compose')
+    const fileTray = document.createElement('div')
+    fileTray.id = 'file-tray'
+    fileTray.className = 'file-tray'
+    composeForm.parentNode.insertBefore(fileTray, composeForm)
+
+    const bar = document.createElement('div')
+    bar.id = 'desktop-bar'
+    bar.className = 'desktop-bar'
+    bar.setAttribute('aria-label', '桌面端快捷能力')
+
+    const makePill = (id, label, title) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.id = id
+      btn.className = 'desktop-pill'
+      btn.textContent = label
+      btn.title = title
+      return btn
+    }
+
+    const shotBtn = makePill('desktop-shot', '截屏', '框选或截取屏幕画面发给 Famila')
+    const fileBtn = makePill('desktop-file', '附文件', '读取本地文本、代码、文档或图片发给 Famila')
+    const screenBtn = makePill('desktop-screen', '屏幕感知', '开启后发送消息时自动附带当前屏幕画面和窗口名')
+    const pinBtn = makePill('desktop-pin', '置顶', '让 Famila 窗口悬浮在最前')
+    const hint = document.createElement('span')
+    hint.className = 'desktop-hint'
+    hint.textContent = 'Alt+Space 呼出'
+    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, hint)
+    composeForm.prepend(bar)
+
+    let screenAware = false
+    try { screenAware = sessionStorage.getItem('famila_screen_aware') === '1' } catch {}
+    let pinned = false
+    const syncDesktopUi = () => {
+      screenBtn.classList.toggle('active', screenAware)
+      screenBtn.setAttribute('aria-pressed', String(screenAware))
+      pinBtn.classList.toggle('active', pinned)
+      pinBtn.setAttribute('aria-pressed', String(pinned))
+    }
+    syncDesktopUi()
+
+    const renderFileTray = () => {
+      fileTray.replaceChildren()
+      for (const f of attachedFiles) {
+        const chip = document.createElement('span')
+        chip.className = 'file-chip'
+        const label = document.createElement('span')
+        label.className = 'file-chip-name'
+        const kb = Math.max(1, Math.round((f.bytes || f.text.length) / 1024))
+        label.textContent = `${f.name} (${kb}KB${f.truncated ? '·已截断' : ''})`
+        const rm = document.createElement('button')
+        rm.type = 'button'
+        rm.className = 'file-chip-remove'
+        rm.setAttribute('aria-label', '移除文件')
+        rm.textContent = '×'
+        rm.onclick = () => {
+          if (button.disabled) return
+          const idx = attachedFiles.indexOf(f)
+          if (idx >= 0) attachedFiles.splice(idx, 1)
+          renderFileTray()
+          syncSendButton()
+        }
+        chip.append(label, rm)
+        fileTray.append(chip)
+      }
+    }
+
+    const triggerQuickScreenshot = async () => {
+      if (button.disabled) return
+      const limit = Number(picker.dataset.limit) || 4
+      if (picked.length >= limit) {
+        showToast('图片数量已达上限')
+        return
+      }
+      shotBtn.disabled = true
+      try {
+        const res = await invoke('capture_screenshot', { mode: 'area' })
+        if (!res || res.cancelled || !res.base64) return
+        const file = base64ToFile(res.base64, res.mime || 'image/png', `screenshot-${Date.now()}.png`)
+        addPhoto({ file, url: URL.createObjectURL(file) })
+        syncSendButton()
+        input.focus()
+        const winLabel = res.activeWindow?.appName ? `（${res.activeWindow.appName}）` : ''
+        showToast('截屏已就绪' + winLabel)
+      } catch (err) {
+        showToast(typeof err === 'string' ? err : '截屏失败，请确认系统录屏权限')
+      } finally {
+        shotBtn.disabled = false
+      }
+    }
+
+    shotBtn.onclick = () => void triggerQuickScreenshot()
+
+    fileBtn.onclick = async () => {
+      if (button.disabled) return
+      fileBtn.disabled = true
+      try {
+        const items = await invoke('pick_local_files')
+        if (!Array.isArray(items) || !items.length) return
+        const limit = Number(picker.dataset.limit) || 4
+        let addedCount = 0
+        for (const item of items) {
+          if (item.kind === 'error') {
+            showToast(`${item.name}: ${item.error || '无法读取'}`)
+            continue
+          }
+          if (item.kind === 'image' && item.base64) {
+            if (picked.length >= limit) {
+              showToast('图片数量已达上限')
+              continue
+            }
+            const file = base64ToFile(item.base64, item.mime || 'image/png', item.name || 'image.png')
+            addPhoto({ file, url: URL.createObjectURL(file) })
+            addedCount++
+          } else if (item.kind === 'text') {
+            if (attachedFiles.length >= 4) {
+              showToast('单条消息最多附带 4 个本地文件')
+              break
+            }
+            attachedFiles.push({
+              name: item.name || 'file.txt',
+              text: item.text || '',
+              bytes: item.bytes || 0,
+              truncated: Boolean(item.truncated),
+            })
+            addedCount++
+          }
+        }
+        renderFileTray()
+        syncSendButton()
+        if (addedCount > 0) {
+          input.focus()
+          showToast(`已附带 ${addedCount} 个文件`)
+        }
+      } catch (err) {
+        showToast(typeof err === 'string' ? err : '读取文件失败')
+      } finally {
+        fileBtn.disabled = false
+      }
+    }
+
+    screenBtn.onclick = () => {
+      screenAware = !screenAware
+      try { sessionStorage.setItem('famila_screen_aware', screenAware ? '1' : '0') } catch {}
+      syncDesktopUi()
+      showToast(screenAware ? '已开启屏幕感知：发送消息时自动附带屏幕画面' : '已关闭屏幕感知')
+    }
+
+    pinBtn.onclick = async () => {
+      try {
+        pinned = Boolean(await invoke('set_always_on_top', { enabled: !pinned }))
+        syncDesktopUi()
+        showToast(pinned ? '窗口已置顶' : '已取消置顶')
+      } catch {}
+    }
+
+    invoke('get_desktop_info').then(info => {
+      if (!info) return
+      pinned = Boolean(info.alwaysOnTop)
+      syncDesktopUi()
+      hint.textContent = info.platform === 'macos'
+        ? '⌥Space 呼出 · ⌘⇧S 截屏'
+        : 'Alt+Space 呼出 · Ctrl+Shift+S 截屏'
+    }).catch(() => {})
+
+    void listen('famila-quick-screenshot', () => void triggerQuickScreenshot())
+    void listen('famila-pin-changed', event => {
+      pinned = Boolean(event?.payload)
+      syncDesktopUi()
+    })
+
+    desktopBridge = {
+      isScreenAware: () => screenAware,
+      clearFiles: () => {
+        attachedFiles.length = 0
+        renderFileTray()
+      },
+      captureScreenContext: async () => {
+        if (!screenAware) return ''
+        let prefix = ''
+        const limit = Number(picker.dataset.limit) || 4
+        if (!picked.some(p => p.autoScreen) && picked.length < limit) {
+          statusText('正在捕捉当前屏幕…')
+          try {
+            const res = await invoke('capture_screenshot', { mode: 'full' })
+            if (res && !res.cancelled && res.base64) {
+              const file = base64ToFile(res.base64, res.mime || 'image/png', `screen-${Date.now()}.png`)
+              addPhoto({ file, url: URL.createObjectURL(file), autoScreen: true })
+              const appName = res.activeWindow?.appName || ''
+              const winTitle = res.activeWindow?.windowTitle || ''
+              if (appName) {
+                prefix = winTitle ? `[当前屏幕：${appName} — ${winTitle}]` : `[当前屏幕：${appName}]`
+              }
+            }
+          } catch {}
+        } else {
+          try {
+            const win = await invoke('get_active_window')
+            if (win?.appName) {
+              prefix = win.windowTitle ? `[当前窗口：${win.appName} — ${win.windowTitle}]` : `[当前窗口：${win.appName}]`
+            }
+          } catch {}
+        }
+        return prefix
+      },
+      notifyReply: bubble => {
+        const text = String(bubble?.content || '').trim()
+        const body = text || (bubble?.meta?.images?.length ? '给你发来了一张新图片' : bubble?.meta?.sticker ? '给你发来了一张表情包' : '发来了新消息')
+        invoke('notify_message', { title: 'Famila', body }).catch(() => {})
+      },
+    }
+  }
+
   byId('compose').onsubmit = async event => {
     event.preventDefault()
-    if ((!input.value.trim() && !picked.length) || button.disabled) return
+    if ((!input.value.trim() && !picked.length && !attachedFiles.length) || button.disabled) return
     if (picked.some(p => p.restoring)) {
       showToast('请等待图片恢复，或移除无法预览的图片')
       return
     }
     button.disabled = input.disabled = true
     try {
+      let screenPrefix = ''
+      if (desktopBridge && desktopBridge.isScreenAware()) {
+        screenPrefix = await desktopBridge.captureScreenContext()
+      }
       if (picked.length) statusText('正在上传图片…')
       for(const p of picked){
         if(p.attachment) continue
@@ -1628,12 +1917,15 @@ if (byId('compose')) {
         if(!r.ok) throw Error('图片上传失败')
         p.attachment=await r.json()
       }
-      pending = buildPayload()
+      pending = buildPayload(screenPrefix)
       draft.write(pending)
       const ok = await sendPayload(pending)
       if (!ok) return
       for (const p of picked) if (p.file) URL.revokeObjectURL(p.url)
-      picked.length=0;byId('image-tray').replaceChildren();input.required=true
+      picked.length=0;byId('image-tray').replaceChildren()
+      if (desktopBridge) desktopBridge.clearFiles()
+      else attachedFiles.length = 0
+      input.required=true
       void syncMissed()
       draft.clear()
       clearQuote()
