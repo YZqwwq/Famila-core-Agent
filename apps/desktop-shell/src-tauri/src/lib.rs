@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::UpdaterExt;
 
 const TRUSTED_ORIGIN: &str = "https://famila.taliaterritory.com";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -34,6 +35,15 @@ pub struct DesktopInfo {
     pub version: String,
     pub always_on_top: bool,
     pub last_active_window: ActiveWindowInfo,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub available: bool,
+    pub current_version: String,
+    pub version: String,
+    pub notes: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -180,17 +190,17 @@ fn temp_capture_path() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("famila-shot-{}-{}.png", std::process::id(), ts))
+    std::env::temp_dir().join(format!("famila-shot-{}-{}.jpg", std::process::id(), ts))
 }
 
 #[cfg(target_os = "macos")]
-fn capture_screen_bytes(interactive: bool) -> Result<Option<Vec<u8>>, String> {
+fn capture_screen_bytes(interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     let path = temp_capture_path();
     let mut cmd = std::process::Command::new("/usr/sbin/screencapture");
     if interactive {
         cmd.arg("-i");
     }
-    cmd.arg("-x").arg(&path);
+    cmd.arg("-t").arg("jpg").arg("-x").arg(&path);
     let status = cmd
         .status()
         .map_err(|e| format!("无法调用系统截屏：{e}"))?;
@@ -198,16 +208,21 @@ fn capture_screen_bytes(interactive: bool) -> Result<Option<Vec<u8>>, String> {
         // User pressed Esc in interactive mode, or screen recording permission was denied.
         return Ok(None);
     }
+    // Downscale Retina screenshots to max 1600px JPEG (~150-250KB) for fast IPC & upload.
+    let _ = std::process::Command::new("/usr/bin/sips")
+        .args(["-Z", "1600", "-s", "format", "jpeg", "-s", "formatOptions", "82"])
+        .arg(&path)
+        .output();
     let bytes = fs::read(&path).map_err(|e| format!("读取截屏失败：{e}"))?;
     let _ = fs::remove_file(&path);
     if !status.success() || bytes.is_empty() {
         return Ok(None);
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, "image/jpeg")))
 }
 
 #[cfg(target_os = "windows")]
-fn capture_screen_bytes(_interactive: bool) -> Result<Option<Vec<u8>>, String> {
+fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let path = temp_capture_path();
@@ -217,12 +232,29 @@ fn capture_screen_bytes(_interactive: bool) -> Result<Option<Vec<u8>>, String> {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-$g = [System.Drawing.Graphics]::FromImage($bmp)
+$raw = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+$g = [System.Drawing.Graphics]::FromImage($raw)
 $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$bmp.Save('{escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
-$bmp.Dispose()
+$maxDim = [Math]::Max($raw.Width, $raw.Height)
+if ($maxDim -gt 1600) {{
+  $scale = 1600.0 / $maxDim
+  $nw = [Math]::Max(1, [int][Math]::Round($raw.Width * $scale))
+  $nh = [Math]::Max(1, [int][Math]::Round($raw.Height * $scale))
+  $out = New-Object System.Drawing.Bitmap $nw, $nh
+  $g2 = [System.Drawing.Graphics]::FromImage($out)
+  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g2.DrawImage($raw, 0, 0, $nw, $nh)
+  $g2.Dispose()
+  $raw.Dispose()
+}} else {{
+  $out = $raw
+}}
+$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1
+$ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]82)
+$out.Save('{escaped}', $codec, $ep)
+$out.Dispose()
 "#
     );
     let status = std::process::Command::new("powershell.exe")
@@ -238,11 +270,11 @@ $bmp.Dispose()
     if !status.success() || bytes.is_empty() {
         return Ok(None);
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, "image/jpeg")))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn capture_screen_bytes(_interactive: bool) -> Result<Option<Vec<u8>>, String> {
+fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     Err("当前系统暂不支持内置截屏".to_string())
 }
 
@@ -480,9 +512,9 @@ async fn capture_screenshot(
     }
 
     match shot {
-        Some(bytes) => Ok(CaptureResult {
+        Some((bytes, mime)) => Ok(CaptureResult {
             cancelled: false,
-            mime: "image/png".to_string(),
+            mime: mime.to_string(),
             base64: BASE64.encode(&bytes),
             bytes: bytes.len(),
             active_window,
@@ -495,6 +527,45 @@ async fn capture_screenshot(
             active_window,
         }),
     }
+}
+
+async fn check_update_inner(app: &AppHandle) -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let updater = app.updater().map_err(|e| format!("更新模块初始化失败：{e}"))?;
+    match updater.check().await.map_err(|e| format!("检查更新失败：{e}"))? {
+        Some(update) => Ok(UpdateCheckResult {
+            available: true,
+            current_version: current,
+            version: update.version.clone(),
+            notes: update.body.clone().unwrap_or_default(),
+        }),
+        None => Ok(UpdateCheckResult {
+            available: false,
+            current_version: current,
+            version: String::new(),
+            notes: String::new(),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn check_desktop_update(window: WebviewWindow, app: AppHandle) -> Result<UpdateCheckResult, String> {
+    assert_trusted_window(&window)?;
+    check_update_inner(&app).await
+}
+
+#[tauri::command]
+async fn install_desktop_update(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    let updater = app.updater().map_err(|e| format!("更新模块初始化失败：{e}"))?;
+    let Some(update) = updater.check().await.map_err(|e| format!("检查更新失败：{e}"))? else {
+        return Err("当前已是最新版本".to_string());
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("安装更新失败：{e}"))?;
+    app.restart();
 }
 
 #[tauri::command]
@@ -528,6 +599,8 @@ pub fn run() {
         .manage(Arc::clone(&shared_state))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -550,8 +623,9 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
             let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "update", "检查桌面端更新", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &shot_item, &pin_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &shot_item, &pin_item, &update_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -570,6 +644,26 @@ pub fn run() {
                                 let _ = app.emit("famila-pin-changed", next);
                             }
                         }
+                    }
+                    "update" => {
+                        show_and_focus_main(app);
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            match check_update_inner(&handle).await {
+                                Ok(info) if info.available => {
+                                    let _ = handle.emit("famila-update-available", info);
+                                }
+                                Ok(info) => {
+                                    let _ = handle.emit(
+                                        "famila-update-status",
+                                        format!("当前已是最新桌面版 v{}", info.current_version),
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = handle.emit("famila-update-status", err);
+                                }
+                            }
+                        });
                     }
                     "quit" => {
                         let state = app.state::<Arc<DesktopState>>();
@@ -639,7 +733,9 @@ pub fn run() {
             notify_message,
             get_active_window,
             capture_screenshot,
-            pick_local_files
+            pick_local_files,
+            check_desktop_update,
+            install_desktop_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Famila desktop shell");

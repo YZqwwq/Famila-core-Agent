@@ -382,7 +382,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.addHook('onRequest', async (req, res) => {
     res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-    if (['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) return res.code(403).send()
+    if (['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) {
+      console.warn(`[mobile] rejected ${req.method} ${req.url} origin=${String(req.headers.origin || '(none)')}`)
+      return res.code(403).send()
+    }
     const session = parseSession(req.headers.cookie)
     req.sessionExpiry = session.expiry
     req.sessionNonce = session.nonce
@@ -395,7 +398,12 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">${AVATAR}</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
       return sendHtml(req, res, 401, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-login'))
     }
-    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
+    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/desktop/latest.json', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
+  })
+  app.addHook('onResponse', async (req, res) => {
+    if (['POST', 'DELETE'].includes(req.method) && res.statusCode >= 400) {
+      console.warn(`[mobile] ${req.method} ${req.url} -> ${res.statusCode}`)
+    }
   })
 
   require('./releases.cjs').releaseRoutes(app, releaseDir)
@@ -837,7 +845,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     if (legacy && attachments?.length) return res.code(503).send({ error: '当前运行模式不支持图片' })
     if (req.body?.text !== undefined && typeof req.body.text !== 'string') return res.code(400).send()
     const text = req.body?.text?.trim() || (stickerId?'[表情包]':'') || (attachments?.length ? '[发来 '+attachments.length+' 张图片]' : '')
-    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) || typeof text !== 'string' || !text.trim() || text.length > 16000) return res.code(400).send()
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) || typeof text !== 'string' || !text.trim() || text.length > 16000) {
+      console.warn(`[mobile] rejected POST /say 400 idOk=${typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)} textLen=${typeof text === 'string' ? text.length : -1}`)
+      return res.code(400).send()
+    }
     const cleanRetryOf = typeof retryOf === 'string' && retryOf.trim() && retryOf.trim().length <= 128 ? retryOf.trim() : null
     if (legacy) {
       const response = await upstream('/messages', { method: 'POST', body: JSON.stringify({ requestId: id, text }), signal: AbortSignal.timeout(15000) }, req.identity)

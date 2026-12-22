@@ -102,13 +102,13 @@ function summarizeTask(summary) {
 }
 
 let toastTimer = null
-function showToast(message) {
+function showToast(message, durationMs = 1800) {
   const el = byId('toast')
   if (!el) return
   el.textContent = message
   el.hidden = false
   if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { el.hidden = true }, 1600)
+  toastTimer = setTimeout(() => { el.hidden = true }, durationMs)
 }
 
 async function copyText(text, toastMsg = '已复制') {
@@ -439,7 +439,7 @@ async function openDocument(card, headers = {}) {
   try {
     const url = '/api/documents/' + encodeURIComponent(card.id)
     const response = await fetch(url, {headers, signal:controller.signal})
-    if (!response.ok) throw Error()
+    if (!response.ok) throw Error('HTTP ' + response.status)
     const doc = await response.json()
     heading.textContent = doc.title || card.title || '文档'
     renderRichText(article, doc.markdown)
@@ -965,7 +965,9 @@ if (byId('compose')) {
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches
     if (!coarse && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
-      byId('compose').requestSubmit()
+      const form = byId('compose')
+      if (typeof form.requestSubmit === 'function') form.requestSubmit()
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     }
   })
   syncSendButton()
@@ -1399,7 +1401,7 @@ if (byId('compose')) {
       statusText(msg)
       return false
     }
-    if (!response.ok) throw Error()
+    if (!response.ok) throw Error('HTTP ' + response.status)
     if (failedSourceItem) removeUserItem(failedSourceItem)
     append('me', payload.id, payload.text, Date.now(), true, { status: 'queued' })
     if(payload.stickerId)renderSticker(itemsByKey.get('me/'+payload.id),{id:payload.stickerId})
@@ -1470,8 +1472,12 @@ if (byId('compose')) {
       canvas.width=Math.max(1,Math.round(bitmap.width*scale))
       canvas.height=Math.max(1,Math.round(bitmap.height*scale))
       canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
-      const compressed=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.9))
-      return compressed && compressed.size<file.size ? compressed : file
+      let compressed=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.88))
+      // Safari / macOS WKWebView ignores image/webp encoding and falls back to huge PNG; use JPEG instead.
+      if (!compressed || compressed.type === 'image/png') {
+        compressed = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+      }
+      return compressed && (compressed.size < file.size || scale < 1) ? compressed : file
     } catch { return file } finally { bitmap?.close() }
   }
   picker.onchange=async()=>{
@@ -1776,11 +1782,33 @@ if (byId('compose')) {
     const fileBtn = makePill('desktop-file', '附文件', '读取本地文本、代码、文档或图片发给 Famila')
     const screenBtn = makePill('desktop-screen', '屏幕感知', '开启后发送消息时自动附带当前屏幕画面和窗口名')
     const pinBtn = makePill('desktop-pin', '置顶', '让 Famila 窗口悬浮在最前')
+    const updateBtn = makePill('desktop-update', '更新', '下载并安装新版 Famila 桌面端')
+    updateBtn.classList.add('desktop-update-pill')
+    updateBtn.hidden = true
     const hint = document.createElement('span')
     hint.className = 'desktop-hint'
     hint.textContent = 'Alt+Space 呼出'
-    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, hint)
+    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, updateBtn, hint)
     composeForm.prepend(bar)
+
+    const showUpdateOffer = info => {
+      if (!info || !info.available || !info.version) return
+      updateBtn.textContent = `发现新版 v${info.version} · 更新`
+      updateBtn.title = info.notes || `一键更新到 v${info.version} 并重启`
+      updateBtn.hidden = false
+    }
+    updateBtn.onclick = async () => {
+      updateBtn.disabled = true
+      updateBtn.textContent = '正在下载更新…'
+      try {
+        await invoke('install_desktop_update')
+        updateBtn.textContent = '正在重启…'
+      } catch (err) {
+        updateBtn.disabled = false
+        updateBtn.textContent = '重试更新'
+        showToast(typeof err === 'string' ? err : '更新失败，请稍后再试', 4500)
+      }
+    }
 
     let screenAware = false
     try { screenAware = sessionStorage.getItem('famila_screen_aware') === '1' } catch {}
@@ -1924,6 +1952,20 @@ if (byId('compose')) {
       pinned = Boolean(event?.payload)
       syncDesktopUi()
     })
+    void listen('famila-update-available', event => {
+      showUpdateOffer(event?.payload)
+      if (event?.payload?.version) {
+        showToast(`发现桌面端新版 v${event.payload.version}，可点击输入框上方一键更新`, 4500)
+      }
+    })
+    void listen('famila-update-status', event => {
+      const msg = typeof event?.payload === 'string' ? event.payload : ''
+      if (msg) showToast(msg, 3500)
+    })
+    // Quietly check for a newer desktop shell once per window load.
+    setTimeout(() => {
+      invoke('check_desktop_update').then(showUpdateOffer).catch(() => {})
+    }, 3000)
 
     desktopBridge = {
       isScreenAware: () => screenAware,
@@ -1938,7 +1980,10 @@ if (byId('compose')) {
         if (!picked.some(p => p.autoScreen) && picked.length < limit) {
           statusText('正在捕捉当前屏幕…')
           try {
-            const res = await invoke('capture_screenshot', { mode: 'full' })
+            const res = await Promise.race([
+              invoke('capture_screenshot', { mode: 'full' }),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('屏幕捕捉超时')), 6000)),
+            ])
             if (res && !res.cancelled && res.base64) {
               const file = base64ToFile(res.base64, res.mime || 'image/png', `screen-${Date.now()}.png`)
               addPhoto({ file, url: URL.createObjectURL(file), autoScreen: true })
@@ -1981,12 +2026,25 @@ if (byId('compose')) {
         screenPrefix = await desktopBridge.captureScreenContext()
       }
       if (picked.length) statusText('正在上传图片…')
-      for(const p of picked){
-        if(p.attachment) continue
-        const r=await fetch('/api/media/upload',{method:'POST',headers:{'content-type':'application/octet-stream'},body:await compressPhoto(p.file)})
-        if(!r.ok) throw Error('图片上传失败')
-        p.attachment=await r.json()
+      for (let i = picked.length - 1; i >= 0; i--) {
+        const p = picked[i]
+        if (p.attachment) continue
+        const compressed = await compressPhoto(p.file)
+        const r = await fetch('/api/media/upload', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: compressed })
+        if (!r.ok) {
+          if (p.autoScreen && input.value.trim()) {
+            // Never let an auto screen-aware capture failure block sending the user's text message.
+            if (p.file) URL.revokeObjectURL(p.url)
+            picked.splice(i, 1)
+            byId('image-tray').children[i]?.remove()
+            showToast('屏幕截图上传失败（HTTP ' + r.status + '），已改为纯文字发送', 4500)
+            continue
+          }
+          throw Error('图片上传失败（HTTP ' + r.status + '）')
+        }
+        p.attachment = await r.json()
       }
+      statusText('发送中…')
       pending = buildPayload(screenPrefix)
       draft.write(pending)
       const ok = await sendPayload(pending)
@@ -2002,9 +2060,10 @@ if (byId('compose')) {
       pending = null
       input.value = ''
       autoResize()
-    } catch {
+    } catch (err) {
       statusText('未发出')
-      showToast('发送失败，请检查网络后重新发送')
+      const detail = err && err.message ? `（${err.message}）` : ''
+      showToast('发送失败' + detail + '，请检查网络或刷新重试', 4500)
     }
     finally { button.disabled = input.disabled = false }
   }

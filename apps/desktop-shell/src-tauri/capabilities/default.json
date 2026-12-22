@@ -12,6 +12,8 @@
     "core:default",
     "notification:default",
     "dialog:default",
-    "global-shortcut:default"
+    "global-shortcut:default",
+    "updater:default",
+    "process:default"
   ]
 }

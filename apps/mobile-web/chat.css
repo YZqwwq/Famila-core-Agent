@@ -1793,6 +1793,17 @@ dialog img {max-width:90vw;max-height:85vh}
   border-color: var(--accent);
   color: var(--accent);
 }
+.desktop-update-pill {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.desktop-update-pill:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #fff;
+}
 .desktop-pill:disabled { opacity: .5; cursor: default; }
 .desktop-hint {
   margin-left: auto;
