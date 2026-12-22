@@ -1,6 +1,6 @@
 [package]
 name = "famila-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "Famila cross-platform desktop companion shell"
 authors = ["YZ"]
 edition = "2021"

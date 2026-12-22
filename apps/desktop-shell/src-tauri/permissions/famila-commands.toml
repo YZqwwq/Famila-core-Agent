@@ -1,0 +1,13 @@
+[[permission]]
+identifier = "allow-famila-desktop"
+description = "Allow trusted Famila web origin to invoke Famila desktop companion commands"
+commands.allow = [
+  "get_desktop_info",
+  "set_always_on_top",
+  "notify_message",
+  "get_active_window",
+  "capture_screenshot",
+  "pick_local_files",
+  "check_desktop_update",
+  "install_desktop_update"
+]

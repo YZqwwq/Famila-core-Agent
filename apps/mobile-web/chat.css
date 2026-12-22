@@ -1766,23 +1766,70 @@ dialog img {max-width:90vw;max-height:85vh}
 .desktop-bar {
   display: flex;
   align-items: center;
-  gap: .36rem;
+  gap: .28rem;
   flex-wrap: wrap;
-  padding: 0 .25rem .42rem;
+  padding: 0 .35rem .36rem;
 }
+.desktop-icon-btn {
+  position: relative;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.desktop-icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+.desktop-icon-btn:hover {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+.desktop-icon-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 91, 219, 0.28);
+  color: var(--accent);
+}
+.desktop-icon-btn.active::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.desktop-icon-btn:disabled { opacity: .45; cursor: default; }
 .desktop-pill {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
   border: 1px solid var(--border);
   background: var(--surface-elevated);
   color: var(--text-secondary);
   font: inherit;
-  font-size: .76rem;
+  font-size: .74rem;
   font-weight: 550;
   line-height: 1;
-  padding: .36rem .68rem;
+  padding: .34rem .62rem;
   border-radius: 999px;
   cursor: pointer;
   transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.desktop-pill svg {
+  width: 13px;
+  height: 13px;
 }
 .desktop-pill:hover {
   border-color: var(--border-strong);
@@ -1794,6 +1841,7 @@ dialog img {max-width:90vw;max-height:85vh}
   color: var(--accent);
 }
 .desktop-update-pill {
+  margin-left: auto;
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
@@ -1805,12 +1853,6 @@ dialog img {max-width:90vw;max-height:85vh}
   color: #fff;
 }
 .desktop-pill:disabled { opacity: .5; cursor: default; }
-.desktop-hint {
-  margin-left: auto;
-  font-size: .72rem;
-  color: var(--text-muted);
-  user-select: none;
-}
 .file-tray {
   display: flex;
   flex-wrap: wrap;

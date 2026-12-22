@@ -1768,44 +1768,52 @@ if (byId('compose')) (() => {
     bar.className = 'desktop-bar'
     bar.setAttribute('aria-label', '桌面端快捷能力')
 
-    const makePill = (id, label, title) => {
+    const DESKTOP_ICONS = {
+      shot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>',
+      file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"/></svg>',
+      screen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+      pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 17 0 5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+      update: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>',
+    }
+    const makeIconBtn = (id, svg, label, title) => {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.id = id
-      btn.className = 'desktop-pill'
-      btn.textContent = label
+      btn.className = 'desktop-icon-btn'
+      btn.setAttribute('aria-label', label)
       btn.title = title
+      btn.innerHTML = svg
       return btn
     }
 
-    const shotBtn = makePill('desktop-shot', '截屏', '框选或截取屏幕画面发给 Famila')
-    const fileBtn = makePill('desktop-file', '附文件', '读取本地文本、代码、文档或图片发给 Famila')
-    const screenBtn = makePill('desktop-screen', '屏幕感知', '开启后发送消息时自动附带当前屏幕画面和窗口名')
-    const pinBtn = makePill('desktop-pin', '置顶', '让 Famila 窗口悬浮在最前')
-    const updateBtn = makePill('desktop-update', '更新', '下载并安装新版 Famila 桌面端')
-    updateBtn.classList.add('desktop-update-pill')
+    const shotBtn = makeIconBtn('desktop-shot', DESKTOP_ICONS.shot, '截屏', '截屏发给 Famila')
+    const fileBtn = makeIconBtn('desktop-file', DESKTOP_ICONS.file, '附文件', '附带本地文件或图片')
+    const screenBtn = makeIconBtn('desktop-screen', DESKTOP_ICONS.screen, '屏幕感知', '屏幕感知：关闭（点击开启）')
+    const pinBtn = makeIconBtn('desktop-pin', DESKTOP_ICONS.pin, '窗口置顶', '窗口置顶')
+    const updateBtn = document.createElement('button')
+    updateBtn.type = 'button'
+    updateBtn.id = 'desktop-update'
+    updateBtn.className = 'desktop-pill desktop-update-pill'
+    updateBtn.title = '下载并安装新版 Famila 桌面端'
     updateBtn.hidden = true
-    const hint = document.createElement('span')
-    hint.className = 'desktop-hint'
-    hint.textContent = 'Alt+Space 呼出'
-    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, updateBtn, hint)
+    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, updateBtn)
     composeForm.prepend(bar)
 
     const showUpdateOffer = info => {
       if (!info || !info.available || !info.version) return
-      updateBtn.textContent = `发现新版 v${info.version} · 更新`
-      updateBtn.title = info.notes || `一键更新到 v${info.version} 并重启`
+      updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>v${info.version}</span>`
+      updateBtn.title = info.notes || `点击更新到 v${info.version} 并重启`
       updateBtn.hidden = false
     }
     updateBtn.onclick = async () => {
       updateBtn.disabled = true
-      updateBtn.textContent = '正在下载更新…'
+      updateBtn.textContent = '更新中…'
       try {
         await invoke('install_desktop_update')
-        updateBtn.textContent = '正在重启…'
+        updateBtn.textContent = '重启中…'
       } catch (err) {
         updateBtn.disabled = false
-        updateBtn.textContent = '重试更新'
+        updateBtn.textContent = '重试'
         showToast(typeof err === 'string' ? err : '更新失败，请稍后再试', 4500)
       }
     }
@@ -1816,8 +1824,10 @@ if (byId('compose')) (() => {
     const syncDesktopUi = () => {
       screenBtn.classList.toggle('active', screenAware)
       screenBtn.setAttribute('aria-pressed', String(screenAware))
+      screenBtn.title = screenAware ? '屏幕感知：已开启（发送时自动附带屏幕）' : '屏幕感知：已关闭（点击开启）'
       pinBtn.classList.toggle('active', pinned)
       pinBtn.setAttribute('aria-pressed', String(pinned))
+      pinBtn.title = pinned ? '已置顶（点击取消）' : '窗口置顶'
     }
     syncDesktopUi()
 
@@ -1940,11 +1950,9 @@ if (byId('compose')) (() => {
       if (!info) return
       pinned = Boolean(info.alwaysOnTop)
       syncDesktopUi()
-      const tip = info.platform === 'macos'
-        ? '⌥Space 呼出 · ⌘⇧S 截屏'
-        : 'Alt+Space 呼出 · Ctrl+Shift+S 截屏'
-      hint.textContent = tip
-      if (sidebarFoot) sidebarFoot.textContent = '桌面端已连接 · ' + tip
+      const isMac = info.platform === 'macos'
+      shotBtn.title = isMac ? '截屏发给 Famila (⌘⇧S)' : '截屏发给 Famila (Ctrl+Shift+S)'
+      if (sidebarFoot) sidebarFoot.textContent = isMac ? '⌥Space 呼出 · ⌘⇧S 截屏' : 'Alt+Space 呼出 · Ctrl+Shift+S 截屏'
     }).catch(() => {})
 
     void listen('famila-quick-screenshot', () => void triggerQuickScreenshot())
