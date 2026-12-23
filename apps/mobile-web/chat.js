@@ -956,8 +956,8 @@ if (byId('compose')) (() => {
     button.classList.toggle('empty', !input.value.trim() && !hasAttachment)
   }
   const autoResize = () => {
-    input.style.height = 'auto'
-    input.style.height = Math.min(input.scrollHeight, 140) + 'px'
+    input.style.height = '36px'
+    input.style.height = Math.max(36, Math.min(input.scrollHeight, 140)) + 'px'
     syncSendButton()
   }
   let composing = false

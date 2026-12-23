@@ -2309,3 +2309,9 @@ dialog img {max-width:90vw;max-height:85vh}
     left: max(2rem, calc(50% - 28rem));
   }
 }
+
+/* Keep single-line composer textarea locked to 36px baseline on macOS WebKit to prevent shrink on first keystroke */
+.composer textarea {
+  min-height: 36px;
+  height: 36px;
+}
