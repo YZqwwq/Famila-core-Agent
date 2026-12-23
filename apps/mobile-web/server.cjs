@@ -337,7 +337,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   if (!registry.list.length) throw Error('No valid mobile access identities configured')
   const sessionKey = createHash('sha256').update('famila-mobile-session:v2:' + (activeSecret || registry.list.map(i => i.codeHash).join(':'))).digest()
   const revoked = new Map()
-  const ttl = 7 * 86400000
+  const legacyTtl = 7 * 86400000
+  const cookieMaxAgeSec = 400 * 86400 // 400 days (RFC 6265bis browser max), refreshed on page visits
   let failures = 0, resetAt = 0
   const upstream = (path, options = {}, identity) => {
     const headers = {
@@ -353,8 +354,14 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     return createHmac('sha256', sessionKey).update(payload).digest('hex')
   }
 
+  function buildSessionCookie(entry, nonce = randomBytes(16).toString('hex')) {
+    const payload = `v2.0.${nonce}.${entry.userId}.${entry.role}.${entry.ver}`
+    const token = `${payload}.${signSession(payload)}`
+    return 'famila_session=' + token + `; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${cookieMaxAgeSec}`
+  }
+
   function parseSession(cookieHeader) {
-    const empty = { expiry: 0, nonce: null, identity: null }
+    const empty = { expiry: 0, nonce: null, identity: null, entry: null }
     const match = /(?:^|; *)famila_session=v2\.(\d+)\.([a-f0-9]{32})\.([a-z0-9][a-z0-9_-]{0,31})\.(owner|tester)\.([a-f0-9]{8})\.([a-f0-9]{64})(?:;|$)/.exec(cookieHeader || '')
     if (!match) return empty
     const expiry = Number(match[1])
@@ -364,7 +371,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const ver = match[5]
     const actual = match[6]
     const now = Date.now()
-    if (!Number.isSafeInteger(expiry) || expiry <= now || expiry > now + ttl + 60000) return empty
+    const isPermanent = expiry === 0
+    if (!isPermanent && (!Number.isSafeInteger(expiry) || expiry <= now || expiry > now + legacyTtl + 60000)) return empty
     const revokedUntil = revoked.get(nonce)
     if (revokedUntil) {
       if (revokedUntil > now) return empty
@@ -376,7 +384,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const reg = loadRegistry()
     const found = reg.byId.get(userId)
     if (!found || found.role !== role || found.ver !== ver) return empty
-    return { expiry, nonce, identity: { userId: found.userId, role: found.role, label: found.label } }
+    return { expiry, nonce, entry: found, identity: { userId: found.userId, role: found.role, label: found.label } }
   }
 
   app.addHook('onRequest', async (req, res) => {
@@ -391,6 +399,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     req.sessionNonce = session.nonce
     req.identity = session.identity
     const route = req.routeOptions.url
+    // Upgrade legacy 7-day sessions to permanent and keep browser Max-Age perpetually fresh.
+    if (session.identity && session.entry && req.method === 'GET' && (session.expiry !== 0 ? ['/', '/chat', '/dashboard', '/chat/sync', '/api/status'].includes(route) : ['/', '/chat', '/dashboard'].includes(route))) {
+      res.header('Set-Cookie', buildSessionCookie(session.entry, session.nonce))
+    }
     // A stale tab cannot perform dashboard actions using a newly switched session.
     const expected = req.headers['x-dashboard-user']
     if (expected && expected !== req.identity?.userId) return res.code(401).send()
@@ -435,15 +447,18 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     }
     const now = Date.now()
     for (const [nonce, expiry] of revoked) if (expiry <= now) revoked.delete(nonce)
-    const expiry = now + ttl
-    const nonce = randomBytes(16).toString('hex')
-    const payload = `v2.${expiry}.${nonce}.${matched.userId}.${matched.role}.${matched.ver}`
-    const token = `${payload}.${signSession(payload)}`
-    return res.header('Set-Cookie', 'famila_session=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800').code(204).send()
+    return res.header('Set-Cookie', buildSessionCookie(matched)).code(204).send()
   })
 
   app.post('/logout', async (req, res) => {
-    if (req.sessionNonce && req.sessionExpiry > Date.now()) revoked.set(req.sessionNonce, req.sessionExpiry)
+    if (req.sessionNonce) {
+      revoked.set(req.sessionNonce, req.sessionExpiry > 0 ? req.sessionExpiry : Number.MAX_SAFE_INTEGER)
+      while (revoked.size > 2000) {
+        const oldest = revoked.keys().next().value
+        if (!oldest) break
+        revoked.delete(oldest)
+      }
+    }
     return res.header('Set-Cookie', 'famila_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0').code(204).send()
   })
 
@@ -885,7 +900,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const cursor = req.headers['last-event-id'] ?? req.query.after ?? '0'
     if (!/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) return res.code(400).send()
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), req.sessionExpiry - Date.now())
+    const maxStreamMs = 24 * 60 * 60 * 1000
+    const streamMs = req.sessionExpiry > 0 ? Math.max(1000, Math.min(req.sessionExpiry - Date.now(), maxStreamMs)) : maxStreamMs
+    const timer = setTimeout(() => controller.abort(), streamMs)
     res.raw.once('close', () => { clearTimeout(timer); controller.abort() })
     const response = await upstream('/deliveries?after=' + cursor, { signal: controller.signal }, req.identity)
     if (!response.ok) { await response.body?.cancel(); return res.code(503).send() }
