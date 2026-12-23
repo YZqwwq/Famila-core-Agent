@@ -496,7 +496,7 @@ export class DirectChatEngine {
             (canContact()
               ? '只有当你明确决定此刻要发一条聊天消息给 YZ 时，才必须在回复最开头写 [SEND] 紧跟消息正文（80字内）；没有 [SEND] 前缀的任何内容都不会发给对方。'
               : '本次保持静默思考，请勿发消息，直接回复 [SILENT]。')
-          : '【对话方式】像真实聊天一样自然交流，不需要写第三人称旁白、舞台动作或剧本。默认发一条自然回复；只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。严禁向对方说出任何内部编号（如 self_ref_、refpic_、pimg_、memimg_、genimg_、doc_、img_）或工具名。'
+          : '【对话方式】这是日常一对一聊天，不是写报告或客服答疑。用平实、自然、口语化的短段落直接聊（通常两三句到一小段就够），直接说看法，少用加粗标题和编号清单，聊完自然停下即可，不必每轮结尾都顺手追问。只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。不要写第三人称旁白或舞台动作，也严禁向对方说出任何内部编号（如 self_ref_、refpic_、pimg_、memimg_、genimg_、doc_、img_）或工具名。'
       ]
 
       if (portrait) sysParts.push(portrait)
@@ -506,7 +506,7 @@ export class DirectChatEngine {
 
       if (recalled.length) {
         const memLines = recalled.map((item) => {
-          const bits = [`- ${item.title}：${item.summary}`]
+          const bits = [item.summary ? `- ${item.title}：${item.summary}` : `- ${item.title}`]
           if (item.appearance) bits.push(`外观：${item.appearance}`)
           if (item.impression) bits.push(`你的印象：${item.impression}`)
           if (item.update) bits.push(`近况：${item.update}`)
@@ -516,7 +516,7 @@ export class DirectChatEngine {
           return bits.join('；')
         })
         sysParts.push(
-          '【脑海里浮现的长期记忆线索（仅供参考，不必强行提及；想看清留存的图片时可调用 view_memory_image）】\n' +
+          '【你记得的往事与共同背景】以下都是你们以前真实聊过、看过的事。如果和当前话题直接相关，直接把它当成彼此已知的共同前提自然接着聊（不要假装第一次听说，也不要重复追问已经知道的设定）；若与当下无关，不必生硬提起。想看清留存的图片时可调用 view_memory_image。\n' +
             memLines.join('\n')
         )
       }
