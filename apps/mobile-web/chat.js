@@ -102,7 +102,23 @@ function summarizeTask(summary) {
 }
 
 let toastTimer = null
+let dialogToastTimer = null
 function showToast(message, durationMs = 1800) {
+  const openDialog = document.querySelector('dialog.photo-lightbox[open], dialog.document-reader[open]')
+  if (openDialog) {
+    let tip = openDialog.querySelector('.dialog-toast')
+    if (!tip) {
+      tip = document.createElement('div')
+      tip.className = 'dialog-toast'
+      tip.setAttribute('role', 'status')
+      openDialog.append(tip)
+    }
+    tip.textContent = message
+    tip.hidden = false
+    if (dialogToastTimer) clearTimeout(dialogToastTimer)
+    dialogToastTimer = setTimeout(() => { if (tip.isConnected) tip.hidden = true }, durationMs)
+    return
+  }
   const el = byId('toast')
   if (!el) return
   el.textContent = message
@@ -981,6 +997,8 @@ if (byId('compose')) (() => {
   syncSendButton()
 
   // Quick '+' menu
+  let closeStickerDrawer = () => {}
+  let reloadOwnerStickers = () => {}
   const closeQuickMenu = () => {
     if (!quickMenu || !quickBtn) return
     quickMenu.hidden = true
@@ -989,6 +1007,7 @@ if (byId('compose')) (() => {
   if (quickBtn && quickMenu) {
     quickBtn.onclick = e => {
       e.stopPropagation()
+      closeStickerDrawer()
       const nextHidden = !quickMenu.hidden
       quickMenu.hidden = nextHidden
       quickBtn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true')
@@ -1517,7 +1536,9 @@ if (byId('compose')) (() => {
     }
     image.src = p.url + (p.restoring ? '?thumb=1' : '')
     preview.append(image)
-    preview.onclick = () => openPhoto(p.url)
+    const previewOpts = { canSaveSticker: false, downloadName: 'famila-preview.png' }
+    preview.onclick = () => openPhoto(p.url, previewOpts)
+    preview.oncontextmenu = e => openImageContextMenu(e, p.url, previewOpts)
     const remove = document.createElement('button')
     remove.type = 'button'
     remove.className = 'remove-photo'
@@ -1541,30 +1562,383 @@ if (byId('compose')) (() => {
     tile.append(preview, remove)
     byId('image-tray').append(tile)
   }
+  const IMG_MENU_ICONS = {
+    view: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>',
+    sticker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg>',
+  }
+
+  async function fetchImageAsPngBlob(url) {
+    const response = await fetch(url, { credentials: 'same-origin' })
+    if (!response.ok) throw Error('图片读取失败')
+    const blob = await response.blob()
+    if (blob.type === 'image/png') return blob
+    const objectUrl = URL.createObjectURL(blob)
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image()
+        el.onload = () => resolve(el)
+        el.onerror = () => reject(Error('图片解码失败'))
+        el.src = objectUrl
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth || img.width || 1
+      canvas.height = img.naturalHeight || img.height || 1
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw Error('无法创建画布')
+      ctx.drawImage(img, 0, 0)
+      const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (!pngBlob) throw Error('PNG 转换失败')
+      return pngBlob
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }
+
+  async function copyImageToClipboard(url) {
+    if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem !== 'function') {
+      showToast('当前环境暂不支持直接复制图片，请改用下载')
+      return false
+    }
+    const pngPromise = fetchImageAsPngBlob(url)
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })])
+      showToast('已复制图片')
+      return true
+    } catch {
+      try {
+        const pngBlob = await pngPromise
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+        showToast('已复制图片')
+        return true
+      } catch {
+        showToast('复制图片失败，可改用下载 PNG')
+        return false
+      }
+    }
+  }
+
+  async function downloadImageAsPng(url, opts = {}) {
+    const filename = opts.downloadName || 'famila-image.png'
+    try {
+      if (opts.downloadUrl) {
+        const a = document.createElement('a')
+        a.href = opts.downloadUrl
+        a.download = filename
+        a.rel = 'noopener'
+        document.body.append(a)
+        a.click()
+        a.remove()
+        showToast('已开始下载 PNG')
+        return
+      }
+      const pngBlob = await fetchImageAsPngBlob(url)
+      const objUrl = URL.createObjectURL(pngBlob)
+      const a = document.createElement('a')
+      a.href = objUrl
+      a.download = filename
+      document.body.append(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(objUrl), 4000)
+      showToast('已开始下载 PNG')
+    } catch {
+      showToast('下载图片失败，请重试')
+    }
+  }
+
+  async function saveImageAsOwnerSticker(url) {
+    if (!isOwner) return
+    try {
+      const response = await fetch(url, { credentials: 'same-origin' })
+      if (!response.ok) throw Error('图片读取失败')
+      const blob = await response.blob()
+      const upload = await fetch('/api/stickers/owner', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: blob,
+      })
+      if (!upload.ok) {
+        const err = await upload.json().catch(() => ({}))
+        throw Error(err.message || '收藏失败')
+      }
+      showToast('已收藏到我的表情包')
+      reloadOwnerStickers()
+    } catch (e) {
+      showToast(e?.message || '收藏表情包失败')
+    }
+  }
+
+  let activeImgMenu = null
+  let activeImgMenuCleanup = null
+  function closeImageContextMenu() {
+    if (activeImgMenuCleanup) {
+      activeImgMenuCleanup()
+      activeImgMenuCleanup = null
+    }
+    if (activeImgMenu) {
+      activeImgMenu.remove()
+      activeImgMenu = null
+    }
+  }
+
+  function openImageContextMenu(event, url, opts = {}) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeImageContextMenu()
+    closeStickerDrawer()
+    closeQuickMenu()
+    if (msgMenu && !msgMenu.hidden) closeMsgMenu()
+
+    const menu = document.createElement('div')
+    menu.className = 'img-context-menu'
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('aria-label', '图片操作')
+
+    const addAction = (icon, label, handler) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'img-context-item'
+      btn.setAttribute('role', 'menuitem')
+      btn.innerHTML = icon + '<span></span>'
+      btn.querySelector('span').textContent = label
+      btn.onclick = e => {
+        e.stopPropagation()
+        closeImageContextMenu()
+        handler()
+      }
+      menu.append(btn)
+    }
+
+    if (!opts.inLightbox) {
+      addAction(IMG_MENU_ICONS.view, '查看大图', () => openPhoto(url, opts))
+    }
+    addAction(IMG_MENU_ICONS.copy, '复制图片', () => { copyImageToClipboard(url) })
+    addAction(IMG_MENU_ICONS.download, '下载 PNG', () => { downloadImageAsPng(url, opts) })
+    if (isOwner && opts.canSaveSticker !== false && !opts.isOwnerSticker) {
+      const sep = document.createElement('div')
+      sep.className = 'img-context-sep'
+      menu.append(sep)
+      addAction(IMG_MENU_ICONS.sticker, '存为我的表情包', () => { saveImageAsOwnerSticker(url) })
+    }
+
+    menu.addEventListener('contextmenu', e => e.preventDefault())
+    const mountHost = opts.hostDialog && opts.hostDialog.isConnected ? opts.hostDialog : document.body
+    mountHost.append(menu)
+    activeImgMenu = menu
+
+    const rect = menu.getBoundingClientRect()
+    const pad = 10
+    const x = Math.max(pad, Math.min(event.clientX, window.innerWidth - rect.width - pad))
+    const y = Math.max(pad, Math.min(event.clientY, window.innerHeight - rect.height - pad))
+    menu.style.left = x + 'px'
+    menu.style.top = y + 'px'
+    requestAnimationFrame(() => menu.classList.add('open'))
+
+    const onPointerDown = e => {
+      if (!menu.contains(e.target)) closeImageContextMenu()
+    }
+    const onKeyDown = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeImageContextMenu()
+      }
+    }
+    const onDismiss = () => closeImageContextMenu()
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', onDismiss)
+    window.addEventListener('blur', onDismiss)
+    list?.addEventListener('scroll', onDismiss, { passive: true })
+    activeImgMenuCleanup = () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', onDismiss)
+      window.removeEventListener('blur', onDismiss)
+      list?.removeEventListener('scroll', onDismiss)
+    }
+  }
+
   function openPhoto(url, opts = {}) {
+    closeImageContextMenu()
+    closeStickerDrawer()
+    closeQuickMenu()
     const dialog = document.createElement('dialog')
     dialog.className = 'photo-lightbox' + (opts.checkerboard ? ' has-alpha' : '')
+    dialog.setAttribute('aria-label', '图片预览')
+
+    const stage = document.createElement('div')
+    stage.className = 'photo-stage'
+
     const full = new Image()
-    full.alt = '图片预览'
+    full.alt = opts.alt || '图片预览'
+    full.className = 'photo-stage-img'
+    full.draggable = false
     full.src = url
-    dialog.append(full)
-    if (opts.downloadUrl) {
-      const dl = document.createElement('a')
-      dl.className = 'photo-download-btn'
-      dl.href = opts.downloadUrl
-      dl.download = opts.downloadName || 'famila-image.png'
-      dl.textContent = '下载 PNG'
-      dl.onclick = e => e.stopPropagation()
-      dialog.append(dl)
+
+    let scale = 1
+    let tx = 0
+    let ty = 0
+    let dragging = false
+    let dragged = false
+    let startX = 0
+    let startY = 0
+    let originTx = 0
+    let originTy = 0
+
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'photo-close-btn'
+    closeBtn.setAttribute('aria-label', '关闭预览')
+    closeBtn.textContent = '×'
+    closeBtn.onclick = e => { e.stopPropagation(); dialog.close() }
+
+    const toolbar = document.createElement('div')
+    toolbar.className = 'photo-toolbar'
+    toolbar.onclick = e => e.stopPropagation()
+
+    const zoomOutBtn = document.createElement('button')
+    zoomOutBtn.type = 'button'
+    zoomOutBtn.className = 'photo-tool-btn icon-only'
+    zoomOutBtn.setAttribute('aria-label', '缩小')
+    zoomOutBtn.title = '缩小 (-)'
+    zoomOutBtn.textContent = '−'
+
+    const zoomResetBtn = document.createElement('button')
+    zoomResetBtn.type = 'button'
+    zoomResetBtn.className = 'photo-tool-btn zoom-readout'
+    zoomResetBtn.title = '恢复原尺寸 (0)'
+    zoomResetBtn.textContent = '100%'
+
+    const zoomInBtn = document.createElement('button')
+    zoomInBtn.type = 'button'
+    zoomInBtn.className = 'photo-tool-btn icon-only'
+    zoomInBtn.setAttribute('aria-label', '放大')
+    zoomInBtn.title = '放大 (+)'
+    zoomInBtn.textContent = '+'
+
+    const applyTransform = (animate = false) => {
+      if (scale <= 1.001) {
+        tx = 0
+        ty = 0
+      } else {
+        const maxX = Math.max(120, (window.innerWidth * (scale - 1)) / 2 + 120)
+        const maxY = Math.max(120, (window.innerHeight * (scale - 1)) / 2 + 120)
+        tx = Math.max(-maxX, Math.min(maxX, tx))
+        ty = Math.max(-maxY, Math.min(maxY, ty))
+      }
+      full.classList.toggle('animate-zoom', animate)
+      full.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`
+      full.classList.toggle('is-zoomed', scale > 1.001)
+      zoomResetBtn.textContent = Math.round(scale * 100) + '%'
     }
+
+    const setScale = (next, animate = true) => {
+      scale = Math.max(0.5, Math.min(4, Math.round(next * 100) / 100))
+      if (Math.abs(scale - 1) < 0.04) scale = 1
+      applyTransform(animate)
+    }
+
+    zoomOutBtn.onclick = () => setScale(scale - 0.25)
+    zoomInBtn.onclick = () => setScale(scale + 0.25)
+    zoomResetBtn.onclick = () => { tx = 0; ty = 0; setScale(1) }
+
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'photo-tool-btn'
+    copyBtn.textContent = '复制图片'
+    copyBtn.onclick = () => { copyImageToClipboard(url) }
+
+    const dlBtn = document.createElement('button')
+    dlBtn.type = 'button'
+    dlBtn.className = 'photo-tool-btn primary'
+    dlBtn.textContent = '下载 PNG'
+    dlBtn.onclick = () => { downloadImageAsPng(url, opts) }
+
+    const div1 = document.createElement('span')
+    div1.className = 'photo-tool-sep'
+    toolbar.append(zoomOutBtn, zoomResetBtn, zoomInBtn, div1, copyBtn, dlBtn)
+
+    if (isOwner && opts.canSaveSticker !== false && !opts.isOwnerSticker) {
+      const stkBtn = document.createElement('button')
+      stkBtn.type = 'button'
+      stkBtn.className = 'photo-tool-btn'
+      stkBtn.textContent = '存表情'
+      stkBtn.onclick = () => { saveImageAsOwnerSticker(url) }
+      toolbar.append(stkBtn)
+    }
+
+    full.addEventListener('dblclick', e => {
+      e.stopPropagation()
+      if (scale > 1.05) { tx = 0; ty = 0; setScale(1) }
+      else setScale(2)
+    })
+    full.addEventListener('click', e => e.stopPropagation())
+    full.addEventListener('contextmenu', e => openImageContextMenu(e, url, { ...opts, inLightbox: true, hostDialog: dialog }))
+    full.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || scale <= 1.001) return
+      dragging = true
+      dragged = false
+      startX = e.clientX
+      startY = e.clientY
+      originTx = tx
+      originTy = ty
+      full.classList.add('dragging')
+      full.classList.remove('animate-zoom')
+      try { full.setPointerCapture(e.pointerId) } catch {}
+    })
+    full.addEventListener('pointermove', e => {
+      if (!dragging) return
+      const dx = e.clientX - startX
+      const dy = e.clientY - startY
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragged = true
+      tx = originTx + dx
+      ty = originTy + dy
+      applyTransform(false)
+    })
+    const stopDrag = () => {
+      if (!dragging) return
+      dragging = false
+      full.classList.remove('dragging')
+    }
+    full.addEventListener('pointerup', stopDrag)
+    full.addEventListener('pointercancel', stopDrag)
+
+    stage.addEventListener('wheel', e => {
+      e.preventDefault()
+      const factor = e.deltaY < 0 ? 1.15 : 0.87
+      setScale(scale * factor, false)
+    }, { passive: false })
+    stage.addEventListener('click', e => {
+      if (dragged) { dragged = false; return }
+      if (e.target === stage) dialog.close()
+    })
+    dialog.addEventListener('contextmenu', e => {
+      if (e.target !== full && !activeImgMenu?.contains(e.target)) e.preventDefault()
+    })
+
+    const onDialogKeyDown = e => {
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); setScale(scale + 0.25) }
+      else if (e.key === '-') { e.preventDefault(); setScale(scale - 0.25) }
+      else if (e.key === '0') { e.preventDefault(); tx = 0; ty = 0; setScale(1) }
+    }
+    dialog.addEventListener('keydown', onDialogKeyDown)
+
+    stage.append(full)
+    dialog.append(closeBtn, stage, toolbar)
     document.body.append(dialog)
-    dialog.onclick = () => dialog.close()
-    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+    dialog.addEventListener('close', () => {
+      closeImageContextMenu()
+      dialog.remove()
+    }, { once: true })
     trackDialogHistory(dialog)
     dialog.showModal()
   }
 
   window.__familaHandleBack = () => {
+    if (activeImgMenu) { closeImageContextMenu(); return true }
     const photoDialog = document.querySelector('dialog.photo-lightbox[open]')
     if (photoDialog) { photoDialog.close(); return true }
     const docDialog = document.querySelector('dialog.document-reader[open]')
@@ -1573,8 +1947,7 @@ if (byId('compose')) (() => {
     if (msgMenu && !msgMenu.hidden) { closeMsgMenu(); return true }
     const stickerDrawer = byId('sticker-drawer')
     if (stickerDrawer && !stickerDrawer.hidden) {
-      stickerDrawer.hidden = true
-      byId('sticker-open')?.setAttribute('aria-expanded', 'false')
+      closeStickerDrawer()
       return true
     }
     if (quickMenu && !quickMenu.hidden) { closeQuickMenu(); return true }
@@ -1585,6 +1958,19 @@ if (byId('compose')) (() => {
     }
     return false
   }
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return
+    if (activeImgMenu) { closeImageContextMenu(); return }
+    const stickerDrawer = byId('sticker-drawer')
+    if (stickerDrawer && !stickerDrawer.hidden) { closeStickerDrawer(); return }
+    if (quickMenu && !quickMenu.hidden) { closeQuickMenu(); return }
+    if (taskDrawer && !taskDrawer.hidden) {
+      taskDrawer.hidden = true
+      taskPill?.setAttribute('aria-expanded', 'false')
+    }
+  })
+
   function renderSticker(item, sticker) {
     if(!isOwner || !item || !sticker || item.dataset.stickerId===sticker.id)return
     const owner=item.classList.contains('me')
@@ -1595,8 +1981,17 @@ if (byId('compose')) (() => {
     img.alt='表情包'; img.className='chat-sticker'; img.src=url
     const caption=item.querySelector('.msg-text')
     if(caption && ['[表情包]','[发来一张表情包]'].includes(caption.textContent.trim())){caption.hidden=true;item.classList.add('sticker-only')}
+    const photoOpts = {
+      checkerboard: true,
+      downloadName: 'famila-sticker-' + sticker.id.slice(0, 14) + '.png',
+      isOwnerSticker: owner,
+      canSaveSticker: isOwner && !owner,
+      alt: '表情包',
+    }
     const button=document.createElement('button')
-    button.type='button';button.className='sticker-preview';button.append(img);button.onclick=()=>openPhoto(url)
+    button.type='button';button.className='sticker-preview';button.append(img)
+    button.onclick=()=>openPhoto(url, photoOpts)
+    button.oncontextmenu=e=>openImageContextMenu(e, url, photoOpts)
     img.onerror=()=>{button.textContent='表情包已删除';button.disabled=true}
     item.querySelector('.bubble')?.append(button)
   }
@@ -1604,6 +1999,29 @@ if (byId('compose')) (() => {
   if(isOwner && byId('sticker-open')){
     const drawer=byId('sticker-drawer'), toggle=byId('sticker-open'), file=byId('sticker-file')
     let managing=false
+    const manageBtn = byId('sticker-manage')
+    const positionDrawer = () => {
+      const host = drawer.offsetParent
+      if (!host) return
+      const hostRect = host.getBoundingClientRect()
+      const bar = byId('desktop-bar')
+      const composeEl = byId('compose')
+      const anchorEl = (bar && !bar.hidden && bar.getBoundingClientRect().height > 0) ? bar : composeEl
+      if (!anchorEl) return
+      const anchorRect = anchorEl.getBoundingClientRect()
+      const bottomPx = Math.max(72, Math.round(hostRect.bottom - anchorRect.top + 8))
+      drawer.style.bottom = bottomPx + 'px'
+    }
+    const hideDrawer = () => {
+      if (drawer.hidden) return
+      drawer.hidden = true
+      toggle.setAttribute('aria-expanded', 'false')
+      if (managing) {
+        managing = false
+        if (manageBtn) manageBtn.textContent = '管理'
+      }
+    }
+    closeStickerDrawer = hideDrawer
     const load=async()=>{
       const response=await fetch('/api/stickers/owner')
       if(!response.ok)throw Error('表情包加载失败')
@@ -1619,7 +2037,7 @@ if (byId('compose')) (() => {
         send.append(img);send.disabled=managing
         send.onclick=async()=>{
           send.disabled=true
-          try{if(await sendPayload({id:crypto.randomUUID(),text:'[表情包]',stickerId:item.id})){drawer.hidden=true;toggle.setAttribute('aria-expanded','false')}}
+          try{if(await sendPayload({id:crypto.randomUUID(),text:'[表情包]',stickerId:item.id})){hideDrawer()}}
           catch{showToast('发送失败，请重试')}finally{send.disabled=managing}
         }
         tile.append(send)
@@ -1631,8 +2049,23 @@ if (byId('compose')) (() => {
         grid.append(tile)
       }
     }
-    toggle.onclick=()=>{drawer.hidden=!drawer.hidden;toggle.setAttribute('aria-expanded',String(!drawer.hidden));if(!drawer.hidden)load().catch(()=>showToast('表情包加载失败'))}
-    byId('sticker-manage').onclick=e=>{managing=!managing;e.currentTarget.textContent=managing?'完成':'管理';load().catch(()=>showToast('加载失败'))}
+    reloadOwnerStickers = () => { if (!drawer.hidden) load().catch(() => {}) }
+    toggle.onclick=e=>{
+      e.stopPropagation()
+      closeQuickMenu()
+      closeImageContextMenu()
+      if (!drawer.hidden) { hideDrawer(); return }
+      drawer.hidden = false
+      toggle.setAttribute('aria-expanded', 'true')
+      positionDrawer()
+      load().catch(()=>showToast('表情包加载失败'))
+    }
+    document.addEventListener('pointerdown', e => {
+      if (!drawer.hidden && !drawer.contains(e.target) && !toggle.contains(e.target)) hideDrawer()
+    })
+    input.addEventListener('focus', hideDrawer)
+    window.addEventListener('resize', () => { if (!drawer.hidden) positionDrawer() })
+    manageBtn.onclick=e=>{managing=!managing;e.currentTarget.textContent=managing?'完成':'管理';load().catch(()=>showToast('加载失败'))}
     byId('sticker-upload').onclick=()=>file.click()
     file.onchange=async()=>{const picked=file.files[0];if(!picked)return
       try{const r=await fetch('/api/stickers/owner',{method:'POST',headers:{'content-type':'application/octet-stream'},body:picked});if(!r.ok)throw Error((await r.json()).message||'上传失败');await load()}catch(e){showToast(e.message)}finally{file.value=''}
@@ -1669,7 +2102,13 @@ if (byId('compose')) (() => {
         image.replaceWith(retry)
       }
       image.src = url+'?thumb=1'
-      image.onclick = () => openPhoto(url)
+      const photoOpts = {
+        downloadName: 'famila-photo-' + String(a.mediaId || 'image').slice(0, 14) + '.png',
+        canSaveSticker: isOwner,
+        alt: '聊天图片',
+      }
+      image.onclick = () => openPhoto(url, photoOpts)
+      image.oncontextmenu = e => openImageContextMenu(e, url, photoOpts)
       grid.append(image)
     }
     item.querySelector('.bubble')?.append(grid)
@@ -1697,11 +2136,15 @@ if (byId('compose')) (() => {
         el.replaceWith(retry)
       }
       el.src = url + '?thumb=1'
-      el.onclick = () => openPhoto(url, {
+      const photoOpts = {
         checkerboard: img.format === 'png',
         downloadUrl: url + '?format=png&download=1',
-        downloadName: `famila-${img.id.slice(0, 14)}.png`
-      })
+        downloadName: `famila-${img.id.slice(0, 14)}.png`,
+        canSaveSticker: isOwner,
+        alt: img.note || 'Famila 绘制的图片',
+      }
+      el.onclick = () => openPhoto(url, photoOpts)
+      el.oncontextmenu = e => openImageContextMenu(e, url, photoOpts)
       grid.append(el)
     }
     item.querySelector('.bubble')?.append(grid)
