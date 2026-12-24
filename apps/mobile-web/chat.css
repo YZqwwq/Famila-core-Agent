@@ -2597,6 +2597,33 @@ dialog img {max-width:90vw;max-height:85vh}
   box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
   pointer-events: none;
 }
+/* Custom Famila Avatar Image (transparent PNG & photo friendly) */
+.avatar.has-custom-avatar {
+  background: var(--surface-soft);
+  box-shadow: 0 0 0 1px var(--border-strong), 0 2px 8px rgba(15, 23, 42, .08);
+}
+.empty-orb.has-custom-avatar {
+  background: var(--surface-soft);
+  box-shadow: 0 0 0 1px var(--border-strong), 0 8px 24px rgba(15, 23, 42, .12);
+  overflow: hidden;
+}
+.avatar .famila-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: center 20%;
+}
+.empty-orb .famila-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  object-position: center 20%;
+}
+
 @media (max-width: 520px) {
   .photo-tool-btn {
     padding: 0 .56rem;

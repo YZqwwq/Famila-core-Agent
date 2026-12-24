@@ -372,10 +372,22 @@ export class CognitionStore {
           ).rows.length > 0
         : (await q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='famila_persona_anchors' LIMIT 1")).rows
             .length > 0
+      const hasCharacterCard = this.db.isPostgres
+        ? (
+            await q(
+              "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='famila_character_card' AND column_name='avatar_asset_id' LIMIT 1"
+            )
+          ).rows.length > 0
+        : (await q('PRAGMA table_info(famila_character_card)')).rows.some((c: any) => c.name === 'avatar_asset_id')
       for (const { asset_id } of linked) {
         if (hasPersonaAnchors) {
           const anchored = (await q('SELECT 1 FROM famila_persona_anchors WHERE asset_id=? LIMIT 1', asset_id)).rows
           if (anchored.length > 0) continue
+        }
+        if (hasCharacterCard) {
+          const avatarRef = (await q('SELECT 1 FROM famila_character_card WHERE avatar_asset_id=? LIMIT 1', asset_id))
+            .rows
+          if (avatarRef.length > 0) continue
         }
         await q(
           `UPDATE famila_memory_assets SET status='deleted',sha256=id,caption=''

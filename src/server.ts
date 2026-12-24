@@ -76,6 +76,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     await (await stickerStore(req)).remove('owner',req.params.id)
     return res.code(204).send()
   })
+  app.delete<{Params:{id:string}}>('/stickers/mind/:id',async(req,res)=>{
+    await (await stickerStore(req)).remove('mind',req.params.id)
+    return res.code(204).send()
+  })
   const memoryFor = async (req:Parameters<typeof runtimeFor>[0],write=false)=>{
     if(!hasIdentityHeaders(req.headers))throw Object.assign(Error('Explicit identity required'),{statusCode:400})
     const {identity,target}=await runtimeFor(req)
@@ -175,6 +179,38 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     const store = await personaFor(req)
     const { buffer } = await store.readAnchorImage(req.params.id, req.query.thumb === '1')
     return reply.type('image/webp').header('Cache-Control', 'private, no-store').send(buffer)
+  })
+  app.get<{ Querystring: { thumb?: string } }>('/avatar', async (req, reply) => {
+    if (!hasIdentityHeaders(req.headers)) return reply.code(400).send({ error: 'Explicit identity required' })
+    const { target } = await runtimeFor(req)
+    if (!target.characterCard) return reply.code(404).send()
+    const img = await target.characterCard.readAvatarImage(req.query?.thumb === '1')
+    if (!img) return reply.code(404).send()
+    return reply.type(img.mime).header('Cache-Control', 'private, no-store').send(img.buffer)
+  })
+  app.post<{ Body: { sourceType?: string; sourceRef?: string; note?: string } }>('/api/persona/avatar', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    const body = req.body ?? ({} as any)
+    await store.setAvatarFromSource(
+      String(body.sourceType ?? 'persona_anchor') as import('./runtime/hdsi/characterCard').AvatarSourceType,
+      String(body.sourceRef ?? ''),
+      typeof body.note === 'string' ? body.note : '法弥拉头像'
+    )
+    return store.snapshot(true)
+  })
+  app.post('/api/persona/avatar/upload', { bodyLimit: 12 * 1024 ** 2 }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: '需要二进制图片内容' })
+    await store.setAvatarFromUpload(req.body, '法弥拉头像')
+    return store.snapshot(true)
+  })
+  app.delete('/api/persona/avatar', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const store = await personaFor(req)
+    await store.setAvatarFromSource('reset')
+    return store.snapshot(true)
   })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})

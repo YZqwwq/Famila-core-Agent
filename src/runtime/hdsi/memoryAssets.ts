@@ -287,6 +287,13 @@ export class MemoryAssets {
           const anchorRef = (await q('SELECT 1 FROM famila_persona_anchors WHERE asset_id=? LIMIT 1', id)).rows
           if (anchorRef.length > 0) return true
         }
+        const hasAvatarCol = this.db.isPostgres
+          ? (await q("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='famila_character_card' AND column_name='avatar_asset_id' LIMIT 1")).rows.length > 0
+          : (await q('PRAGMA table_info(famila_character_card)')).rows.some((c: any) => c.name === 'avatar_asset_id')
+        if (hasAvatarCol) {
+          const avatarRef = (await q('SELECT 1 FROM famila_character_card WHERE avatar_asset_id=? LIMIT 1', id)).rows
+          if (avatarRef.length > 0) return true
+        }
         return false
       })
       if (stillReferenced) continue

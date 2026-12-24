@@ -10,6 +10,7 @@ export interface DeliveredBubble {
   batchId?: string
   eventIds?: string[]
   meta?: Record<string, unknown>
+  avatarUpdatedAt?: number
 }
 
 export type RuntimeIdentity = {

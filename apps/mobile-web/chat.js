@@ -1017,6 +1017,47 @@ if (byId('compose')) (() => {
     })
   }
 
+  const DEFAULT_AVATAR_SVG = '<svg class="famila-mark" viewBox="0 0 64 64" aria-hidden="true"><path fill="#fff" d="M10 33 12 14q1-3 4-1l11 7q6-1 11 0l10-7q3-2 4 1l2 19C59 59 5 59 10 33Z"/><path fill="#cecaff" d="m16 19 7 4-8 5zm32 0-7 4 8 5z"/><g fill="#303568"><ellipse cx="23" cy="34" rx="2.3" ry="3.5"/><ellipse cx="41" cy="34" rx="2.3" ry="3.5"/></g><path d="M28 39q4 5 8 0" stroke="#303568" fill="none" stroke-width="2" stroke-linecap="round"/><path d="m33 6 2 6 5 2-5 2-2 6-2-6-5-2 5-2Z" fill="#ffe295"/></svg>'
+  let currentAvatarVersion = Number(list.dataset.avatarV) || 0
+  const applyAvatarToSlot = (slot, version) => {
+    if (!slot) return
+    const dot = slot.querySelector('.presence-dot')
+    slot.querySelector('.famila-mark')?.remove()
+    slot.querySelector('.famila-avatar-img')?.remove()
+    if (version > 0) {
+      slot.classList.add('has-custom-avatar')
+      const img = new Image()
+      img.className = 'famila-avatar-img'
+      img.alt = 'Famila'
+      img.src = '/api/avatar?v=' + version
+      img.onerror = () => applyAvatarToSlot(slot, 0)
+      if (dot) slot.insertBefore(img, dot)
+      else slot.prepend(img)
+    } else {
+      slot.classList.remove('has-custom-avatar')
+      const holder = document.createElement('span')
+      holder.innerHTML = DEFAULT_AVATAR_SVG
+      const svg = holder.firstElementChild
+      if (svg) {
+        if (dot) slot.insertBefore(svg, dot)
+        else slot.prepend(svg)
+      }
+    }
+  }
+  const syncFamilaAvatar = nextVersion => {
+    const v = Number(nextVersion)
+    if (!Number.isFinite(v) || v < 0 || v === currentAvatarVersion) return
+    currentAvatarVersion = v
+    list.dataset.avatarV = String(v)
+    for (const slot of document.querySelectorAll('.sidebar-brand .avatar, .chat-header .avatar, .empty-orb')) {
+      applyAvatarToSlot(slot, v)
+    }
+  }
+  // Attach graceful fallback on initial server-rendered avatar images
+  for (const img of document.querySelectorAll('.famila-avatar-img')) {
+    img.addEventListener('error', () => applyAvatarToSlot(img.parentElement, 0), { once: true })
+  }
+
   const syncMissed = async () => {
     try {
       const response = await fetch(list.dataset.legacy === 'true' ? '/recent' : '/chat/sync')
@@ -1025,6 +1066,7 @@ if (byId('compose')) (() => {
       const notice = byId('offline-notice')
       if (notice) notice.remove()
       const data = await response.json()
+      if (typeof data.avatarUpdatedAt === 'number') syncFamilaAvatar(data.avatarUpdatedAt)
       if (Number.isSafeInteger(data.cursor) && data.cursor > latestCursor) {
         latestCursor = data.cursor
         list.dataset.cursor = String(latestCursor)
@@ -1051,6 +1093,7 @@ if (byId('compose')) (() => {
     }
     feed.addEventListener('bubble', event => {
       const bubble = JSON.parse(event.data)
+      if (typeof bubble.avatarUpdatedAt === 'number') syncFamilaAvatar(bubble.avatarUpdatedAt)
       const cursor = Number(bubble.cursor)
       if (Number.isSafeInteger(cursor) && cursor > latestCursor) {
         latestCursor = cursor

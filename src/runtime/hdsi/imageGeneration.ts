@@ -15,6 +15,7 @@ export type ImageGenTier = '标准' | '精细'
 export type ImageGenQuality = 'low' | 'medium' | 'high' | 'auto'
 export type ImageGenSize = '1024x1024' | '1536x1024' | '1024x1536' | 'auto'
 export type ImageGenFormat = 'webp' | 'png'
+export type ImageGenPurpose = 'general' | 'sticker' | 'avatar'
 
 export interface ImageGenConfig {
   provider: ImageGenProviderKind
@@ -35,6 +36,8 @@ export interface GeneratedImageCard {
   quality: string
   size: string
   format?: ImageGenFormat
+  purpose?: ImageGenPurpose
+  stickerNote?: string
   prompt: string
   note: string
 }
@@ -725,6 +728,8 @@ export interface StartImageJobInput {
   format?: string
   refIds?: string[]
   note?: string
+  purpose?: ImageGenPurpose
+  stickerNote?: string
 }
 
 /**
@@ -810,14 +815,23 @@ export class BackgroundImageGenerator {
     const format = normalizeImageFormat(input.format, transparent)
     const quality = this.opts.config.quality
     const note = String(input.note ?? '').trim().slice(0, 120)
+    const purpose: ImageGenPurpose =
+      input.purpose === 'sticker' || input.purpose === 'avatar' ? input.purpose : 'general'
+    const stickerNote = String(input.stickerNote ?? '').trim().slice(0, 60)
     const references = await this.resolveReferences(input.refIds ?? [])
     const taskId = 'imggen-' + randomUUID().replace(/-/g, '').slice(0, 16)
-    const label = note || prompt.slice(0, 48)
+    const label = note || stickerNote || prompt.slice(0, 48)
+    const taskInstruction =
+      purpose === 'sticker'
+        ? `创作表情包（透明底PNG）：${label}`
+        : purpose === 'avatar'
+          ? `绘制头像（${tier}${transparent ? '·透明底PNG' : ''}）：${label}`
+          : `生成图片（${tier}${transparent ? '·透明底PNG' : format === 'png' ? '·PNG' : ''}）：${label}`
 
     await this.opts.tasks.create({
       id: taskId,
       requestId: input.requestId,
-      instruction: `生成图片（${tier}${transparent ? '·透明底PNG' : format === 'png' ? '·PNG' : ''}）：${label}`
+      instruction: taskInstruction
     })
     await this.opts.tasks.update(
       taskId,
@@ -837,6 +851,8 @@ export class BackgroundImageGenerator {
       transparent,
       format,
       note,
+      purpose,
+      stickerNote,
       references
     }, controller.signal).finally(() => {
       this.active.delete(taskId)
@@ -853,6 +869,7 @@ export class BackgroundImageGenerator {
       quality,
       transparent,
       format,
+      purpose,
       referenceCount: references.length
     }
   }
@@ -869,6 +886,8 @@ export class BackgroundImageGenerator {
       transparent: boolean
       format: ImageGenFormat
       note: string
+      purpose: ImageGenPurpose
+      stickerNote: string
       references: Array<{ id: string; buffer: Buffer }>
     },
     signal: AbortSignal
@@ -892,7 +911,7 @@ export class BackgroundImageGenerator {
       await endUsage?.(generated.usage, true)
       endUsage = undefined
 
-      const card = await this.opts.store.save(generated.buffer, {
+      const saved = await this.opts.store.save(generated.buffer, {
         taskId,
         prompt: job.prompt,
         model: job.model,
@@ -902,6 +921,11 @@ export class BackgroundImageGenerator {
         refIds: job.references.map(r => r.id),
         note: job.note
       })
+      const card: GeneratedImageCard = {
+        ...saved,
+        ...(job.purpose !== 'general' ? { purpose: job.purpose } : {}),
+        ...(job.stickerNote ? { stickerNote: job.stickerNote } : {})
+      }
       await this.opts.activity?.record({
         kind: 'tool_action',
         summary: `后台生图完成（${job.model} · ${card.width}×${card.height} · ${Date.now() - startedAt}ms）`,

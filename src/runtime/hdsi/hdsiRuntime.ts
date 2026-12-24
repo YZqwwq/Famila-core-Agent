@@ -1330,6 +1330,9 @@ export class HdsiRuntime implements AgentRuntime {
           try { row.meta = JSON.parse(row.rawMeta) } catch {}
         }
         delete row.rawMeta
+        if (this.characterCard) {
+          row.avatarUpdatedAt = this.characterCard.get().avatarUpdatedAt || 0
+        }
         if (signal.aborted || this.stopping || this.childError) return
         cursor = row.cursor
         yield row
@@ -1537,6 +1540,7 @@ export class HdsiRuntime implements AgentRuntime {
     const pictures = await this.media?.images(rows.filter(r=>r.role==='user').map(r=>r.id)) ?? []
     return {
       cursor: rows[0]?.cursor ?? 0,
+      avatarUpdatedAt: this.characterCard?.get().avatarUpdatedAt || 0,
       messages: rows.map(({ id, content, created, role, status, meta }) => {
         let parsedMeta: Record<string, unknown> | undefined
         if (typeof meta === 'string' && meta) {

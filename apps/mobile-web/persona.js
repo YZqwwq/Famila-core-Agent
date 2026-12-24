@@ -54,9 +54,88 @@ async function mountPersona(host, headers = {}) {
     return b
   }
 
-  function render(data) {
+  function render(data, mindStickers = null) {
     const { card, anchors = [], availableAssets = [] } = data
     body.replaceChildren()
+
+    // ─── 0. 当前头像区 ───
+    const avHead = node('div', null, 'fm-pair fm-group')
+    avHead.append(
+      node('span', '当前聊天头像'),
+      node('span', 'Famila 也可自己在对话里随时更换', 'fm-att-group-tip')
+    )
+    body.append(avHead)
+
+    const avSec = node('section', null, 'fm-per-sec fm-per-avatar-card')
+    const avRow = node('div', null, 'fm-per-avatar-row')
+    const avCircle = node('div', null, 'fm-per-avatar-circle')
+    const hasCustomAvatar = Number(card.avatarUpdatedAt) > 0
+    if (hasCustomAvatar) {
+      const avImg = node('img')
+      avImg.src = `/api/avatar?v=${Number(card.avatarUpdatedAt)}`
+      avImg.alt = 'Famila 当前头像'
+      avCircle.append(avImg)
+    } else {
+      avCircle.innerHTML = '<svg viewBox="0 0 64 64" aria-hidden="true"><path fill="#fff" d="M10 33 12 14q1-3 4-1l11 7q6-1 11 0l10-7q3-2 4 1l2 19C59 59 5 59 10 33Z"/><path fill="#cecaff" d="m16 19 7 4-8 5zm32 0-7 4 8 5z"/><g fill="#303568"><ellipse cx="23" cy="34" rx="2.3" ry="3.5"/><ellipse cx="41" cy="34" rx="2.3" ry="3.5"/></g><path d="M28 39q4 5 8 0" stroke="#303568" fill="none" stroke-width="2" stroke-linecap="round"/><path d="m33 6 2 6 5 2-5 2-2 6-2-6-5-2 5-2Z" fill="#ffe295"/></svg>'
+      avCircle.classList.add('is-default')
+    }
+
+    const avMeta = node('div', null, 'fm-per-info')
+    const avTop = node('div', null, 'fm-pair')
+    avTop.append(
+      node('strong', hasCustomAvatar ? '已启用自定义头像' : '默认图标'),
+      node('span', hasCustomAvatar ? '实时同步生效' : '可由她自画更换', 'fm-att-pill')
+    )
+    avMeta.append(
+      avTop,
+      node('p', '聊天列表、侧边栏和桌面端都会同步显示这张头像。你也可以直接上传，或在下方任一设定图点“设为头像”。', 'fm-per-desc')
+    )
+
+    const avInput = node('input')
+    avInput.type = 'file'
+    avInput.accept = 'image/*'
+    avInput.hidden = true
+    avInput.onchange = async () => {
+      const f = avInput.files?.[0]
+      if (!f) return
+      try {
+        const buf = await f.arrayBuffer()
+        const r = await fetch('/api/persona/avatar/upload', {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/octet-stream' },
+          body: buf,
+          cache: 'no-store'
+        })
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}))
+          throw Error(err.error || '上传头像失败')
+        }
+        await load()
+        showToast('已更新 Famila 头像')
+      } catch (e) {
+        showToast(e.message || '上传头像失败', true)
+      } finally {
+        avInput.value = ''
+      }
+    }
+
+    const avOps = node('div', null, 'fm-per-ops')
+    const uploadAvBtn = node('button', '上传头像', 'fm-per-link')
+    uploadAvBtn.type = 'button'
+    uploadAvBtn.onclick = () => avInput.click()
+    avOps.append(uploadAvBtn)
+    if (hasCustomAvatar) {
+      const resetAvBtn = btn('恢复默认图标', async () => {
+        await api('/avatar', undefined, 'DELETE')
+        await load()
+        showToast('已恢复默认图标')
+      }, 'fm-per-link')
+      avOps.append(resetAvBtn)
+    }
+    avMeta.append(avOps)
+    avRow.append(avCircle, avMeta, avInput)
+    avSec.append(avRow)
+    body.append(avSec)
 
     // ─── 1. 视觉锚定图区 ───
     const imgHead = node('div', null, 'fm-pair fm-group')
@@ -122,12 +201,18 @@ async function mountPersona(host, headers = {}) {
         editBox.append(f1, f2, eRow)
 
         const ops = node('div', null, 'fm-per-ops')
+        const setAvBtn = btn(card.avatarAssetId === a.assetId ? '当前头像' : '设为头像', async () => {
+          await api('/avatar', { sourceType: 'persona_anchor', sourceRef: a.id, note: a.label || '人物设定头像' })
+          await load()
+          showToast('已将这张设定图设为 Famila 头像')
+        }, 'fm-per-link')
+        if (card.avatarAssetId === a.assetId) setAvBtn.disabled = true
         const toggleEdit = node('button', '编辑说明 / 移除', 'fm-per-link')
         toggleEdit.type = 'button'
         toggleEdit.onclick = () => {
           editBox.hidden = !editBox.hidden
         }
-        ops.append(toggleEdit)
+        ops.append(setAvBtn, toggleEdit)
         info.append(ops, editBox)
         item.append(thumb, info)
         list.append(item)
@@ -303,13 +388,61 @@ async function mountPersona(host, headers = {}) {
       }, 'fm-att-btn is-primary')
     )
     body.append(form)
+
+    // ─── 3. Famila 的自创与收藏表情包 ───
+    const stkItems = Array.isArray(mindStickers?.items) ? mindStickers.items : []
+    const stkLimit = Number(mindStickers?.limit) || 30
+    const stkHead = node('div', null, 'fm-pair fm-group')
+    stkHead.append(
+      node('span', `Famila 的表情包库（${stkItems.length}/${stkLimit}）`),
+      node('span', '她自己创作或收藏，聊天时会按气氛使用', 'fm-att-group-tip')
+    )
+    body.append(stkHead)
+    const stkSec = node('section', null, 'fm-per-sec')
+    if (!stkItems.length) {
+      stkSec.append(
+        node(
+          'p',
+          '她目前还没有自己的表情包。在对话里让她给自己画几个常用表情（例如开心、盯、摆烂），画好后她会自动收进这里并在聊天中使用。',
+          'fm-att-note'
+        )
+      )
+    } else {
+      const stkGrid = node('div', null, 'fm-per-stickers')
+      for (const s of stkItems) {
+        const cardEl = node('div', null, 'fm-per-stk-card')
+        const img = node('img')
+        img.src = `/api/stickers/mind/${encodeURIComponent(s.id)}?thumb=1`
+        img.alt = s.note || 'Famila 表情包'
+        img.loading = 'lazy'
+        const noteEl = node('span', s.note || '未命名表情', 'fm-per-stk-note')
+        noteEl.title = s.note || ''
+        const metaRow = node('div', null, 'fm-per-stk-foot')
+        metaRow.append(
+          node('small', `用过 ${Number(s.useCount) || 0} 次`),
+          btn('删除', async () => {
+            const r = await fetch(`/api/stickers/mind/${encodeURIComponent(s.id)}`, { method: 'DELETE', headers, cache: 'no-store' })
+            if (!r.ok && r.status !== 204) throw Error('删除失败')
+            await load()
+            showToast('已删除这张表情包')
+          }, 'fm-per-stk-del')
+        )
+        cardEl.append(img, noteEl, metaRow)
+        stkGrid.append(cardEl)
+      }
+      stkSec.append(stkGrid)
+    }
+    body.append(stkSec)
   }
 
   async function load() {
     try {
-      const data = await api('')
+      const [data, mindStickers] = await Promise.all([
+        api(''),
+        fetch('/api/stickers/mind', { headers, cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      ])
       if (toastEl.textContent === '正在读取人物设定卡…') toastEl.textContent = ''
-      render(data)
+      render(data, mindStickers)
     } catch (e) {
       showToast(e.message || '无法读取人物设定卡', true)
     }

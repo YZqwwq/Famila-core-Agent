@@ -855,3 +855,316 @@ test('Codex round-2 hardening: fake claims rejected, bulletproof [SILENT]/[SEND]
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Famila self-avatar (set_avatar + delete protection + truthfulness guard) and self-created stickers (create_sticker -> collect -> send)', async () => {
+  const prevStickersEnv = process.env.FAMILA_STICKERS
+  process.env.FAMILA_STICKERS = '1'
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-avatar-sticker-'))
+  const avatarPng = await makePng(120, 180, 240)
+  const stickerPng = await makePng(240, 190, 80)
+
+  const seenImageGenCalls = []
+  let fakeAvatarClaimSeen = false
+  let collectStep = 0
+  const mock = await startMockModelServer((body) => {
+    const msgs = body.messages || []
+    const last = msgs[msgs.length - 1]
+    const lastText = typeof last?.content === 'string'
+      ? last.content
+      : Array.isArray(last?.content)
+        ? last.content.map((p) => p.text || '').join('\n')
+        : ''
+    const hasToolRole = msgs.some((m) => m.role === 'tool')
+    const sysText = String(msgs[0]?.content || '')
+
+    // Scenario A: fake avatar change claim -> caught by truthfulness guard -> calls set_avatar
+    if (lastText.includes('假装换头像测试') && !fakeAvatarClaimSeen) {
+      fakeAvatarClaimSeen = true
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '我已经换好头像了。' } }] }
+    }
+    if (last?.role === 'system' && lastText.includes('尚未调用 set_avatar')) {
+      return {
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{
+              id: 'call_set_av_1',
+              type: 'function',
+              function: { name: 'set_avatar', arguments: JSON.stringify({ sourceType: 'persona_anchor', sourceRef: 'self_ref_01', note: '主形象头像' }) }
+            }]
+          }
+        }]
+      }
+    }
+    if (hasToolRole && msgs.some((m) => m.tool_call_id === 'call_set_av_1')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '好啦，已经正式换上新头像了。' } }] }
+    }
+
+    // Scenario B: create_sticker request
+    if (lastText.includes('画一个偷笑表情包') && !hasToolRole) {
+      return {
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{
+              id: 'call_create_stk_1',
+              type: 'function',
+              function: {
+                name: 'create_sticker',
+                arguments: JSON.stringify({
+                  expression: '偷笑得意',
+                  prompt: '浅蓝长发少女捂嘴偷笑，眼角弯弯带着一点小得意',
+                  caption: '嘿嘿'
+                })
+              }
+            }]
+          }
+        }]
+      }
+    }
+    if (hasToolRole && msgs.some((m) => m.tool_call_id === 'call_create_stk_1')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '好呀，我现在就给自己画一个偷笑表情包，画好了发你看看。' } }] }
+    }
+
+    // Scenario C: ready sticker image receipt -> collect_mind_sticker -> immediate send_mind_sticker in SAME turn!
+    if (sysText.includes('你创作的表情包已画好并展示给你')) {
+      const m = sysText.match(/genimg_[0-9a-f]{32}/)
+      const genId = m ? m[0] : ''
+      if (collectStep === 0 && genId) {
+        collectStep = 1
+        return {
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{
+                id: 'call_collect_stk_1',
+                type: 'function',
+                function: {
+                  name: 'collect_mind_sticker',
+                  arguments: JSON.stringify({ sourceType: 'generated_media', sourceRef: genId, note: '偷笑得意' })
+                }
+              }]
+            }
+          }]
+        }
+      }
+      if (collectStep === 1) {
+        collectStep = 2
+        const toolMsg = msgs.find((x) => x.tool_call_id === 'call_collect_stk_1')
+        const parsed = JSON.parse(String(toolMsg?.content || '{}'))
+        return {
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{
+                id: 'call_send_stk_1',
+                type: 'function',
+                function: {
+                  name: 'send_mind_sticker',
+                  arguments: JSON.stringify({ stickerId: parsed.id })
+                }
+              }]
+            }
+          }]
+        }
+      }
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '新表情做好啦，试发给你看看！' } }] }
+    }
+
+    // Scenario D: ready generated avatar -> set_avatar directly (no forced deliver_image!)
+    if (sysText.includes('刚画好的图已展示给你') && !hasToolRole) {
+      const m = sysText.match(/genimg_[0-9a-f]{32}/)
+      if (m) {
+        return {
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{
+                id: 'call_set_gen_av_1',
+                type: 'function',
+                function: { name: 'set_avatar', arguments: JSON.stringify({ sourceType: 'generated_media', sourceRef: m[0], note: '自画头像' }) }
+              }]
+            }
+          }]
+        }
+      }
+    }
+    if (hasToolRole && msgs.some((m) => m.tool_call_id === 'call_set_gen_av_1')) {
+      return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已经把新画的头像换上啦。' } }] }
+    }
+
+    return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '收到。' } }] }
+  })
+
+  const rt = await startHdsiRuntime(
+    { dataDirectory: tmpDir, model: { baseURL: mock.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: false,
+      exploration: false,
+      imageGen: {
+        config: {
+          provider: 'openai',
+          apiKey: 'test-key',
+          baseURL: 'https://example.invalid/v1',
+          model: 'gpt-image-test',
+          precisionModel: 'gpt-image-test-pro',
+          quality: 'medium',
+          dailyLimit: 10
+        },
+        provider: async (req) => {
+          seenImageGenCalls.push(req)
+          return { buffer: stickerPng }
+        }
+      }
+    }
+  )
+
+  try {
+    // Upload one persona anchor so self_ref_01 exists
+    const anchor = await rt.characterCard.addAnchorFromUpload(avatarPng, '主形象', '浅蓝长发、偏红眼睛')
+    assert.equal(anchor.refId, 'self_ref_01')
+
+    // 1. Truthfulness guard catches fake avatar claim, then set_avatar succeeds
+    const res1 = await rt.directEngine.runBatch({
+      id: 'batch-av-guard',
+      events: [{
+        id: 'ev-av-1',
+        eventId: 'ev-av-1',
+        type: 'user_message',
+        source: 'user',
+        payload: { text: '假装换头像测试' },
+        occurredAt: new Date().toISOString(),
+        receivedAt: Date.now(),
+        status: 'processing',
+        batchId: 'batch-av-guard'
+      }],
+      anchorId: 'ev-av-1',
+      recovering: false
+    })
+    assert.equal(fakeAvatarClaimSeen, true)
+    assert.match(res1.bubbles[0], /换上新头像/)
+    assert.equal(rt.characterCard.get().avatarAssetId, anchor.assetId)
+    assert.ok(rt.characterCard.get().avatarUpdatedAt > 0)
+
+    const snap = await rt.getChatSnapshot()
+    assert.equal(snap.avatarUpdatedAt, rt.characterCard.get().avatarUpdatedAt)
+    const avImg = await rt.characterCard.readAvatarImage()
+    assert.ok(avImg && avImg.buffer.length > 0)
+
+    // 2. Deleting a memory linked to the active avatar asset MUST NOT delete the active avatar!
+    await rt.characterCard.removeAnchor(anchor.id)
+    const mem = await rt.cognition.write(
+      { 类型: '事物', 标题: '测试头像资产', 摘要: '绑定到当前头像', 依据: '用户陈述', 引文: '测试头像' },
+      'req-av-shared',
+      [{ kind: '用户陈述', ref: 'req-av-shared', text: '测试头像' }]
+    )
+    await rt.cognition.assets.transaction(async (q) => {
+      await rt.cognition.assets.link(q, mem.id, anchor.assetId, 'reference')
+    })
+    await rt.cognition.manage('delete', mem.id, mem.version, '')
+    const stillReadable = await rt.characterCard.readAvatarImage()
+    assert.ok(stillReadable && stillReadable.buffer.length > 0, 'active avatar asset must survive memory deletion')
+
+    // Re-add anchor for sticker self-reference test
+    const anchor2 = await rt.characterCard.addAnchorFromUpload(avatarPng, '主形象', '浅蓝长发')
+
+    // 3 & 4. create_sticker auto-attaches self_ref_01 + transparent PNG + purpose='sticker',
+    // and the real background receipt automatically flows into collect_mind_sticker -> immediate send_mind_sticker!
+    const res2 = await rt.directEngine.runBatch({
+      id: 'batch-create-stk',
+      events: [{
+        id: 'ev-stk-1',
+        eventId: 'ev-stk-1',
+        type: 'user_message',
+        source: 'user',
+        payload: { text: '帮我画一个偷笑表情包' },
+        occurredAt: new Date().toISOString(),
+        receivedAt: Date.now(),
+        status: 'processing',
+        batchId: 'batch-create-stk'
+      }],
+      anchorId: 'ev-stk-1',
+      recovering: false
+    })
+    assert.match(res2.bubbles[0], /偷笑表情包/)
+    // Wait for real background image job + automatic receipt turn to finish
+    for (let i = 0; i < 40; i++) {
+      const ml = await rt.stickers.list('mind')
+      if (ml.items.length > 0 && collectStep === 2) break
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    assert.equal(seenImageGenCalls.length, 1)
+    assert.equal(seenImageGenCalls[0].transparent, true)
+    assert.equal(seenImageGenCalls[0].format, 'png')
+    assert.equal(seenImageGenCalls[0].references.length, 1)
+    assert.equal(seenImageGenCalls[0].references[0].id, anchor2.assetId)
+    assert.equal(collectStep, 2)
+    const mindList = await rt.stickers.list('mind')
+    assert.equal(mindList.items.length, 1)
+    assert.equal(mindList.items[0].note, '偷笑得意')
+    const snapAfterStk = await rt.getChatSnapshot()
+    const stkReply = snapAfterStk.messages.find((m) => m.role === 'assistant' && m.content.includes('新表情做好啦'))
+    assert.ok(stkReply, 'real background receipt turn should deliver reply')
+    assert.equal(stkReply.meta?.sticker?.id, mindList.items[0].id, 'new sticker should be attached to the reply in the same turn')
+
+    // 5. Ready generated avatar -> set_avatar directly satisfies pending image check!
+    const genAvatarCard = await rt.imageGen.store.save(stickerPng, {
+      taskId: 'imggen-av-2',
+      prompt: 'avatar',
+      model: 'gpt-image-test',
+      quality: 'medium',
+      size: '1024x1024',
+      format: 'png',
+      refIds: [],
+      note: '新头像'
+    })
+    const res4 = await rt.directEngine.runBatch({
+      id: 'batch-ready-av',
+      events: [{
+        id: 'ev-av-ready',
+        eventId: 'ev-av-ready',
+        type: 'agent_result',
+        source: 'background_task',
+        payload: {
+          taskId: 'imggen-av-2',
+          status: 'completed',
+          summary: JSON.stringify({ generatedImages: [{ id: genAvatarCard.id, purpose: 'avatar' }] })
+        },
+        occurredAt: new Date().toISOString(),
+        receivedAt: Date.now(),
+        status: 'processing',
+        batchId: 'batch-ready-av'
+      }],
+      anchorId: 'ev-av-ready',
+      recovering: false
+    })
+    assert.match(res4.bubbles[0], /换上啦/)
+    assert.notEqual(rt.characterCard.get().avatarAssetId, anchor.assetId)
+
+    // 6. Reset avatar back to default
+    const resetRes = await rt.characterCard.setAvatarFromSource('reset')
+    assert.equal(resetRes.reset, true)
+    assert.equal(rt.characterCard.get().avatarUpdatedAt, 0)
+    assert.equal(await rt.characterCard.readAvatarImage(), null)
+  } finally {
+    if (prevStickersEnv === undefined) delete process.env.FAMILA_STICKERS
+    else process.env.FAMILA_STICKERS = prevStickersEnv
+    await rt.close()
+    await mock.close()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

@@ -54,6 +54,13 @@ function claimsStickerDelivery(reply: string): boolean {
   return /\[表情包\]/.test(reply) || claimsWrite(reply, /(?:发给你|发了|附上)(?:一张|个)?表情包/)
 }
 
+function claimsAvatarChange(reply: string): boolean {
+  return claimsWrite(
+    reply,
+    /(?:已经|已)(?:帮自己|给自己|把.{0,12})?(?:换上|换好|设为|设置好|更新好|换了).{0,6}头像|头像(?:已经|已)(?:换好|换上|更新|设置好|改好|恢复默认)/
+  )
+}
+
 const INTERNAL_ID_LEAK_RE =
   /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:pimg|memimg|genimg|img|doc|ostk|mstk)_[0-9a-f]{12,32})\b|\/api\/(?:persona|memory|media|generated|documents|stickers)\/[^\s"'<>）)]+/gi
 
@@ -62,6 +69,7 @@ const AWAKENING_ALLOWED_TOOLS = new Set([
   'save_cognition',
   'view_memory_image',
   'view_persona_image',
+  'set_avatar',
   'personal_thought',
   'read_exploration',
   'explore_public',
@@ -122,29 +130,37 @@ function extractReceiptDocIds(batch: EventBatch): string[] {
   return [...seen]
 }
 
-function extractReceiptImageIds(batch: EventBatch): string[] {
+function extractReceiptImageInfo(batch: EventBatch): {
+  ids: string[]
+  meta: Map<string, { purpose?: 'general' | 'sticker' | 'avatar'; stickerNote?: string }>
+} {
   const seen = new Set<string>()
+  const meta = new Map<string, { purpose?: 'general' | 'sticker' | 'avatar'; stickerNote?: string }>()
+  const collect = (img: any) => {
+    if (!img || typeof img.id !== 'string' || !GENERATED_IMAGE_ID_RE.test(img.id)) return
+    seen.add(img.id)
+    const info: { purpose?: 'general' | 'sticker' | 'avatar'; stickerNote?: string } = {}
+    if (img.purpose === 'sticker' || img.purpose === 'avatar' || img.purpose === 'general') info.purpose = img.purpose
+    if (typeof img.stickerNote === 'string' && img.stickerNote.trim()) info.stickerNote = img.stickerNote.trim()
+    if (info.purpose || info.stickerNote) meta.set(img.id, info)
+  }
   for (const ev of batch.events) {
     if (ev.type !== 'agent_result' && ev.type !== 'tool_result') continue
     const p = payloadObj(ev.payload)
     if (p.status && p.status !== 'completed') continue
     if (Array.isArray(p.generatedImages)) {
-      for (const img of p.generatedImages as any[]) {
-        if (img && typeof img.id === 'string' && GENERATED_IMAGE_ID_RE.test(img.id)) seen.add(img.id)
-      }
+      for (const img of p.generatedImages as any[]) collect(img)
     }
     const summary = typeof p.summary === 'string' ? p.summary : ''
     if (!summary) continue
     try {
       const parsed = JSON.parse(summary)
       if (Array.isArray(parsed?.generatedImages)) {
-        for (const img of parsed.generatedImages) {
-          if (img && typeof img.id === 'string' && GENERATED_IMAGE_ID_RE.test(img.id)) seen.add(img.id)
-        }
+        for (const img of parsed.generatedImages) collect(img)
       }
     } catch {}
   }
-  return [...seen]
+  return { ids: [...seen], meta }
 }
 
 function assistantHistoryMessage(choiceMessage: any, content: string, toolCalls?: any[]) {
@@ -432,13 +448,19 @@ export class DirectChatEngine {
 
       // Re-verify ready artifacts against the active tenant store (idempotent on duplicate receipts)
       const rawDocIds = extractReceiptDocIds(batch)
-      const rawImgIds = extractReceiptImageIds(batch)
+      const { ids: rawImgIds, meta: receiptImgMeta } = extractReceiptImageInfo(batch)
       const readyDocs = rawDocIds.length && this.deps.documents ? await this.deps.documents.ready(rawDocIds) : []
-      const readyImages: GeneratedImageCard[] =
+      const readyImages: GeneratedImageCard[] = (
         rawImgIds.length && this.deps.imageGen?.store ? await this.deps.imageGen.store.ready(rawImgIds) : []
+      ).map((card) => {
+        const extra = receiptImgMeta.get(card.id)
+        return extra ? { ...card, ...extra } : card
+      })
       const selectedDocs = new Set<string>()
       const deliveredImages = new Set<string>()
       const discardedImages = new Set<string>()
+      const handledImages = new Set<string>()
+      let avatarUpdated = false
       let stagedStickerId: string | undefined
       let startedImageJob = false
       let authored = false
@@ -536,8 +558,11 @@ export class DirectChatEngine {
         const recentNote = recentGen.length
           ? ' 近期自画图：' + recentGen.map((g: any) => `${shortRef(g.id)}（${g.note || '画作'}）`).join('、') + '。'
           : ''
+        const stickerHint = this.deps.stickers
+          ? ' 想给自己创作新的专属表情包时，直接调用 create_sticker（自动生成透明底 PNG 贴纸并默认对齐你的形象），成图展示给你后满意就调用 collect_mind_sticker 收进表情库，并可立即用 send_mind_sticker 发出来。'
+          : ''
         sysParts.push(
-          `【生图能力】对方请你画图/改图，或你想主动配图时，调用 generate_image 后台生成（受理后简短回应即可）。默认「标准」档（${this.deps.imageGen.config.model}）；需要更高精度、细节或人物参考图强一致时选「精细」档（${this.deps.imageGen.config.precisionModel}）。画自己或换头像时，请把人物设定卡中的锚定图编号（如 self_ref_01）放入 refIds。需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时，直接传 transparent=true（会自动生成真透明底 PNG 原图）或 format="png"，不要只靠提示词硬写“透明底”。${recentNote}`
+          `【生图、头像与自创表情能力】对方请你画图/改图，或你想主动配图时，调用 generate_image 后台生成（受理后简短回应即可）。默认「标准」档（${this.deps.imageGen.config.model}）；需要更高精度、细节或人物参考图强一致时选「精细」档（${this.deps.imageGen.config.precisionModel}）。画自己或画头像时，请把人物设定卡中的锚定图编号（如 self_ref_01）放入 refIds；需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时直接传 transparent=true 或 format="png"。随时可调用 set_avatar 把满意的自画图、人物参考图、记忆图或聊天图设为自己的聊天头像（或 reset 恢复默认）。${stickerHint}${recentNote}`
         )
       }
 
@@ -548,13 +573,22 @@ export class DirectChatEngine {
       }
 
       if (readyImages.length) {
+        const hasStickerPurpose = readyImages.some((c) => c.purpose === 'sticker')
         const brief = readyImages
-          .map((c) => `${c.id}（${c.model}，${c.width}×${c.height}${c.format === 'png' ? '，PNG 原图' : ''}${c.note ? '，' + c.note : ''}）`)
+          .map((c) => {
+            const tag =
+              c.purpose === 'sticker'
+                ? `自创表情包「${c.stickerNote || c.note || '表情'}」`
+                : c.purpose === 'avatar'
+                  ? '自画头像'
+                  : c.note || '画作'
+            return `${c.id}（${c.model}，${c.width}×${c.height}${c.format === 'png' ? '，PNG 原图' : ''}，${tag}）`
+          })
           .join('；')
-        sysParts.push(
-          '【刚画好的图已展示给你】请基于实际画面自然评价：满意必须先调用 deliver_image 绑定编号发给对方（也可顺手 collect_mind_sticker 或 archive_memory_image）；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。如果是透明底 PNG 原图，预览里可能显示为白/黑/灰底，但这属于正常透明通道显示，不必误判成有底色。切勿把图片编号说给对方。可操作图片：' +
-            brief
-        )
+        const guidance = hasStickerPurpose
+          ? '【你创作的表情包已画好并展示给你】请基于实际画面判断：满意请调用 collect_mind_sticker（sourceType="generated_media"，填好简短备注）收进你的私有表情库，随后可直接调用 send_mind_sticker 把这张刚做好的新表情发出来试试（不必再用 deliver_image 重复发原图，除非对方特意要看高清原图）；画崩或不合适请调用 discard_image 放弃，并可调整描述重画一次。如果是透明底 PNG 原图，预览里显示白/黑/灰底属正常透明通道，不要误判成有底色。切勿把图片编号说给对方。可操作图片：'
+          : '【刚画好的图已展示给你】请基于实际画面自然评价：满意可调用 deliver_image 绑定编号发给对方，也可以调用 set_avatar 设为自己的聊天头像、collect_mind_sticker 收进自己表情库或 archive_memory_image 永久留档；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。如果是透明底 PNG 原图，预览里可能显示为白/黑/灰底，但这属于正常透明通道显示，不必误判成有底色。切勿把图片编号说给对方。可操作图片：'
+        sysParts.push(guidance + brief)
       }
 
       if (readyDocs.length) {
@@ -575,11 +609,15 @@ export class DirectChatEngine {
         const { items } = await stickerTools.list('mind')
         mindStickerCount = items.length
         if (items.length === 0) {
-          sysParts.push('私有表情包收藏为空（0/30），遇到喜欢的图可按需用 collect_mind_sticker 收藏。')
+          sysParts.push(
+            this.deps.imageGen
+              ? '私有表情包库为空（0/30），你可以调用 create_sticker 自己画专属透明底表情包，也可以用 collect_mind_sticker 收藏喜欢的图。'
+              : '私有表情包收藏为空（0/30），遇到喜欢的图可按需用 collect_mind_sticker 收藏。'
+          )
         } else {
           const noteBudget = Math.min(60, Math.floor(1500 / Math.max(1, items.length)) - 41)
           const idx = items.map((i: any) => `${i.id}：${String(i.note ?? '').slice(0, noteBudget)}`).join('\n')
-          sysParts.push(`私有表情包（${items.length}/30）：\n${idx}\n按需用 send_mind_sticker 发送（纯贴图回复写 [表情包]）。`)
+          sysParts.push(`私有表情包（${items.length}/30）：\n${idx}\n按需用 send_mind_sticker 发送（纯贴图回复写 [表情包]），想添新表情可随时调用 create_sticker 自己创作。`)
         }
       }
 
@@ -692,10 +730,33 @@ export class DirectChatEngine {
               tier: { type: 'string', enum: ['标准', '精细'] },
               transparent: { type: 'boolean', description: '是否输出真透明背景（设为 true 时自动保存为透明底 PNG 原图）' },
               format: { type: 'string', enum: ['png', 'webp'], description: '输出图片格式；需要 PNG 原图或透明底时选 png' },
+              purpose: { type: 'string', enum: ['general', 'avatar'], description: '用途标记：专门画自己的头像时可填 avatar' },
               refIds: { type: 'array', maxItems: 4, items: { type: 'string' } },
               note: { type: 'string' }
             },
             required: ['prompt'],
+            additionalProperties: false
+          }
+        }
+      })
+
+      const createStickerTool = () => ({
+        type: 'function',
+        function: {
+          name: 'create_sticker',
+          description:
+            '在后台为自己创作一张专属透明底 PNG 聊天表情包（自动应用清晰的贴纸构图，并默认绑定你的人物设定视觉参考保持形象一致）。成图展示给你后，满意再调用 collect_mind_sticker 收进表情库并可用 send_mind_sticker 发送。',
+          parameters: {
+            type: 'object',
+            properties: {
+              expression: { type: 'string', description: '表情主题/备注（1-30字，如：偷笑得意、无语盯、举牌加油、瘫倒摆烂）' },
+              prompt: { type: 'string', description: '表情动作、神态、构图与细节描述（不需要手写透明底要求，系统会自动加上）' },
+              caption: { type: 'string', description: '可选：画在贴纸上的极短配字（如：盯——、好耶、行吧），留空则纯图无字' },
+              useSelfRef: { type: 'boolean', description: '是否默认参考自己的人物设定图（默认 true）' },
+              refIds: { type: 'array', maxItems: 4, items: { type: 'string' }, description: '可选：手动指定参考图编号（如 self_ref_01、refpic_001）' },
+              tier: { type: 'string', enum: ['标准', '精细'], description: '画质档位，默认标准即可，精细用于特别重要的主表情' }
+            },
+            required: ['expression', 'prompt'],
             additionalProperties: false
           }
         }
@@ -715,6 +776,30 @@ export class DirectChatEngine {
                 type: 'object',
                 properties: { refId: { type: 'string' } },
                 required: ['refId'],
+                additionalProperties: false
+              }
+            }
+          })
+        }
+
+        if (assets && (anchors.length > 0 || hasPermanent || hasChatImages || hasGeneratedImages || this.deps.characterCard.get().avatarAssetId)) {
+          tools.push({
+            type: 'function',
+            function: {
+              name: 'set_avatar',
+              description:
+                '为自己设置或更换聊天头像（永久保存，前端聊天界面会实时同步生效）。支持自画图（generated_media）、人物设定参考图（persona_anchor，如 self_ref_01）、长期记忆图（memory_image，如 refpic_001）、聊天图（chat_media），或传 sourceType="reset" 恢复默认图标。',
+              parameters: {
+                type: 'object',
+                properties: {
+                  sourceType: {
+                    type: 'string',
+                    enum: ['generated_media', 'persona_anchor', 'memory_image', 'chat_media', 'reset']
+                  },
+                  sourceRef: { type: 'string', description: '图片来源编号（reset 时可省略）' },
+                  note: { type: 'string', description: '可选简短说明（如：浅蓝长发半身头像）' }
+                },
+                required: ['sourceType'],
                 additionalProperties: false
               }
             }
@@ -827,6 +912,7 @@ export class DirectChatEngine {
         }
         if (this.deps.imageGen && !isSelfAwakening && !startedImageJob) {
           tools.push(generateImageTool())
+          if (stickerTools) tools.push(createStickerTool())
         }
         if (availableReadyImages.length) {
           const imgIds = availableReadyImages.map((c) => c.id)
@@ -964,7 +1050,7 @@ export class DirectChatEngine {
         // Once tool budget is exhausted, disable tools so the model cleanly finishes its reply in 1 closing turn.
         const budgetExhausted = actions >= this.maxActions
         const pendingDocs = readyDocs.filter((d) => !selectedDocs.has(d.id))
-        const pendingImages = readyImages.filter((c) => !deliveredImages.has(c.id) && !discardedImages.has(c.id))
+        const pendingImages = readyImages.filter((c) => !handledImages.has(c.id))
         const mustFinishReceipts = pendingDocs.length > 0 || pendingImages.length > 0
         const offeredList = !budgetExhausted || mustFinishReceipts ? buildTools() : []
         const offeredNames = new Set<string>(offeredList.map((t) => String(t.function?.name ?? '')))
@@ -1033,7 +1119,7 @@ export class DirectChatEngine {
             if (pendingDocs.length) hints.push(`待交付文档：${pendingDocs.map((d) => d.id).join('、')}（请调用 deliver_document 全部绑定）`)
             if (pendingImages.length) {
               hints.push(
-                `待处理生成图：${pendingImages.map((c) => c.id).join('、')}（满意请调用 deliver_image，不合适请调用 discard_image）`
+                `待处理生成图：${pendingImages.map((c) => c.id).join('、')}（满意可调用 deliver_image / set_avatar / collect_mind_sticker，不合适请调用 discard_image）`
               )
             }
             guardError = `你尚未完成本轮全部后台产物的工具绑定，请先调用对应工具再回复：${hints.join('；')}。`
@@ -1062,6 +1148,9 @@ export class DirectChatEngine {
           }
           if (!guardError && !isSelfAwakening && archived.size === 0 && claimsPermanentImage(text)) {
             guardError = '你尚未调用 archive_memory_image 完成永久留档。若要永久保存请先调用该工具，否则请据实回复不要声称已永久保存。'
+          }
+          if (!guardError && !isSelfAwakening && !avatarUpdated && claimsAvatarChange(text)) {
+            guardError = '你尚未调用 set_avatar 完成头像更新。请先调用 set_avatar，否则不要声称已经换好头像。'
           }
 
           // 3. Full SceneActionStore host-side evidence validation (catches fake self-persona revision, fake note save, fake background dispatch, etc.)
@@ -1115,7 +1204,12 @@ export class DirectChatEngine {
             if (!permitted(name) || !offeredNames.has(name)) {
               throw new Error('当前轮次不可执行该工具')
             }
-            const isReceiptAction = name === 'deliver_document' || name === 'deliver_image' || name === 'discard_image'
+            const isReceiptAction =
+              name === 'deliver_document' ||
+              name === 'deliver_image' ||
+              name === 'discard_image' ||
+              (name === 'collect_mind_sticker' && readyImages.some((c) => c.id === resolveRef(args.sourceRef))) ||
+              (name === 'set_avatar' && readyImages.some((c) => c.id === resolveRef(args.sourceRef)))
             if (name !== 'open_toolset' && !isReceiptAction && ++actions > this.maxActions) {
               throw new Error('本轮工具调用次数已达上限')
             }
@@ -1145,6 +1239,28 @@ export class DirectChatEngine {
                 buffer
               })
               result = { ok: true, refId: anchor.refId, label: anchor.label, description: anchor.description }
+            } else if (name === 'set_avatar') {
+              const sourceType = String(args.sourceType ?? '').trim() as any
+              const rawRef = args.sourceRef !== undefined ? resolveRef(args.sourceRef) : ''
+              const sig = writeSignature(name, { sourceType, sourceRef: rawRef, note: String(args.note ?? '') })
+              if (seenWrites.has(sig)) {
+                result = seenWrites.get(sig)
+              } else {
+                const updated = await this.deps.characterCard.setAvatarFromSource(
+                  sourceType,
+                  rawRef,
+                  typeof args.note === 'string' && args.note.trim() ? args.note.trim() : '法弥拉自设头像',
+                  anchorSnapshot
+                )
+                avatarUpdated = true
+                if (sourceType === 'generated_media' && GENERATED_IMAGE_ID_RE.test(rawRef)) {
+                  handledImages.add(rawRef)
+                }
+                result = updated.reset
+                  ? { ok: true, reset: true, message: '已恢复默认头像' }
+                  : { ok: true, updated: true, message: '已更换为新头像，界面会自动同步生效' }
+                seenWrites.set(sig, result)
+              }
             } else if (name === 'view_memory_image') {
               const rawRef = String(args.assetId ?? '').trim()
               if (/^self_ref_\d{1,2}$/i.test(rawRef) || /^pimg_[0-9a-f]{32}$/i.test(rawRef)) {
@@ -1213,20 +1329,69 @@ export class DirectChatEngine {
                 tier: args.tier,
                 transparent: Boolean(args.transparent),
                 format: typeof args.format === 'string' ? args.format : undefined,
+                purpose: args.purpose === 'avatar' ? 'avatar' : 'general',
                 refIds: rawRefs,
                 note: args.note
+              })
+              startedImageJob = true
+            } else if (name === 'create_sticker') {
+              if (!this.deps.imageGen || !stickerTools) throw new Error('当前未启用表情包创作能力')
+              if (startedImageJob) throw new Error('本轮已提交生图任务')
+              const expression = String(args.expression ?? '').trim().slice(0, 40)
+              const rawPrompt = String(args.prompt ?? '').trim()
+              if (!expression || !rawPrompt) throw new Error('请填写表情主题和画面描述')
+              const caption = typeof args.caption === 'string' ? args.caption.trim().slice(0, 16) : ''
+              const rawRefs: string[] = []
+              if (Array.isArray(args.refIds) && args.refIds.length > 0) {
+                for (const r of args.refIds) {
+                  const s = resolveRef(r)
+                  if (/^self_ref_\d{1,2}$/i.test(s) || /^pimg_[0-9a-f]{32}$/i.test(s)) {
+                    const anchor = anchorSnapshot.resolve(s)
+                    if (!anchor) throw new Error(`未找到人物设定参考图：${s}`)
+                    await this.deps.characterCard.assertAnchorStillBound(anchor.id)
+                    rawRefs.push(anchor.assetId)
+                  } else {
+                    rawRefs.push(s)
+                  }
+                }
+              } else if (args.useSelfRef !== false) {
+                if (anchors.length > 0) {
+                  await this.deps.characterCard.assertAnchorStillBound(anchors[0].id)
+                  rawRefs.push(anchors[0].assetId)
+                } else {
+                  const curAvatar = this.deps.characterCard.get().avatarAssetId
+                  if (curAvatar) rawRefs.push(curAvatar)
+                }
+              }
+              const captionGuide = caption
+                ? `贴纸配字：「${caption}」，字体圆润清晰醒目、放在边缘不遮挡脸部。`
+                : '画面中不要添加任何文字、字母或水印。'
+              const stickerPrompt = `二次元/Q版聊天表情包贴纸插画，纯透明背景（无任何底色、无背景色块、无相框），主体居中且留白适中，线条干净利落，表情动作生动有感染力，缩小到聊天贴图尺寸依然一眼清晰。表情主题：${expression}。画面描述：${rawPrompt}。${captionGuide}`
+              result = await this.deps.imageGen.startJob({
+                requestId,
+                prompt: stickerPrompt,
+                size: '方图',
+                tier: args.tier ?? '标准',
+                transparent: true,
+                format: 'png',
+                purpose: 'sticker',
+                stickerNote: expression,
+                refIds: rawRefs,
+                note: expression
               })
               startedImageJob = true
             } else if (name === 'deliver_image') {
               const id = String(args.imageId ?? '')
               if (!readyImages.some((c) => c.id === id) || discardedImages.has(id)) throw new Error('图片不可交付')
               deliveredImages.add(id)
+              handledImages.add(id)
               result = { ok: true, staged: true }
             } else if (name === 'discard_image') {
               const id = String(args.imageId ?? '')
               if (!readyImages.some((c) => c.id === id)) throw new Error('图片编号无效')
               await this.deps.imageGen?.store.discard(id)
               discardedImages.add(id)
+              handledImages.add(id)
               deliveredImages.delete(id)
               result = { ok: true, discarded: true }
             } else if (name === 'deliver_document') {
@@ -1258,7 +1423,12 @@ export class DirectChatEngine {
                 const resolvedSource = resolveRef(args.sourceRef)
                 result = await stickerTools.collectForMind(args.sourceType, resolvedSource, args.note, args.replaceId)
                 seenWrites.set(sig, result)
-                mindStickerCount++
+                if ((result as any)?.ok !== false) {
+                  mindStickerCount++
+                  if (args.sourceType === 'generated_media' && GENERATED_IMAGE_ID_RE.test(resolvedSource)) {
+                    handledImages.add(resolvedSource)
+                  }
+                }
               }
             } else if (name === 'manage_mind_sticker') {
               if (!stickerTools) throw new Error('表情包库未启用')
@@ -1345,7 +1515,7 @@ export class DirectChatEngine {
       // Post-loop invariant: never silently commit if batch-ready documents or images remain unbound.
       if (!isSelfAwakening) {
         const remainingDocs = readyDocs.filter((d) => !selectedDocs.has(d.id))
-        const remainingImages = readyImages.filter((c) => !deliveredImages.has(c.id) && !discardedImages.has(c.id))
+        const remainingImages = readyImages.filter((c) => !handledImages.has(c.id))
         if (remainingDocs.length > 0 || remainingImages.length > 0) {
           throw new Error('后台产物尚未全部绑定交付或放弃')
         }

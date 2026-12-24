@@ -1172,3 +1172,81 @@ body.page-overview {
     height: 82px;
   }
 }
+
+/* Persona Current Avatar & Mind Stickers Gallery */
+#board-screen .fm-per-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#board-screen .fm-per-avatar-circle {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--quiet);
+  border: 1px solid var(--edge);
+}
+#board-screen .fm-per-avatar-circle.is-default {
+  background: linear-gradient(135deg, #5c7cfa 0%, #3b5bdb 55%, #6741d9 100%);
+  border: 0;
+}
+#board-screen .fm-per-avatar-circle img,
+#board-screen .fm-per-avatar-circle svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  display: block;
+}
+#board-screen .fm-per-stickers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+}
+#board-screen .fm-per-stk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--hair);
+  background: var(--base);
+}
+#board-screen .fm-per-stk-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--quiet);
+}
+#board-screen .fm-per-stk-note {
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#board-screen .fm-per-stk-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--sub);
+}
+#board-screen .fm-per-stk-del {
+  border: 0;
+  background: transparent;
+  color: var(--sub);
+  font-size: 11px;
+  padding: 0;
+  cursor: pointer;
+}
+#board-screen .fm-per-stk-del:hover {
+  color: var(--danger, #dc2626);
+}

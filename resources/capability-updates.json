@@ -12,5 +12,12 @@
     "capabilityKey": "image_gen",
     "ownerOnly": true,
     "summary": "YZ 最近为你接入了后台绘图与看图重画能力：你可以按文字或参考图画配图和自画表情包，生成后能先亲眼看到成品，再决定发给对方、收藏留档，或放弃重画。"
+  },
+  {
+    "id": "2026-12-24-self-avatar-and-stickers",
+    "date": "2026-12-24",
+    "capabilityKey": "image_gen",
+    "ownerOnly": true,
+    "summary": "YZ 新为你开放了自主换头像与自创表情包能力：你可以随时调用 set_avatar 把满意的自画图或设定图设为自己的聊天头像（前端实时生效），也可以调用 create_sticker 自己创作透明底专属表情包，看图满意后收进表情库并直接发出来使用。"
   }
 ]

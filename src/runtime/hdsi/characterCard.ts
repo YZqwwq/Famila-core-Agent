@@ -14,7 +14,11 @@ export interface CharacterCardFields {
   style: string
   location: string
   updatedAt: number
+  avatarAssetId?: string
+  avatarUpdatedAt?: number
 }
+
+export type AvatarSourceType = 'generated_media' | 'persona_anchor' | 'memory_image' | 'chat_media' | 'reset'
 
 export interface PersonaAnchorImage {
   id: string
@@ -46,7 +50,17 @@ const ANCHOR_ID_RE = /^pimg_[0-9a-f]{32}$/
 const SHORT_REF_RE = /^self_ref_(\d{1,2})$/i
 const MEMIMG_ID_RE = /^memimg_[0-9a-f]{32}$/i
 
-const FIELD_LIMITS: Record<keyof Omit<CharacterCardFields, 'updatedAt'>, number> = {
+function detectAvatarMime(buf: Buffer): string {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png'
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  return 'image/webp'
+}
+
+const FIELD_LIMITS: Record<keyof Omit<CharacterCardFields, 'updatedAt' | 'avatarAssetId' | 'avatarUpdatedAt'>, number> = {
   characterName: 80,
   characterProfile: 4000,
   perspective: 2000,
@@ -61,7 +75,10 @@ function cleanText(raw: unknown, maxLen: number): string {
   return raw.replace(/\r\n/g, '\n').trim().slice(0, maxLen)
 }
 
-function parseLegacyStorySetting(row: any, defaults: typeof familaStoryDefaults): Omit<CharacterCardFields, 'updatedAt'> | null {
+function parseLegacyStorySetting(
+  row: any,
+  defaults: typeof familaStoryDefaults
+): Omit<CharacterCardFields, 'updatedAt' | 'avatarAssetId' | 'avatarUpdatedAt'> | null {
   if (!row || typeof row !== 'object') return null
   let setting: any = row.setting
   if (typeof setting === 'string') {
@@ -120,7 +137,9 @@ function matchesDefaults(card: CharacterCardFields, defaults: typeof familaStory
 export class CharacterCardStore {
   private card: CharacterCardFields = {
     ...familaStoryDefaults,
-    updatedAt: 0
+    updatedAt: 0,
+    avatarAssetId: '',
+    avatarUpdatedAt: 0
   }
 
   constructor(
@@ -141,7 +160,9 @@ export class CharacterCardStore {
     return r.rows.length > 0
   }
 
-  private async loadActiveLegacyStory(q: Query): Promise<{ id: string; updatedAtMs: number; fields: Omit<CharacterCardFields, 'updatedAt'> } | null> {
+  private async loadActiveLegacyStory(
+    q: Query
+  ): Promise<{ id: string; updatedAtMs: number; fields: Omit<CharacterCardFields, 'updatedAt' | 'avatarAssetId' | 'avatarUpdatedAt'> } | null> {
     if (!(await this.tableExists(q, 'interlude_story'))) return null
     const cols = this.db.isPostgres
       ? (
@@ -188,7 +209,9 @@ export class CharacterCardStore {
         updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
         migrated_from_story_id TEXT NOT NULL DEFAULT '',
         migration_version INTEGER NOT NULL DEFAULT 0,
-        edited_in_direct INTEGER NOT NULL DEFAULT 0
+        edited_in_direct INTEGER NOT NULL DEFAULT 0,
+        avatar_asset_id TEXT NOT NULL DEFAULT '',
+        avatar_updated_at DOUBLE PRECISION NOT NULL DEFAULT 0
       )`)
       const cardCols = this.db.isPostgres
         ? (
@@ -205,6 +228,12 @@ export class CharacterCardStore {
       }
       if (!cardCols.includes('edited_in_direct')) {
         await q('ALTER TABLE famila_character_card ADD COLUMN edited_in_direct INTEGER NOT NULL DEFAULT 0')
+      }
+      if (!cardCols.includes('avatar_asset_id')) {
+        await q("ALTER TABLE famila_character_card ADD COLUMN avatar_asset_id TEXT NOT NULL DEFAULT ''")
+      }
+      if (!cardCols.includes('avatar_updated_at')) {
+        await q('ALTER TABLE famila_character_card ADD COLUMN avatar_updated_at DOUBLE PRECISION NOT NULL DEFAULT 0')
       }
 
       await q(`CREATE TABLE IF NOT EXISTS famila_persona_anchors (
@@ -252,7 +281,12 @@ export class CharacterCardStore {
               syncTs,
               legacy.id
             )
-            this.card = { ...legacy.fields, updatedAt: syncTs }
+            this.card = {
+              ...legacy.fields,
+              updatedAt: syncTs,
+              avatarAssetId: this.card.avatarAssetId || '',
+              avatarUpdatedAt: this.card.avatarUpdatedAt || 0
+            }
           } else if (migVer < 1) {
             await q('UPDATE famila_character_card SET migration_version=1 WHERE id=1')
           }
@@ -285,7 +319,7 @@ export class CharacterCardStore {
         now,
         legacy?.id ?? ''
       )
-      this.card = { ...seed, updatedAt: now }
+      this.card = { ...seed, updatedAt: now, avatarAssetId: '', avatarUpdatedAt: 0 }
     })
   }
 
@@ -298,7 +332,9 @@ export class CharacterCardStore {
       world: String(row.world ?? ''),
       style: String(row.style ?? ''),
       location: String(row.location ?? ''),
-      updatedAt: Number(row.updated_at ?? 0)
+      updatedAt: Number(row.updated_at ?? 0),
+      avatarAssetId: String(row.avatar_asset_id ?? ''),
+      avatarUpdatedAt: Number(row.avatar_updated_at ?? 0)
     }
   }
 
@@ -329,7 +365,7 @@ export class CharacterCardStore {
     this.card = { ...this.card, perspective: cleanText(perspective, FIELD_LIMITS.perspective), updatedAt }
   }
 
-  async update(patch: Partial<Omit<CharacterCardFields, 'updatedAt'>>): Promise<CharacterCardFields> {
+  async update(patch: Partial<Omit<CharacterCardFields, 'updatedAt' | 'avatarAssetId' | 'avatarUpdatedAt'>>): Promise<CharacterCardFields> {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
       throw mediaError(400, '人物设定卡格式无效')
     }
@@ -347,7 +383,9 @@ export class CharacterCardStore {
       world: 'world' in patch ? cleanText(patch.world, FIELD_LIMITS.world) : this.card.world,
       style: 'style' in patch ? cleanText(patch.style, FIELD_LIMITS.style) : this.card.style,
       location: 'location' in patch ? cleanText(patch.location, FIELD_LIMITS.location) : this.card.location,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      avatarAssetId: this.card.avatarAssetId || '',
+      avatarUpdatedAt: this.card.avatarUpdatedAt || 0
     }
     await this.db.run(
       `UPDATE famila_character_card
@@ -591,6 +629,94 @@ export class CharacterCardStore {
     return { anchor, buffer }
   }
 
+  async setAvatarFromSource(
+    sourceType: AvatarSourceType,
+    sourceRef = '',
+    note = '法弥拉头像',
+    turnSnapshot?: PersonaAnchorTurnSnapshot
+  ): Promise<{ ok: true; avatarAssetId: string; avatarUpdatedAt: number; reset?: boolean }> {
+    if (sourceType === 'reset') {
+      await this.db.run("UPDATE famila_character_card SET avatar_asset_id='', avatar_updated_at=0 WHERE id=1")
+      this.card = { ...this.card, avatarAssetId: '', avatarUpdatedAt: 0 }
+      return { ok: true, avatarAssetId: '', avatarUpdatedAt: 0, reset: true }
+    }
+    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
+    const trimmed = String(sourceRef ?? '').trim()
+    if (!trimmed) throw mediaError(400, '请指定要设为头像的图片编号')
+    const cleanNote = redactText(cleanText(note, 80) || '法弥拉头像').slice(0, 80)
+    const now = Date.now()
+    let assetId = ''
+
+    if (sourceType === 'persona_anchor') {
+      const anchor = turnSnapshot ? turnSnapshot.resolve(trimmed) : await this.findAnchor(trimmed)
+      if (!anchor) throw mediaError(404, '未找到对应的人物设定参考图')
+      await this.assertAnchorStillBound(anchor.id)
+      assetId = anchor.assetId
+      await this.db.run(
+        'UPDATE famila_character_card SET avatar_asset_id=?, avatar_updated_at=? WHERE id=1',
+        assetId,
+        now
+      )
+    } else if (sourceType === 'memory_image') {
+      if (!/^memimg_[0-9a-f]{16,32}$/i.test(trimmed)) throw mediaError(404, '未找到该永久参考图')
+      const lower = trimmed.toLowerCase()
+      const matches =
+        lower.length < 39
+          ? await this.db.all(
+              "SELECT id FROM famila_memory_assets WHERE status='active' AND substr(id,1,?)=? LIMIT 2",
+              lower.length,
+              lower
+            )
+          : await this.db.all("SELECT id FROM famila_memory_assets WHERE status='active' AND id=? LIMIT 1", lower)
+      if (matches.length !== 1) throw mediaError(404, '未找到该永久参考图')
+      assetId = String(matches[0].id)
+      await this.db.run(
+        'UPDATE famila_character_card SET avatar_asset_id=?, avatar_updated_at=? WHERE id=1',
+        assetId,
+        now
+      )
+    } else if (sourceType === 'generated_media' || sourceType === 'chat_media') {
+      const prepared = await this.assets.prepare(trimmed, cleanNote)
+      assetId = await this.assets.transaction(async (q, created) => {
+        const savedId = await this.assets!.persist(q, prepared, created)
+        await q('UPDATE famila_character_card SET avatar_asset_id=?, avatar_updated_at=? WHERE id=1', savedId, now)
+        return savedId
+      })
+    } else {
+      throw mediaError(400, '不支持的头像图片来源')
+    }
+
+    this.card = { ...this.card, avatarAssetId: assetId, avatarUpdatedAt: now }
+    return { ok: true, avatarAssetId: assetId, avatarUpdatedAt: now }
+  }
+
+  async setAvatarFromUpload(
+    raw: Buffer,
+    note = '法弥拉头像'
+  ): Promise<{ ok: true; avatarAssetId: string; avatarUpdatedAt: number }> {
+    if (!this.assets) throw mediaError(503, '当前未启用图片资产存储')
+    const cleanNote = redactText(cleanText(note, 80) || '法弥拉头像').slice(0, 80)
+    const prepared = await this.assets.prepareUpload(raw, cleanNote, 'avatar_upload')
+    const now = Date.now()
+    const assetId = await this.assets.transaction(async (q, created) => {
+      const savedId = await this.assets!.persist(q, prepared, created)
+      await q('UPDATE famila_character_card SET avatar_asset_id=?, avatar_updated_at=? WHERE id=1', savedId, now)
+      return savedId
+    })
+    this.card = { ...this.card, avatarAssetId: assetId, avatarUpdatedAt: now }
+    return { ok: true, avatarAssetId: assetId, avatarUpdatedAt: now }
+  }
+
+  async readAvatarImage(thumb = false): Promise<{ buffer: Buffer; mime: string; updatedAt: number } | null> {
+    if (!this.assets) return null
+    const [row] = await this.db.all('SELECT avatar_asset_id, avatar_updated_at FROM famila_character_card WHERE id=1')
+    const assetId = String(row?.avatar_asset_id ?? '')
+    const updatedAt = Number(row?.avatar_updated_at ?? 0)
+    if (!assetId || !MEMIMG_ID_RE.test(assetId)) return null
+    const buffer = await this.assets.read(assetId, thumb)
+    return { buffer, mime: detectAvatarMime(buffer), updatedAt }
+  }
+
   /**
    * Build the clean native-RP character prompt (zero theater-script boilerplate).
    * Visual anchors are listed as a compact text catalog; raw pixels are loaded strictly on demand.
@@ -606,12 +732,17 @@ export class CharacterCardStore {
     if (c.location) lines.push(`常处环境：${c.location}`)
     if (c.perspective) lines.push(`你的观察与成长视角：${c.perspective}`)
     if (c.style) lines.push(`表达偏好：${c.style}`)
+    lines.push(
+      c.avatarAssetId
+        ? '当前聊天头像：已启用你自己的自定义头像（想更换或恢复默认时可随时调用 set_avatar）。'
+        : '当前聊天头像：尚未设置自定义头像（正在使用默认图标；你可以自己画一张满意的头像，或挑选设定参考图/聊天图，调用 set_avatar 换上）。'
+    )
 
     if (anchors.length > 0) {
       lines.push('')
       lines.push('【你的视觉形象设定参考（默认仅文字目录，不占用上下文像素）】')
       lines.push(
-        '当需要确认自己外观细节时，可调用 view_persona_image 按编号查看原图；给自己画图、画头像或延续自身形象时，请务必将对应编号（如 self_ref_01）填入 generate_image 的 refIds，并选用「精细」档位以保持形象一致。不要向对方念出内部编号。'
+        '当需要确认自己外观细节时，可调用 view_persona_image 按编号查看原图；给自己画图、画头像或创作自用表情包时，请务必将对应编号（如 self_ref_01）填入 refIds，以保持自身形象一致。不要向对方念出内部编号。'
       )
       for (const a of anchors) {
         const desc = a.description ? `：${a.description}` : ''
