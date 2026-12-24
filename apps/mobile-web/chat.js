@@ -1541,13 +1541,22 @@ if (byId('compose')) (() => {
     tile.append(preview, remove)
     byId('image-tray').append(tile)
   }
-  function openPhoto(url) {
+  function openPhoto(url, opts = {}) {
     const dialog = document.createElement('dialog')
-    dialog.className = 'photo-lightbox'
+    dialog.className = 'photo-lightbox' + (opts.checkerboard ? ' has-alpha' : '')
     const full = new Image()
     full.alt = '图片预览'
     full.src = url
     dialog.append(full)
+    if (opts.downloadUrl) {
+      const dl = document.createElement('a')
+      dl.className = 'photo-download-btn'
+      dl.href = opts.downloadUrl
+      dl.download = opts.downloadName || 'famila-image.png'
+      dl.textContent = '下载 PNG'
+      dl.onclick = e => e.stopPropagation()
+      dialog.append(dl)
+    }
     document.body.append(dialog)
     dialog.onclick = () => dialog.close()
     dialog.addEventListener('close', () => dialog.remove(), { once: true })
@@ -1688,7 +1697,11 @@ if (byId('compose')) (() => {
         el.replaceWith(retry)
       }
       el.src = url + '?thumb=1'
-      el.onclick = () => openPhoto(url)
+      el.onclick = () => openPhoto(url, {
+        checkerboard: img.format === 'png',
+        downloadUrl: url + '?format=png&download=1',
+        downloadName: `famila-${img.id.slice(0, 14)}.png`
+      })
       grid.append(el)
     }
     item.querySelector('.bubble')?.append(grid)

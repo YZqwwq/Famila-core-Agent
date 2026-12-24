@@ -537,16 +537,22 @@ export class DirectChatEngine {
           ? ' 近期自画图：' + recentGen.map((g: any) => `${shortRef(g.id)}（${g.note || '画作'}）`).join('、') + '。'
           : ''
         sysParts.push(
-          `【生图能力】对方请你画图/改图，或你想主动配图时，调用 generate_image 后台生成（受理后简短回应即可）。默认「标准」档（${this.deps.imageGen.config.model}）；需要更高精度、细节或人物参考图强一致时选「精细」档（${this.deps.imageGen.config.precisionModel}）。画自己或换头像时，请把人物设定卡中的锚定图编号（如 self_ref_01）放入 refIds。${recentNote}`
+          `【生图能力】对方请你画图/改图，或你想主动配图时，调用 generate_image 后台生成（受理后简短回应即可）。默认「标准」档（${this.deps.imageGen.config.model}）；需要更高精度、细节或人物参考图强一致时选「精细」档（${this.deps.imageGen.config.precisionModel}）。画自己或换头像时，请把人物设定卡中的锚定图编号（如 self_ref_01）放入 refIds。需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时，直接传 transparent=true（会自动生成真透明底 PNG 原图）或 format="png"，不要只靠提示词硬写“透明底”。${recentNote}`
+        )
+      }
+
+      if (!isSelfAwakening && this.store.toolDefinitions().some((t: any) => t.function?.name === 'background_work')) {
+        sysParts.push(
+          '【后台 Codex 能力】你内置了独立的后台 Codex 执行环境（通过 background_work，动作="委派"，任务说明里写明使用 Codex 即可）。当现有聊天工具直接做不到，或遇到需要写脚本/程序、格式转换、数据处理、复杂计算、深度网页查证、多源调研或尝试探索性方案的事情时，不要轻易放弃或推给对方自己找工具，可以主动委派给后台 Codex 去尝试解决（受理后简短自然告知对方，结果稍后回流）。'
         )
       }
 
       if (readyImages.length) {
         const brief = readyImages
-          .map((c) => `${c.id}（${c.model}，${c.width}×${c.height}${c.note ? '，' + c.note : ''}）`)
+          .map((c) => `${c.id}（${c.model}，${c.width}×${c.height}${c.format === 'png' ? '，PNG 原图' : ''}${c.note ? '，' + c.note : ''}）`)
           .join('；')
         sysParts.push(
-          '【刚画好的图已展示给你】请基于实际画面自然评价：满意必须先调用 deliver_image 绑定编号发给对方（也可顺手 collect_mind_sticker 或 archive_memory_image）；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。切勿把图片编号说给对方。可操作图片：' +
+          '【刚画好的图已展示给你】请基于实际画面自然评价：满意必须先调用 deliver_image 绑定编号发给对方（也可顺手 collect_mind_sticker 或 archive_memory_image）；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。如果是透明底 PNG 原图，预览里可能显示为白/黑/灰底，但这属于正常透明通道显示，不必误判成有底色。切勿把图片编号说给对方。可操作图片：' +
             brief
         )
       }
@@ -677,13 +683,15 @@ export class DirectChatEngine {
         type: 'function',
         function: {
           name: 'generate_image',
-          description: `在后台生图或按参考图改图（不阻塞聊天）。默认标准档（${this.deps.imageGen!.config.model}），需要高精度、细节或人物参考图强一致时选精细档（${this.deps.imageGen!.config.precisionModel}）。画自己或换头像时，请把人物卡视觉参考编号（如 self_ref_01）放入 refIds。`,
+          description: `在后台生图或按参考图改图（不阻塞聊天）。默认标准档（${this.deps.imageGen!.config.model}），需要高精度、细节或人物参考图强一致时选精细档（${this.deps.imageGen!.config.precisionModel}）。需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时传 transparent=true 或 format="png"。画自己或换头像时，请把人物卡视觉参考编号（如 self_ref_01）放入 refIds。`,
           parameters: {
             type: 'object',
             properties: {
               prompt: { type: 'string' },
               size: { type: 'string', enum: ['方图', '横图', '竖图'] },
               tier: { type: 'string', enum: ['标准', '精细'] },
+              transparent: { type: 'boolean', description: '是否输出真透明背景（设为 true 时自动保存为透明底 PNG 原图）' },
+              format: { type: 'string', enum: ['png', 'webp'], description: '输出图片格式；需要 PNG 原图或透明底时选 png' },
               refIds: { type: 'array', maxItems: 4, items: { type: 'string' } },
               note: { type: 'string' }
             },
@@ -1203,6 +1211,8 @@ export class DirectChatEngine {
                 prompt: String(args.prompt ?? ''),
                 size: args.size,
                 tier: args.tier,
+                transparent: Boolean(args.transparent),
+                format: typeof args.format === 'string' ? args.format : undefined,
                 refIds: rawRefs,
                 note: args.note
               })

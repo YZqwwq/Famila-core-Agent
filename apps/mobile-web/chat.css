@@ -2315,3 +2315,36 @@ dialog img {max-width:90vw;max-height:85vh}
   min-height: 36px;
   height: 36px;
 }
+
+/* Lightbox PNG download button & transparent checkerboard preview */
+.photo-lightbox {
+  position: relative;
+}
+.photo-lightbox.has-alpha img {
+  background-color: #f3f4f6;
+  background-image:
+    linear-gradient(45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e7eb 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  border-radius: 12px;
+}
+.photo-download-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: .75rem auto 0;
+  padding: .42rem .95rem;
+  border-radius: 999px;
+  background: rgba(17, 19, 24, 0.84);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: .82rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.photo-download-btn:hover {
+  background: rgba(17, 19, 24, 0.96);
+}

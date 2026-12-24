@@ -655,3 +655,104 @@ test('SceneGateway: model can discard a flawed generated image and trigger redra
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('transparent PNG generation preserves alpha, passes OpenAI params, serves image/png, and routes complex tasks to Codex', async () => {
+  const { createOpenAiImageProvider } = require('../dist/runtime/hdsi/imageGeneration')
+  const { BackgroundWorkManager } = require('../dist/runtime/tasks/backgroundWork')
+  const sharp = require('sharp')
+
+  const alphaPng = await sharp({
+    create: { width: 64, height: 64, channels: 4, background: { r: 80, g: 140, b: 255, alpha: 0 } }
+  }).png().toBuffer()
+
+  const received = []
+  const srv = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    received.push({ url: req.url, contentType: req.headers['content-type'] || '', raw })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ b64_json: alphaPng.toString('base64') }] }))
+  })
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const port = srv.address().port
+
+  const dir = mkdtempSync(join(tmpdir(), 'famila-imggen-png-'))
+  const db = HdsiDatabase.sqlite(join(dir, 'test.sqlite'))
+  const mediaDir = join(dir, 'media', 'generated', 'yz')
+  try {
+    const genStore = new GeneratedMediaStore(db, mediaDir, true, false)
+    await genStore.initialize()
+    const provider = createOpenAiImageProvider({ apiKey: 'sk-test-123', baseURL: `http://127.0.0.1:${port}/v1` })
+
+    // 1) Text-to-image transparent PNG
+    const out1 = await provider({
+      model: 'gpt-image-2.6-sunburst',
+      prompt: '透明底头像',
+      size: '1024x1024',
+      quality: 'medium',
+      tier: '精细',
+      transparent: true,
+      format: 'png',
+      references: [],
+      signal: AbortSignal.timeout(5000)
+    })
+    const body1 = JSON.parse(received[0].raw)
+    assert.equal(body1.background, 'transparent')
+    assert.equal(body1.output_format, 'png')
+
+    // 2) Reference edit transparent PNG (multipart FormData)
+    await provider({
+      model: 'gpt-image-2.6-sunburst',
+      prompt: '参考形象生成透明底半身头像',
+      size: '1024x1024',
+      quality: 'medium',
+      tier: '精细',
+      transparent: true,
+      format: 'png',
+      references: [{ id: 'self_ref_01', buffer: alphaPng }],
+      signal: AbortSignal.timeout(5000)
+    })
+    assert.match(received[1].url, /\/images\/edits$/)
+    assert.match(received[1].raw, /name="background"[\s\S]*transparent/)
+    assert.match(received[1].raw, /name="output_format"[\s\S]*png/)
+
+    // 3) Save preserves PNG format + RGBA alpha + parts() uses image/png
+    const saved = await genStore.save(out1.buffer, {
+      taskId: 'task-png-1',
+      prompt: '透明底头像',
+      model: 'gpt-image-2.6-sunburst',
+      quality: 'medium',
+      size: '1024x1024',
+      format: 'png',
+      refIds: []
+    })
+    assert.equal(saved.format, 'png')
+    assert.equal(existsSync(join(mediaDir, saved.id + '.png')), true)
+    const full = await genStore.readWithMeta(saved.id, false)
+    assert.equal(full.mime, 'image/png')
+    assert.equal(full.ext, 'png')
+    const meta = await sharp(full.buffer).metadata()
+    assert.equal(meta.format, 'png')
+    assert.equal(meta.hasAlpha, true)
+    const parts = await genStore.parts([saved.id])
+    assert.equal(parts.length, 1)
+    assert.ok(parts[0].image_url.url.startsWith('data:image/png;base64,'))
+
+    // 4) BackgroundWorkManager routes image-processing/script/conversion problems to Codex
+    const bw = new BackgroundWorkManager(db, {}, {
+      codexEndpoint: { kind: 'unix', socketPath: '/tmp/unused.sock' },
+      fastLookup: async () => ({ ok: true, summary: 's', sources: [{ title: 't', url: 'https://example.com' }] })
+    })
+    assert.deepEqual(bw.selectLane('帮我写个脚本把图片抠图并转成透明底 png'), { ok: true, lane: 'codex' })
+    assert.deepEqual(bw.selectLane('帮我做个数据分析和原型验证'), { ok: true, lane: 'codex' })
+    assert.deepEqual(bw.selectLane('查一下今天上海天气新闻'), { ok: true, lane: 'fast' })
+
+    genStore.close()
+  } finally {
+    srv.closeAllConnections?.()
+    srv.close()
+    await db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

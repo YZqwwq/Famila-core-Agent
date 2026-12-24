@@ -196,11 +196,17 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if(!target.media || !/^img_[0-9a-f]{32}$/.test(req.params.id)) return reply.code(404).send()
     return reply.type('image/webp').header('Cache-Control','private, no-store').send(await target.media.read(req.params.id,req.query.thumb==='1'))
   })
-  app.get<{Params:{id:string};Querystring:{thumb?:string}}>('/generated/:id',async(req,reply)=>{
+  app.get<{Params:{id:string};Querystring:{thumb?:string;format?:string;download?:string}}>('/generated/:id',async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send()
     const {target}=await runtimeFor(req)
     if(!target.generatedMedia || !/^genimg_[0-9a-f]{32}$/.test(req.params.id)) return reply.code(404).send()
-    return reply.type('image/webp').header('Cache-Control','private, max-age=3600').send(await target.generatedMedia.read(req.params.id,req.query.thumb==='1'))
+    const thumb = req.query.thumb === '1'
+    const forcePng = req.query.format === 'png'
+    const { buffer, mime, ext } = await target.generatedMedia.readWithMeta(req.params.id, thumb, forcePng)
+    if (req.query.download === '1' && !thumb) {
+      reply.header('Content-Disposition', `attachment; filename="famila-${req.params.id}.${ext}"`)
+    }
+    return reply.type(mime).header('Cache-Control','private, max-age=3600').send(buffer)
   })
 
   if (runtime.listTasks) app.get('/tasks', async (req, reply) => {

@@ -14,6 +14,7 @@ export type ImageGenProviderKind = 'openai' | 'gemini'
 export type ImageGenTier = '标准' | '精细'
 export type ImageGenQuality = 'low' | 'medium' | 'high' | 'auto'
 export type ImageGenSize = '1024x1024' | '1536x1024' | '1024x1536' | 'auto'
+export type ImageGenFormat = 'webp' | 'png'
 
 export interface ImageGenConfig {
   provider: ImageGenProviderKind
@@ -33,6 +34,7 @@ export interface GeneratedImageCard {
   model: string
   quality: string
   size: string
+  format?: ImageGenFormat
   prompt: string
   note: string
 }
@@ -42,6 +44,7 @@ export interface OutboundImageMeta {
   width: number
   height: number
   model: string
+  format?: ImageGenFormat
   note?: string
 }
 
@@ -51,6 +54,8 @@ export interface ImageGenProviderRequest {
   size: ImageGenSize
   quality: ImageGenQuality
   tier: ImageGenTier
+  transparent?: boolean
+  format?: ImageGenFormat
   references: Array<{ id: string; buffer: Buffer }>
   signal: AbortSignal
 }
@@ -150,6 +155,12 @@ export function normalizeImageTier(raw?: string): ImageGenTier {
   const s = (raw ?? '').trim().toLowerCase()
   if (s === '精细' || s === 'precision' || s === 'high' || s === 'sunburst') return '精细'
   return '标准'
+}
+
+export function normalizeImageFormat(raw?: string, transparent?: boolean): ImageGenFormat {
+  const s = (raw ?? '').trim().toLowerCase()
+  if (s === 'png' || transparent) return 'png'
+  return 'webp'
 }
 
 function shanghaiDayStartMs(now = Date.now()): number {
@@ -284,8 +295,9 @@ export function createImageGenProvider(config: ImageGenConfig): ImageGenProvider
 }
 
 export function createOpenAiImageProvider(config: Pick<ImageGenConfig, 'apiKey' | 'baseURL'>): ImageGenProviderFn {
-  return async ({ model, prompt, size, quality, references, signal }) => {
+  return async ({ model, prompt, size, quality, transparent, format, references, signal }) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${config.apiKey}` }
+    const wantPng = format === 'png' || Boolean(transparent)
     let res: Response
     if (references.length === 0) {
       headers['Content-Type'] = 'application/json'
@@ -293,7 +305,15 @@ export function createOpenAiImageProvider(config: Pick<ImageGenConfig, 'apiKey' 
         method: 'POST',
         headers,
         signal,
-        body: JSON.stringify({ model, prompt, size, quality, n: 1 })
+        body: JSON.stringify({
+          model,
+          prompt,
+          size,
+          quality,
+          n: 1,
+          ...(transparent ? { background: 'transparent' } : {}),
+          ...(wantPng ? { output_format: 'png' } : {})
+        })
       })
     } else {
       const form = new FormData()
@@ -302,6 +322,8 @@ export function createOpenAiImageProvider(config: Pick<ImageGenConfig, 'apiKey' 
       form.append('size', size)
       form.append('quality', quality)
       form.append('n', '1')
+      if (transparent) form.append('background', 'transparent')
+      if (wantPng) form.append('output_format', 'png')
       const fieldName = references.length === 1 ? 'image' : 'image[]'
       for (const [idx, ref] of references.entries()) {
         const png = await withImageDecoder(() => sharp(ref.buffer).png().toBuffer())
@@ -463,6 +485,7 @@ export class GeneratedMediaStore {
       model: string
       quality: string
       size: string
+      format?: ImageGenFormat
       refIds: string[]
       note?: string
     }
@@ -470,19 +493,29 @@ export class GeneratedMediaStore {
     return withImageDecoder(async () => {
       if (raw.length > 25 * 1024 ** 2) throw mediaError(413, '生成图片体积超过上限')
       checkImageSignature(raw)
+      const wantPng = meta.format === 'png'
       const input = sharp(raw, { limitInputPixels: 40000000, failOn: 'error' })
-      const convert = (maxSide: number, q: number) =>
+      const convertFull = () => {
+        const pipe = input
+          .clone()
+          .rotate()
+          .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+        return wantPng
+          ? pipe.png({ compressionLevel: 8 }).toBuffer({ resolveWithObject: true })
+          : pipe.webp({ quality: 86 }).toBuffer({ resolveWithObject: true })
+      }
+      const convertThumb = () =>
         input
           .clone()
           .rotate()
-          .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: q })
+          .resize({ width: 360, height: 360, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 80 })
           .toBuffer({ resolveWithObject: true })
-      const [image, thumb] = await Promise.all([convert(1536, 86), convert(360, 80)])
+      const [image, thumb] = await Promise.all([convertFull(), convertThumb()])
       const id = 'genimg_' + randomUUID().replace(/-/g, '')
       const now = Date.now()
       const days = mediaLimit(this.owner ? 'OWNER_GENERATED_DAYS' : 'TESTER_GENERATED_DAYS', this.owner ? 30 : 7)
-      const path = id + '.webp'
+      const path = id + (wantPng ? '.png' : '.webp')
       const safePrompt = redactText(meta.prompt).slice(0, 1500)
       const safeNote = redactText(meta.note ?? '').slice(0, 160)
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
@@ -521,6 +554,7 @@ export class GeneratedMediaStore {
         model: meta.model,
         quality: meta.quality,
         size: meta.size,
+        format: wantPng ? 'png' : 'webp',
         prompt: safePrompt,
         note: safeNote
       }
@@ -528,13 +562,24 @@ export class GeneratedMediaStore {
   }
 
   async read(id: string, thumb = false): Promise<Buffer> {
+    return (await this.readWithMeta(id, thumb)).buffer
+  }
+
+  async readWithMeta(id: string, thumb = false, forcePng = false): Promise<{ buffer: Buffer; mime: string; ext: 'png' | 'webp' }> {
     if (!GENERATED_IMAGE_ID_RE.test(id)) throw mediaError(404, '生成图片不存在')
     const [row] = await this.db.all('SELECT status, expires, path FROM generated_media WHERE id=?', id)
     if (!row) throw mediaError(404, '生成图片不存在')
     if (row.status === 'expired' || row.status === 'discarded' || Number(row.expires) <= Date.now() || !row.path) throw mediaError(410, '生成图片已过期')
     await this.db.run('UPDATE generated_media SET last_used=? WHERE id=?', Date.now(), id)
     try {
-      return await readFile(join(this.directory, thumb ? id + '.thumb.webp' : row.path))
+      const target = thumb ? id + '.thumb.webp' : String(row.path)
+      let buffer: Buffer = await readFile(join(this.directory, target))
+      let ext: 'png' | 'webp' = !thumb && target.endsWith('.png') ? 'png' : 'webp'
+      if (forcePng && !thumb && ext !== 'png') {
+        buffer = await withImageDecoder(() => sharp(buffer).png({ compressionLevel: 8 }).toBuffer())
+        ext = 'png'
+      }
+      return { buffer, mime: ext === 'png' ? 'image/png' : 'image/webp', ext }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       this.cache.delete(id)
@@ -568,7 +613,7 @@ export class GeneratedMediaStore {
     const cleanIds = ids.filter(id => GENERATED_IMAGE_ID_RE.test(id))
     if (!cleanIds.length) return []
     const rows = await this.db.all(
-      `SELECT id, width, height, model, quality, size, prompt, note FROM generated_media
+      `SELECT id, width, height, model, quality, size, path, prompt, note FROM generated_media
        WHERE status='ready' AND expires>? AND id IN (${cleanIds.map(() => '?').join(',')})`,
       Date.now(),
       ...cleanIds
@@ -580,6 +625,7 @@ export class GeneratedMediaStore {
       model: String(r.model),
       quality: String(r.quality),
       size: String(r.size),
+      format: String(r.path ?? '').endsWith('.png') ? 'png' : 'webp',
       prompt: String(r.prompt ?? ''),
       note: String(r.note ?? '')
     }))
@@ -600,7 +646,7 @@ export class GeneratedMediaStore {
   async bind(q: Query, batchId: string, replyText: string, messageKey: string): Promise<OutboundImageMeta[]> {
     const rows = (
       await q(
-        "SELECT id, width, height, model, note FROM generated_media WHERE batch_id=? AND reply_text=? AND status='ready' ORDER BY created, id",
+        "SELECT id, width, height, model, path, note FROM generated_media WHERE batch_id=? AND reply_text=? AND status='ready' ORDER BY created, id",
         batchId,
         replyText
       )
@@ -614,6 +660,7 @@ export class GeneratedMediaStore {
       width: Number(r.width),
       height: Number(r.height),
       model: String(r.model),
+      format: String(r.path ?? '').endsWith('.png') ? 'png' : 'webp',
       ...(r.note ? { note: String(r.note) } : {})
     }))
   }
@@ -645,7 +692,7 @@ export class GeneratedMediaStore {
       if (!entry || entry.time < Date.now() - 300000) {
         const buf = await this.read(id).catch(() => null)
         if (!buf) continue
-        entry = { uri: 'data:image/webp;base64,' + buf.toString('base64'), time: Date.now() }
+        entry = { uri: `data:${detectImageMime(buf)};base64,` + buf.toString('base64'), time: Date.now() }
       }
       this.cache.delete(id)
       this.cache.set(id, entry)
@@ -674,6 +721,8 @@ export interface StartImageJobInput {
   prompt: string
   size?: string
   tier?: string
+  transparent?: boolean
+  format?: string
   refIds?: string[]
   note?: string
 }
@@ -757,6 +806,8 @@ export class BackgroundImageGenerator {
     const tier = normalizeImageTier(input.tier)
     const model = tier === '精细' ? this.opts.config.precisionModel : this.opts.config.model
     const size = normalizeImageSize(input.size)
+    const transparent = Boolean(input.transparent)
+    const format = normalizeImageFormat(input.format, transparent)
     const quality = this.opts.config.quality
     const note = String(input.note ?? '').trim().slice(0, 120)
     const references = await this.resolveReferences(input.refIds ?? [])
@@ -766,7 +817,7 @@ export class BackgroundImageGenerator {
     await this.opts.tasks.create({
       id: taskId,
       requestId: input.requestId,
-      instruction: `生成图片（${tier}）：${label}`
+      instruction: `生成图片（${tier}${transparent ? '·透明底PNG' : format === 'png' ? '·PNG' : ''}）：${label}`
     })
     await this.opts.tasks.update(
       taskId,
@@ -783,6 +834,8 @@ export class BackgroundImageGenerator {
       quality,
       size,
       tier,
+      transparent,
+      format,
       note,
       references
     }, controller.signal).finally(() => {
@@ -798,6 +851,8 @@ export class BackgroundImageGenerator {
       tier,
       size,
       quality,
+      transparent,
+      format,
       referenceCount: references.length
     }
   }
@@ -811,6 +866,8 @@ export class BackgroundImageGenerator {
       quality: ImageGenQuality
       size: ImageGenSize
       tier: ImageGenTier
+      transparent: boolean
+      format: ImageGenFormat
       note: string
       references: Array<{ id: string; buffer: Buffer }>
     },
@@ -827,6 +884,8 @@ export class BackgroundImageGenerator {
         size: job.size,
         quality: job.quality,
         tier: job.tier,
+        transparent: job.transparent,
+        format: job.format,
         references: job.references,
         signal: combined
       })
@@ -839,6 +898,7 @@ export class BackgroundImageGenerator {
         model: job.model,
         quality: job.quality,
         size: job.size,
+        format: job.format,
         refIds: job.references.map(r => r.id),
         note: job.note
       })

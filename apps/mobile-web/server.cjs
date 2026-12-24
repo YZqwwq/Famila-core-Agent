@@ -845,9 +845,17 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   })
   app.get('/api/generated/:id',async(req,res)=>{
     if(!/^genimg_[0-9a-f]{32}$/.test(req.params.id)) return res.code(404).send()
-    const r=await upstream('/generated/'+req.params.id+(req.query.thumb==='1'?'?thumb=1':''),{},req.identity)
+    const qs = new URLSearchParams()
+    if (req.query.thumb === '1') qs.set('thumb', '1')
+    if (req.query.format === 'png') qs.set('format', 'png')
+    if (req.query.download === '1') qs.set('download', '1')
+    const suffix = qs.toString() ? '?' + qs.toString() : ''
+    const r=await upstream('/generated/'+req.params.id+suffix,{},req.identity)
     if(!r.ok){await r.body?.cancel();return res.code(r.status).send()}
-    return res.header('Cache-Control','private, max-age=3600').type('image/webp').send(Buffer.from(await r.arrayBuffer()))
+    const mime = r.headers.get('content-type') || 'image/webp'
+    const disp = r.headers.get('content-disposition')
+    if (disp) res.header('Content-Disposition', disp)
+    return res.header('Cache-Control','private, max-age=3600').type(mime).send(Buffer.from(await r.arrayBuffer()))
   })
 
   app.post('/say', async (req, res) => {
