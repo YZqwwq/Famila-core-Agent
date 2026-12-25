@@ -903,6 +903,8 @@ ol#messages li.system-notice a {
 .plus-btn {
   width: 36px;
   height: 36px;
+  margin: 0;
+  padding: 0;
   border-radius: 50%;
   border: 0;
   background: transparent;
@@ -937,6 +939,8 @@ ol#messages li.system-notice a {
 .send-btn {
   width: 36px;
   height: 36px;
+  margin: 0;
+  padding: 0;
   border-radius: 50%;
   border: 0;
   display: inline-flex;
@@ -1042,7 +1046,7 @@ ol#messages li.system-notice a {
 .online { color: var(--online); }
 .offline { color: var(--offline); }
 
-.empty {
+p.empty {
   margin: .4rem 0 .1rem;
   font-size: .86rem;
   color: var(--text-muted);
