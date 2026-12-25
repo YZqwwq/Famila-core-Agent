@@ -8,7 +8,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -415,6 +415,68 @@ fn read_single_local_file(path: &Path) -> LocalFilePayload {
     }
 }
 
+fn reload_webview_from_origin(window: &WebviewWindow) -> Result<(), String> {
+    let current = window.url().ok().map(|u| u.to_string()).unwrap_or_default();
+    if !current.starts_with(TRUSTED_ORIGIN) {
+        let target: tauri::Url = TRUSTED_ORIGIN
+            .parse()
+            .map_err(|e| format!("无法解析远端地址：{e}"))?;
+        return window
+            .navigate(target)
+            .map_err(|e| format!("跳转远端页面失败：{e}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        window
+            .with_webview(|platform_wv| unsafe {
+                let ptr = platform_wv.inner() as *const objc2_web_kit::WKWebView;
+                if let Some(wv) = ptr.as_ref() {
+                    let _ = wv.reloadFromOrigin();
+                }
+            })
+            .map_err(|e| format!("刷新页面失败：{e}"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window
+            .reload()
+            .map_err(|e| format!("刷新页面失败：{e}"))
+    }
+}
+
+fn reload_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = reload_webview_from_origin(&win);
+    }
+}
+
+fn trigger_update_check(app: &AppHandle) {
+    show_and_focus_main(app);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match check_update_inner(&handle).await {
+            Ok(info) if info.available => {
+                let _ = handle.emit("famila-update-available", info);
+            }
+            Ok(info) => {
+                let _ = handle.emit(
+                    "famila-update-status",
+                    format!("当前已是最新桌面版 v{}", info.current_version),
+                );
+            }
+            Err(err) => {
+                let _ = handle.emit("famila-update-status", err);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn reload_window(window: WebviewWindow, _hard: Option<bool>) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    reload_webview_from_origin(&window)
+}
+
 #[tauri::command]
 fn get_desktop_info(window: WebviewWindow, state: State<'_, Arc<DesktopState>>) -> Result<DesktopInfo, String> {
     assert_trusted_window(&window)?;
@@ -619,19 +681,75 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            // Native macOS application menu: preserves system Edit shortcuts (Copy/Paste/Undo/SelectAll)
+            // and adds View -> Reload (Cmd+R) / Hard Reload (Cmd+Shift+R) so pressing Cmd+R always
+            // fetches fresh remote state from origin without wiping login cookies.
+            #[cfg(target_os = "macos")]
+            {
+                let app_update = MenuItem::with_id(app, "app_update", "检查桌面端更新…", true, None::<&str>)?;
+                let app_quit = MenuItem::with_id(app, "app_quit", "退出 Famila", true, Some("CmdOrCtrl+Q"))?;
+                let app_submenu = SubmenuBuilder::new(app, "Famila")
+                    .item(&PredefinedMenuItem::about(app, Some("关于 Famila"), None)?)
+                    .separator()
+                    .item(&app_update)
+                    .separator()
+                    .item(&PredefinedMenuItem::services(app, Some("服务"))?)
+                    .separator()
+                    .item(&PredefinedMenuItem::hide(app, Some("隐藏 Famila"))?)
+                    .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+                    .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+                    .separator()
+                    .item(&app_quit)
+                    .build()?;
+
+                let edit_submenu = SubmenuBuilder::new(app, "编辑")
+                    .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+                    .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+                    .separator()
+                    .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+                    .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
+                    .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+                    .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+                    .build()?;
+
+                let view_reload = MenuItem::with_id(app, "app_reload", "重新加载远端页面", true, Some("CmdOrCtrl+R"))?;
+                let view_hard_reload = MenuItem::with_id(app, "app_hard_reload", "强制刷新（忽略缓存）", true, Some("CmdOrCtrl+Shift+R"))?;
+                let view_submenu = SubmenuBuilder::new(app, "视图")
+                    .item(&view_reload)
+                    .item(&view_hard_reload)
+                    .separator()
+                    .item(&PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?)
+                    .build()?;
+
+                let window_submenu = SubmenuBuilder::new(app, "窗口")
+                    .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+                    .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+                    .separator()
+                    .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+                    .build()?;
+
+                let app_menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &view_submenu, &window_submenu])?;
+                app.set_menu(app_menu)?;
+            }
+
             // System Tray / Menu Bar
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
+            let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "update", "检查桌面端更新", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &shot_item, &pin_item, &update_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &reload_item, &shot_item, &pin_item, &update_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Famila 桌面伴侣")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => toggle_main_window(app),
+                    "reload" => {
+                        show_and_focus_main(app);
+                        reload_main_window(app);
+                    }
                     "shot" => {
                         let _ = app.emit("famila-quick-screenshot", ());
                     }
@@ -645,26 +763,7 @@ pub fn run() {
                             }
                         }
                     }
-                    "update" => {
-                        show_and_focus_main(app);
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            match check_update_inner(&handle).await {
-                                Ok(info) if info.available => {
-                                    let _ = handle.emit("famila-update-available", info);
-                                }
-                                Ok(info) => {
-                                    let _ = handle.emit(
-                                        "famila-update-status",
-                                        format!("当前已是最新桌面版 v{}", info.current_version),
-                                    );
-                                }
-                                Err(err) => {
-                                    let _ = handle.emit("famila-update-status", err);
-                                }
-                            }
-                        });
-                    }
+                    "update" => trigger_update_check(app),
                     "quit" => {
                         let state = app.state::<Arc<DesktopState>>();
                         state.quitting.store(true, Ordering::Relaxed);
@@ -703,6 +802,16 @@ pub fn run() {
 
             Ok(())
         })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "app_reload" | "app_hard_reload" => reload_main_window(app),
+            "app_update" => trigger_update_check(app),
+            "app_quit" => {
+                let state = app.state::<Arc<DesktopState>>();
+                state.quitting.store(true, Ordering::Relaxed);
+                app.exit(0);
+            }
+            _ => {}
+        })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<Arc<DesktopState>>();
@@ -735,7 +844,8 @@ pub fn run() {
             capture_screenshot,
             pick_local_files,
             check_desktop_update,
-            install_desktop_update
+            install_desktop_update,
+            reload_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Famila desktop shell");

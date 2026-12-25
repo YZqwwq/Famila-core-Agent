@@ -1,6 +1,6 @@
 [package]
 name = "famila-desktop"
-version = "0.1.2"
+version = "0.1.3"
 description = "Famila cross-platform desktop companion shell"
 authors = ["YZ"]
 edition = "2021"
@@ -23,3 +23,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-web-kit = { version = "0.3.2", features = ["WKWebView"] }

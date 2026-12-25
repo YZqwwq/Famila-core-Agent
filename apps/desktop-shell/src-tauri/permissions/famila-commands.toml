@@ -9,5 +9,6 @@ commands.allow = [
   "capture_screenshot",
   "pick_local_files",
   "check_desktop_update",
-  "install_desktop_update"
+  "install_desktop_update",
+  "reload_window"
 ]

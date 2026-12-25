@@ -32,6 +32,18 @@ const TASK_STATUS_LABELS = {
 // Suppress native Android WebView text selection & system context menu on touch devices,
 // while keeping natural mouse text selection on desktop browsers and Famila Desktop.
 const isDesktopShell = typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke)
+if (isDesktopShell) {
+  window.addEventListener('keydown', event => {
+    if (event.isComposing || event.altKey) return
+    const key = String(event.key || '').toLowerCase()
+    const isReload = ((event.metaKey || event.ctrlKey) && key === 'r') || key === 'f5'
+    if (!isReload) return
+    event.preventDefault()
+    window.__TAURI__.core.invoke('reload_window', { hard: Boolean(event.shiftKey) }).catch(() => {
+      window.location.reload()
+    })
+  }, true)
+}
 const isFinePointer = typeof window !== 'undefined' && Boolean(window.matchMedia && window.matchMedia('(pointer: fine)').matches)
 const allowNativeSelection = isDesktopShell || (isFinePointer && !/FamilaAndroid\//.test(navigator.userAgent || ''))
 const isSelectableTarget = target => Boolean(target && target.closest && target.closest('input, textarea, .selectable-text'))
