@@ -56,6 +56,9 @@ export type Entry = {
 }
 
 const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
+export function isInternalLinkEdge(row: { kind?: string; title?: string; summary?: string }): boolean {
+  return row.kind === '关系' && row.title === '相关' && row.summary === '同一主题的关联档案'
+}
 const reject = (message: string) => ({ ok: false as const, message })
 export function terms(text: string) {
   const keys = new Set<string>()
@@ -269,6 +272,7 @@ export class CognitionStore {
       return n >= Math.min(2, words.length) ? n : 0
     }
     return matches
+      .filter((row) => !isInternalLinkEdge(row))
       .map((row) => ({ row, rank: score(row) }))
       .filter((item) => item.rank)
       .sort((a, b) => b.rank - a.rank)
@@ -411,12 +415,14 @@ export class CognitionStore {
 
   async indexMissing(signal?: AbortSignal) {
     if (!this.embed) return
-    const rows: Entry[] = await this.db.all(
-      current +
-        ` AND c.state<>'过时' AND NOT EXISTS
+    const rows: Entry[] = (
+      await this.db.all(
+        current +
+          ` AND c.state<>'过时' AND NOT EXISTS
       (SELECT 1 FROM famila_cognition_embeddings v WHERE v.cognition_id=c.id AND v.version=c.version AND v.model=?)`,
-      embeddingModel
-    )
+        embeddingModel
+      )
+    ).filter((r: Entry) => !isInternalLinkEdge(r))
     for (let i = 0; i < rows.length; i += 8) {
       signal?.throwIfAborted()
       const batch = rows.slice(i, i + 8)
@@ -448,9 +454,11 @@ export class CognitionStore {
       embeddingModel
     )
     if (!rows.length) return []
+    const candidates = rows.filter((r) => !isInternalLinkEdge(r))
+    if (!candidates.length) return []
     const focus = normalize(text.slice(0, 800))
     const vector =
-      !free && focus && this.embed && rows.some((r) => r.vector_json)
+      !free && focus && this.embed && candidates.some((r) => r.vector_json)
         ? await this.embed([focus])
             .then((v) => unit(v[0]))
             .catch(() => undefined)
@@ -460,16 +468,16 @@ export class CognitionStore {
         w.length >= 2 &&
         !/^(那个|之前|我们|这个|什么|一下|我的|想起|还是|记得|怎么|继续|可以|现在|一个|时候|自己|你还|你说)$/.test(w)
     )
-    const docs = rows.map((r) => tokens(indexText(r)))
-    const avg = docs.reduce((n, d) => n + d.length, 0) / rows.length || 1
+    const docs = candidates.map((r) => tokens(indexText(r)))
+    const avg = docs.reduce((n, d) => n + d.length, 0) / candidates.length || 1
     const idf = words.map((w) =>
       Math.log(
         1 +
-          (rows.length - docs.filter((d) => d.includes(w)).length + 0.5) /
+          (candidates.length - docs.filter((d) => d.includes(w)).length + 0.5) /
             (docs.filter((d) => d.includes(w)).length + 0.5)
       )
     )
-    const ranked = rows
+    const ranked = candidates
       .map((r, i) => {
         const exact = [r.title, ...JSON.parse(r.aliases)].some(
           (s) => s.length >= 2 && (focus.includes(normalize(s)) || (focus.length >= 3 && normalize(s).includes(focus)))
@@ -509,7 +517,7 @@ export class CognitionStore {
     const chosen = ranked.filter((x) => x.relevant).map((x) => x.r)
     const direct = new Set(chosen.map((r) => r.id))
     for (const edge of rows.filter((r) => r.kind === '关系' && (direct.has(r.origin) || direct.has(r.target)))) {
-      const next = rows.find((r) => r.id === (direct.has(edge.origin) ? edge.target : edge.origin))
+      const next = candidates.find((r) => r.id === (direct.has(edge.origin) ? edge.target : edge.origin))
       if (next && !chosen.includes(next)) chosen.push(next)
     }
     const result: Array<{ id: string; title: string; [k: string]: unknown }> = []
@@ -522,7 +530,7 @@ export class CognitionStore {
     const unique = (s: string) =>
       s && !known.includes(normalize(s).replace(/[\s，。！？、]/g, '')) ? s.slice(0, 85) : undefined
     const links = await this.db.all('SELECT cognition_id,asset_id FROM famila_memory_asset_links ORDER BY created_at')
-    const pins = rows.filter((r) => r.pinned && !chosen.includes(r)).slice(0, 2)
+    const pins = candidates.filter((r) => r.pinned && !chosen.includes(r)).slice(0, 2)
     const order = chosen.length ? [chosen[0], ...pins, ...chosen.slice(1)] : pins
     for (const r of order) {
       if (result.length >= (awake ? 2 : 3)) break
@@ -581,8 +589,9 @@ export class CognitionStore {
   }
 
   async overview(all = false) {
-    const counts = await this.db.all(`SELECT kind,COUNT(*) AS n FROM (${current}) visible GROUP BY kind`)
-    const entries: Entry[] = await this.db.all(`${current} ORDER BY c.updated DESC` + (all ? '' : ' LIMIT 40'))
+    const visibleFilter = `${current} AND NOT (c.kind='关系' AND c.title='相关' AND c.summary='同一主题的关联档案')`
+    const counts = await this.db.all(`SELECT kind,COUNT(*) AS n FROM (${visibleFilter}) visible GROUP BY kind`)
+    const entries: Entry[] = await this.db.all(`${visibleFilter} ORDER BY c.updated DESC` + (all ? '' : ' LIMIT 40'))
     const revisions = await this.db.all(
       'SELECT id,title,kind,version,summary,basis,state,updated,reason,source,quote,request FROM famila_cognition WHERE latest=0 OR state=? ORDER BY updated DESC LIMIT 20',
       '归档'

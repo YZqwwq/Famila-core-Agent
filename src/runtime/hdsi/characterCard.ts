@@ -734,16 +734,13 @@ export class CharacterCardStore {
     if (c.style) lines.push(`表达偏好：${c.style}`)
     lines.push(
       c.avatarAssetId
-        ? '当前聊天头像：已启用你自己的自定义头像（想更换或恢复默认时可随时调用 set_avatar）。'
-        : '当前聊天头像：尚未设置自定义头像（正在使用默认图标；你可以自己画一张满意的头像，或挑选设定参考图/聊天图，调用 set_avatar 换上）。'
+        ? '当前头像：已设为自定义头像（可按需用 set_avatar 更换）。'
+        : '当前头像：默认图标（可按需用 set_avatar 换上自己的图）。'
     )
 
     if (anchors.length > 0) {
       lines.push('')
-      lines.push('【你的视觉形象设定参考（默认仅文字目录，不占用上下文像素）】')
-      lines.push(
-        '当需要确认自己外观细节时，可调用 view_persona_image 按编号查看原图；给自己画图、画头像或创作自用表情包时，请务必将对应编号（如 self_ref_01）填入 refIds，以保持自身形象一致。不要向对方念出内部编号。'
-      )
+      lines.push('【形象参考目录】按需用 view_persona_image 看原图；画自己时可传对应编号作参考：')
       for (const a of anchors) {
         const desc = a.description ? `：${a.description}` : ''
         lines.push(`- ${a.refId}（${a.label || '形象参考'}）${desc}`)

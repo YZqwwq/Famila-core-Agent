@@ -14,6 +14,37 @@ type Library = 'owner'|'mind'
 const limits = {owner:20,mind:30}
 const ids = {owner:/^ostk_[a-f0-9]{32}$/,mind:/^mstk_[a-f0-9]{32}$/}
 const card = 'id,width,height,animated'
+
+export interface MindStickerIndexItem {
+  id: string
+  note?: string
+  useCount?: number
+  lastUsed?: number
+}
+
+export function formatMindStickerIndex(items: MindStickerIndexItem[], now = Date.now()): string {
+  if (!items.length) return ''
+  const recencyTag = (item: MindStickerIndexItem): string => {
+    const count = Number(item.useCount ?? 0)
+    const lastUsed = Number(item.lastUsed ?? 0)
+    if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(lastUsed) || lastUsed <= 0) {
+      return '未用过'
+    }
+    const ageMs = Math.max(0, now - lastUsed)
+    if (ageMs < 30 * 60_000) return `刚发过，累计${count}次`
+    if (ageMs < 24 * 3600_000) return `今天发过，累计${count}次`
+    return `用过${count}次`
+  }
+  const perItemBudget = Math.floor(1700 / Math.max(1, items.length))
+  return items
+    .map((item) => {
+      const tag = recencyTag(item)
+      const noteBudget = Math.max(12, Math.min(60, perItemBudget - item.id.length - tag.length - 4))
+      const note = String(item.note ?? '').trim().slice(0, noteBudget)
+      return `${item.id}：${note}（${tag}）`
+    })
+    .join('\n')
+}
 function noteText(value:unknown) {
   if(typeof value!=='string'||!value.trim()||[...value.trim()].length>60||/[\r\n]/.test(value)) throw mediaError(400,'备注须为1至60字的单行文字')
   return value.trim()

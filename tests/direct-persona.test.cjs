@@ -1101,10 +1101,18 @@ test('Famila self-avatar (set_avatar + delete protection + truthfulness guard) a
       recovering: false
     })
     assert.match(res2.bubbles[0], /偷笑表情包/)
-    // Wait for real background image job + automatic receipt turn to finish
-    for (let i = 0; i < 40; i++) {
+    // Wait for real background image job + automatic receipt turn to finish and commit reply
+    let snapAfterStk
+    for (let i = 0; i < 60; i++) {
       const ml = await rt.stickers.list('mind')
-      if (ml.items.length > 0 && collectStep === 2) break
+      snapAfterStk = await rt.getChatSnapshot()
+      if (
+        ml.items.length > 0 &&
+        collectStep === 2 &&
+        snapAfterStk.messages.some((m) => m.role === 'assistant' && m.content.includes('新表情做好啦'))
+      ) {
+        break
+      }
       await new Promise((r) => setTimeout(r, 50))
     }
     assert.equal(seenImageGenCalls.length, 1)
@@ -1116,7 +1124,6 @@ test('Famila self-avatar (set_avatar + delete protection + truthfulness guard) a
     const mindList = await rt.stickers.list('mind')
     assert.equal(mindList.items.length, 1)
     assert.equal(mindList.items[0].note, '偷笑得意')
-    const snapAfterStk = await rt.getChatSnapshot()
     const stkReply = snapAfterStk.messages.find((m) => m.role === 'assistant' && m.content.includes('新表情做好啦'))
     assert.ok(stkReply, 'real background receipt turn should deliver reply')
     assert.equal(stkReply.meta?.sticker?.id, mindList.items[0].id, 'new sticker should be attached to the reply in the same turn')
@@ -1160,6 +1167,119 @@ test('Famila self-avatar (set_avatar + delete protection + truthfulness guard) a
     assert.equal(resetRes.reset, true)
     assert.equal(rt.characterCard.get().avatarUpdatedAt, 0)
     assert.equal(await rt.characterCard.readAvatarImage(), null)
+  } finally {
+    if (prevStickersEnv === undefined) delete process.env.FAMILA_STICKERS
+    else process.env.FAMILA_STICKERS = prevStickersEnv
+    await rt.close()
+    await mock.close()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Direct mode: awakening captures brief reflection, feeds it back, refreshes live card style, and exposes sticker recency', async () => {
+  const prevStickersEnv = process.env.FAMILA_STICKERS
+  process.env.FAMILA_STICKERS = '1'
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-direct-polish-'))
+  const stickerPng = await makePng(100, 180, 220)
+  const seenSystemPrompts = []
+
+  const mock = await startMockModelServer((body) => {
+    const msgs = body.messages || []
+    seenSystemPrompts.push(String(msgs[0]?.content || ''))
+    const last = msgs[msgs.length - 1]
+    const lastText = typeof last?.content === 'string' ? last.content : ''
+    if (lastText.includes('[独处清醒触发')) {
+      return {
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: '[SILENT] 刚才翻到 YZ 画的角色图，突然觉得她们的配色都很利落。'
+            }
+          }
+        ]
+      }
+    }
+    return {
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '嗯，知道了。' } }]
+    }
+  })
+
+  const rt = await startHdsiRuntime(
+    { dataDirectory: tmpDir, model: { baseURL: mock.baseURL, modelKey: 'k', model: 'm', vendor: 'openai' } },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: false,
+      exploration: false,
+      selfAwakening: true
+    }
+  )
+
+  try {
+    // 1. Seed a mind sticker and mark it as used once right now
+    const ownerStk = await rt.stickers.upload(stickerPng)
+    await rt.db.transaction((q) => rt.stickers.receive(q, 'msg-seed-1', ownerStk.id))
+    const mindStk = await rt.stickers.collectForMind('owner_sticker', ownerStk.id, '捂脸叹气-亏钱安慰用')
+    await rt.stickers.stage('batch-seed-stk', '[表情包]', mindStk.id)
+    await rt.db.transaction((q) => rt.stickers.bind(q, 'batch-seed-stk', '[表情包]', 'key-seed-stk'))
+
+    // 2. Run a silent awakening and verify genuine reflection is stored (never sent to user)
+    const awakeRes = await rt.directEngine.runBatch({
+      id: 'batch-awake-note',
+      events: [
+        {
+          id: 'ev-awake-note',
+          eventId: 'ev-awake-note',
+          type: 'user_message',
+          source: 'self_awakening',
+          payload: { seedTopic: '自由联想时段，随意想想或什么都不做。', canContact: false },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-awake-note'
+        }
+      ],
+      anchorId: 'ev-awake-note',
+      recovering: false
+    })
+    assert.equal(awakeRes.silent, true)
+    assert.deepEqual(awakeRes.bubbles, [])
+    assert.equal(awakeRes.reflection, '刚才翻到 YZ 画的角色图，突然觉得她们的配色都很利落。')
+
+    // 3. Update character card directly in DB (simulating out-of-band update) and send a user turn
+    await rt.db.run(
+      "UPDATE famila_character_card SET style='平实短句，不写提纲不反问', updated_at=?, edited_in_direct=1 WHERE id=1",
+      Date.now()
+    )
+    await rt.directEngine.runBatch({
+      id: 'batch-after-awake',
+      events: [
+        {
+          id: 'ev-user-after',
+          eventId: 'ev-user-after',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '在干嘛' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-after-awake'
+        }
+      ],
+      anchorId: 'ev-user-after',
+      recovering: false
+    })
+
+    const userTurnSys = seenSystemPrompts[seenSystemPrompts.length - 1]
+    assert.ok(userTurnSys.includes('平实短句，不写提纲不反问'), 'live DB card style update must be refreshed automatically')
+    assert.ok(userTurnSys.includes('不要用 Markdown 加粗'), 'tightened anti-advisor chat prompt must be present')
+    assert.ok(userTurnSys.includes('刚才翻到 YZ 画的角色图'), 'recent genuine reflection must be fed back as background cue')
+    assert.ok(userTurnSys.includes('捂脸叹气-亏钱安慰用（刚发过，累计1次）'), 'sticker index must include recency and usage count')
+    assert.ok(userTurnSys.includes('尽量错开刚发过的表情'), 'sticker prompt must guide against repeating just-sent stickers')
   } finally {
     if (prevStickersEnv === undefined) delete process.env.FAMILA_STICKERS
     else process.env.FAMILA_STICKERS = prevStickersEnv

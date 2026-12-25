@@ -19,6 +19,18 @@ async function fixture(t){
 const picture=n=>sharp({create:{width:11+n,height:16,channels:3,background:'orange'}}).png().toBuffer()
 test('owner and mind quotas, authorized copies, replacement and durable delivery',async t=>{
   const {store,db}=await fixture(t)
+  const {formatMindStickerIndex}=require('../dist/runtime/hdsi/stickerStore')
+  const now=Date.UTC(2026,11,25,10,0,0)
+  const formatted=formatMindStickerIndex([
+    {id:'mstk_'+'1'.repeat(32),note:'捂脸叹气-亏钱安慰用',useCount:0,lastUsed:0},
+    {id:'mstk_'+'2'.repeat(32),note:'偷笑得意-调侃时用',useCount:2,lastUsed:now-5*60_000},
+    {id:'mstk_'+'3'.repeat(32),note:'举牌加油-打气用',useCount:4,lastUsed:now-3*3600_000},
+    {id:'mstk_'+'4'.repeat(32),note:'瘫倒摆烂-摸鱼用',useCount:7,lastUsed:now-72*3600_000}
+  ],now)
+  assert.ok(formatted.includes('捂脸叹气-亏钱安慰用（未用过）'))
+  assert.ok(formatted.includes('偷笑得意-调侃时用（刚发过，累计2次）'))
+  assert.ok(formatted.includes('举牌加油-打气用（今天发过，累计4次）'))
+  assert.ok(formatted.includes('瘫倒摆烂-摸鱼用（用过7次）'))
   const owned=[]
   for(let i=0;i<20;i++)owned.push((await store.upload(await picture(i))).id)
   const extra=await picture(21)

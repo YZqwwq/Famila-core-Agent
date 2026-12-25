@@ -8,6 +8,7 @@ import { extractDocumentHeadings } from './documentStore'
 import { readInlineInk } from './sceneWorld'
 import { ContextBudget } from './contextBudget'
 import { GENERATED_IMAGE_ID_RE, type BackgroundImageGenerator } from './imageGeneration'
+import { formatMindStickerIndex } from './stickerStore'
 import type { ExplorationStore } from './exploration'
 import type { ExplorationResearch } from './explorationResearch'
 
@@ -430,11 +431,10 @@ export class SceneGateway {
         const {items}=await stickerTools.list('mind')
         mindStickerCount = items.length
         if (items.length === 0) {
-          messages.push({role:'system',content:'私有表情包收藏为空（0/30），遇到喜欢的聊天图片或公开图片可按需用 collect_mind_sticker 收藏。'})
+          messages.push({role:'system',content:'私有表情包收藏为空（0/30），遇到喜欢的聊天图片或公开图片可按需用 collect_mind_sticker 收藏（备注请写清「情绪+动作+适用场景」）。'})
         } else {
-          const noteBudget=Math.min(60,Math.floor(1500/Math.max(1,items.length))-41)
-          const index=items.map((i:{id:string;note:string})=>i.id+'：'+i.note.slice(0,noteBudget)).join('\n')
-          messages.push({role:'system',content:'私有表情包收藏（'+items.length+'/30）：\n'+index+'\n可按需收藏、删改备注或选一张发送；发送后本轮立即回复，纯贴图用 [表情包]，编号仅用于工具。'})
+          const index = formatMindStickerIndex(items)
+          messages.push({role:'system',content:'私有表情包收藏（'+items.length+'/30）：\n'+index+'\n按情绪和语境选最贴切的一张发送，尽量错开刚发过的表情避免重复刷屏；收藏时备注写清「情绪+动作+适用场景」；发送后本轮立即回复，纯贴图用 [表情包]，编号仅用于工具。'})
         }
       }
       const generateImageTool = () => ({

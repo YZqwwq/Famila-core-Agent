@@ -13,7 +13,7 @@ import type { ModelProviderPool, ModelPoolResponse } from './modelPool'
 import { ActivitySuspended, normalized, type RuntimeOperations } from './runtimeOperations'
 import { claimsWrite, SceneActionStore, type SceneActionsOptions } from './sceneActions'
 import { claimsPermanentImage, type DeliveryMeta } from './sceneGateway'
-import type { StickerStore } from './stickerStore'
+import { formatMindStickerIndex, type StickerStore } from './stickerStore'
 
 function payloadObj(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -309,6 +309,19 @@ export class DirectChatEngine {
     return Number(row?.id ?? 0)
   }
 
+  async loadRecentReflections(limit = 2, now = Date.now(), maxAgeMs = 48 * 3600 * 1000): Promise<string[]> {
+    const size = Math.max(1, Math.min(5, Math.floor(limit)))
+    const rows = await this.deps.db.all(
+      "SELECT content FROM famila_dialogue_log WHERE kind='reflection' AND occurred_at>=? AND content<>'静默独处思考完成。' ORDER BY id DESC LIMIT ?",
+      now - maxAgeMs,
+      size
+    )
+    return rows
+      .map((r: any) => String(r.content ?? '').trim())
+      .filter((t: string) => t.length > 0 && t !== '静默独处思考完成。')
+      .reverse()
+  }
+
   /** Only load settled/delivered conversation history; never leak queued, processing, or failed turns. */
   private async loadRecentHistory(
     currentBatchId: string,
@@ -465,6 +478,7 @@ export class DirectChatEngine {
       let startedImageJob = false
       let authored = false
 
+      await this.deps.characterCard.refreshFromDb?.()
       const cardPrompt = await this.deps.characterCard.buildSystemPrompt(anchors)
 
       // Dynamic context signals
@@ -509,17 +523,26 @@ export class DirectChatEngine {
       }))
       const stops = this.deps.confirmedStops ? await this.deps.confirmedStops(normalizedStopEvents) : []
 
+      const recentReflections = await this.loadRecentReflections(2, startedBatchAt)
+
       // Compose clean native-RP system prompt
       const sysParts: string[] = [
         cardPrompt,
         `当前时间：${formatBeijingNow(startedBatchAt)}。`,
         isSelfAwakening
-          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；默认保持静默，直接回复 [SILENT] 即可结束。' +
+          ? '【独处清醒时段】这段时间只属于你，没有任何虚构场景或剧本。你可以安静思考、回看记忆、整理想法或做公开探索；默认保持静默，请以 [SILENT] 开头，随后用 1~2 句简短真实的内心随想（80字内）记下此刻掠过的念头、感受或观察（仅留作内部沉淀，绝不会发给对方）；若确实毫无思绪也可只写 [SILENT]。' +
             (canContact()
-              ? '只有当你明确决定此刻要发一条聊天消息给 YZ 时，才必须在回复最开头写 [SEND] 紧跟消息正文（80字内）；没有 [SEND] 前缀的任何内容都不会发给对方。'
-              : '本次保持静默思考，请勿发消息，直接回复 [SILENT]。')
-          : '【对话方式】这是日常一对一聊天，不是写报告或客服答疑。用平实、自然、口语化的短段落直接聊（通常两三句到一小段就够），直接说看法，少用加粗标题和编号清单，聊完自然停下即可，不必每轮结尾都顺手追问。只有在明显需要自然停顿分成两句短消息时，才在两句之间单独一行写 ---（最多拆成 2 条）。不要写第三人称旁白或舞台动作，也严禁向对方说出任何内部编号（如 self_ref_、refpic_、pimg_、memimg_、genimg_、doc_、img_）或工具名。'
+              ? '只有当你明确决定此刻要发一条聊天消息给 YZ 时，才必须在回复最开头写 [SEND] 紧跟消息正文（80字内）；没有 [SEND] 前缀或带有 [SILENT] 的内容都不会发给对方。'
+              : '本次保持静默思考，请勿发消息，以 [SILENT] 开头写下 1~2 句简短内心随想即可。')
+          : '【对话方式】日常一对一聊天，不要用 Markdown 加粗、不列编号或项目符号清单，不套“先夸再分点总结”的顾问腔（长结构化资料走文档工具）。说完自然落句，不习惯性每轮结尾抛反问。需要换气时可在两句间单独一行写 --- 拆成 2 条短消息。不写第三人称旁白，不向对方说出内部编号或工具名。'
       ]
+
+      if (recentReflections.length) {
+        sysParts.push(
+          '【你近期独处时记下的零星随想】仅作你自己的背景心境参考，聊天时不必刻意提起：\n' +
+            recentReflections.map((r) => `- ${r}`).join('\n')
+        )
+      }
 
       if (portrait) sysParts.push(portrait)
       if (ownerSchedule) sysParts.push(`【对方今日作息参考】${ownerSchedule}（仅作自然背景了解，不必主动盘问）。`)
@@ -551,24 +574,22 @@ export class DirectChatEngine {
       }
 
       const stance = !isSelfAwakening ? this.deps.getStancePrompt?.() : undefined
-      if (stance) sysParts.push(stance)
+      const hasCodex = !isSelfAwakening && this.store.toolDefinitions().some((t: any) => t.function?.name === 'background_work')
+      if (stance || hasCodex) {
+        const cleanStance = stance ? stance.replace(/^【续写与行动倾向：/, '【行动倾向：') : '【行动倾向】'
+        const codexBit = hasCodex
+          ? ' 遇到需要写脚本、数据处理、深度查证等现有工具搞不定的事，可通过 background_work 委派后台 Codex 尝试。'
+          : ''
+        sysParts.push(cleanStance + codexBit)
+      }
 
       if (this.deps.imageGen && !isSelfAwakening && !readyImages.length) {
         const recentGen = (await this.deps.imageGen.store.recent(4)).filter((g: any) => g.status !== 'expired')
         const recentNote = recentGen.length
           ? ' 近期自画图：' + recentGen.map((g: any) => `${shortRef(g.id)}（${g.note || '画作'}）`).join('、') + '。'
           : ''
-        const stickerHint = this.deps.stickers
-          ? ' 想给自己创作新的专属表情包时，直接调用 create_sticker（自动生成透明底 PNG 贴纸并默认对齐你的形象），成图展示给你后满意就调用 collect_mind_sticker 收进表情库，并可立即用 send_mind_sticker 发出来。'
-          : ''
         sysParts.push(
-          `【生图、头像与自创表情能力】对方请你画图/改图，或你想主动配图时，调用 generate_image 后台生成（受理后简短回应即可）。默认「标准」档（${this.deps.imageGen.config.model}）；需要更高精度、细节或人物参考图强一致时选「精细」档（${this.deps.imageGen.config.precisionModel}）。画自己或画头像时，请把人物设定卡中的锚定图编号（如 self_ref_01）放入 refIds；需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时直接传 transparent=true 或 format="png"。随时可调用 set_avatar 把满意的自画图、人物参考图、记忆图或聊天图设为自己的聊天头像（或 reset 恢复默认）。${stickerHint}${recentNote}`
-        )
-      }
-
-      if (!isSelfAwakening && this.store.toolDefinitions().some((t: any) => t.function?.name === 'background_work')) {
-        sysParts.push(
-          '【后台 Codex 能力】你内置了独立的后台 Codex 执行环境（通过 background_work，动作="委派"，任务说明里写明使用 Codex 即可）。当现有聊天工具直接做不到，或遇到需要写脚本/程序、格式转换、数据处理、复杂计算、深度网页查证、多源调研或尝试探索性方案的事情时，不要轻易放弃或推给对方自己找工具，可以主动委派给后台 Codex 去尝试解决（受理后简短自然告知对方，结果稍后回流）。'
+          `【创作能力】需要画图、换头像或自创表情包时，直接调用对应工具在后台完成（受理后简短回应即可）。${recentNote}`
         )
       }
 
@@ -586,7 +607,7 @@ export class DirectChatEngine {
           })
           .join('；')
         const guidance = hasStickerPurpose
-          ? '【你创作的表情包已画好并展示给你】请基于实际画面判断：满意请调用 collect_mind_sticker（sourceType="generated_media"，填好简短备注）收进你的私有表情库，随后可直接调用 send_mind_sticker 把这张刚做好的新表情发出来试试（不必再用 deliver_image 重复发原图，除非对方特意要看高清原图）；画崩或不合适请调用 discard_image 放弃，并可调整描述重画一次。如果是透明底 PNG 原图，预览里显示白/黑/灰底属正常透明通道，不要误判成有底色。切勿把图片编号说给对方。可操作图片：'
+          ? '【你创作的表情包已画好并展示给你】请基于实际画面判断：满意请调用 collect_mind_sticker（sourceType="generated_media"，备注写清「情绪+动作+适用场景」，如「捂脸叹气-对方倒霉或亏钱时安慰用」）收进你的私有表情库，随后可直接调用 send_mind_sticker 把这张刚做好的新表情发出来试试（不必再用 deliver_image 重复发原图，除非对方特意要看高清原图）；画崩或不合适请调用 discard_image 放弃，并可调整描述重画一次。如果是透明底 PNG 原图，预览里显示白/黑/灰底属正常透明通道，不要误判成有底色。切勿把图片编号说给对方。可操作图片：'
           : '【刚画好的图已展示给你】请基于实际画面自然评价：满意可调用 deliver_image 绑定编号发给对方，也可以调用 set_avatar 设为自己的聊天头像、collect_mind_sticker 收进自己表情库或 archive_memory_image 永久留档；画崩或不合适必须调用 discard_image 放弃，并说明或调用 generate_image 重画一次。如果是透明底 PNG 原图，预览里可能显示为白/黑/灰底，但这属于正常透明通道显示，不必误判成有底色。切勿把图片编号说给对方。可操作图片：'
         sysParts.push(guidance + brief)
       }
@@ -611,13 +632,14 @@ export class DirectChatEngine {
         if (items.length === 0) {
           sysParts.push(
             this.deps.imageGen
-              ? '私有表情包库为空（0/30），你可以调用 create_sticker 自己画专属透明底表情包，也可以用 collect_mind_sticker 收藏喜欢的图。'
-              : '私有表情包收藏为空（0/30），遇到喜欢的图可按需用 collect_mind_sticker 收藏。'
+              ? '私有表情包：0/30（可用 create_sticker 自创或 collect_mind_sticker 收藏）。'
+              : '私有表情包：0/30（可用 collect_mind_sticker 收藏）。'
           )
         } else {
-          const noteBudget = Math.min(60, Math.floor(1500 / Math.max(1, items.length)) - 41)
-          const idx = items.map((i: any) => `${i.id}：${String(i.note ?? '').slice(0, noteBudget)}`).join('\n')
-          sysParts.push(`私有表情包（${items.length}/30）：\n${idx}\n按需用 send_mind_sticker 发送（纯贴图回复写 [表情包]），想添新表情可随时调用 create_sticker 自己创作。`)
+          const idx = formatMindStickerIndex(items, startedBatchAt)
+          sysParts.push(
+            `私有表情包（${items.length}/30）：\n${idx}\n按语境选一张用 send_mind_sticker 发送（纯贴图写 [表情包]），尽量错开刚发过的表情。`
+          )
         }
       }
 
@@ -749,7 +771,10 @@ export class DirectChatEngine {
           parameters: {
             type: 'object',
             properties: {
-              expression: { type: 'string', description: '表情主题/备注（1-30字，如：偷笑得意、无语盯、举牌加油、瘫倒摆烂）' },
+              expression: {
+                type: 'string',
+                description: '表情主题与使用场景备注（1-40字，写清情绪+动作+适用场景，如：偷笑得意-调侃或小得意时用、捂脸叹气-安慰倒霉时用、瘫倒摆烂-摸鱼吐槽时用）'
+              },
               prompt: { type: 'string', description: '表情动作、神态、构图与细节描述（不需要手写透明底要求，系统会自动加上）' },
               caption: { type: 'string', description: '可选：画在贴纸上的极短配字（如：盯——、好耶、行吧），留空则纯图无字' },
               useSelfRef: { type: 'boolean', description: '是否默认参考自己的人物设定图（默认 true）' },
@@ -812,13 +837,13 @@ export class DirectChatEngine {
             type: 'function',
             function: {
               name: 'collect_mind_sticker',
-              description: '收藏表情包副本（支持聊天图片、对方表情、自画图或公开图片链接）。',
+              description: '收藏表情包副本（支持聊天图片、对方表情、自画图或公开图片链接）。备注请写清「情绪+动作+适用场景」以便日后精准选用。',
               parameters: {
                 type: 'object',
                 properties: {
                   sourceType: { type: 'string', enum: ['chat_media', 'owner_sticker', 'generated_media', 'url'] },
                   sourceRef: str,
-                  note: str,
+                  note: { type: 'string', description: '1-60字单行备注，建议写清「情绪+动作+适用场景」（如：眯眼偷笑-调侃或得意时用）' },
                   replaceId: str
                 },
                 required: ['sourceType', 'sourceRef', 'note'],
