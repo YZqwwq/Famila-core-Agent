@@ -417,7 +417,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">${AVATAR}</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
       return sendHtml(req, res, 401, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-login'))
     }
-    if (!isDeviceDaemon && !['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/desktop/latest.json', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
+    if (!isDeviceDaemon && !['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/desktop/latest.json', '/updates/desktop/:target/latest.json', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
   })
   app.addHook('onResponse', async (req, res) => {
     if (['POST', 'DELETE'].includes(req.method) && res.statusCode >= 400) {

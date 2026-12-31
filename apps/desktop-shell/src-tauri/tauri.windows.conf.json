@@ -1,0 +1,13 @@
+{
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczRjZFOEI0NTA5OEJEMDYKUldRR3ZaaFF0T2oyY3pic0NqVkp6amVHNHg0azJsUko1Q3N5SmVDbzljYUp2eUNEblVXd3dSbXAK",
+      "endpoints": [
+        "https://famila.taliaterritory.com/updates/desktop/windows-x86_64/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
