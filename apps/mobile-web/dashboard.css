@@ -1250,3 +1250,66 @@ body.page-overview {
 #board-screen .fm-per-stk-del:hover {
   color: var(--danger, #dc2626);
 }
+
+/* Remote Devices & Privacy Blacklist */
+#devices-page .fm-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+#devices-page .fm-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 520;
+  padding: 6px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+#devices-page .fm-btn:hover:not(:disabled) {
+  background: var(--bg);
+}
+#devices-page .fm-btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+#devices-page .fm-primary-btn {
+  background: var(--ink);
+  color: var(--card);
+  border-color: var(--ink);
+}
+#devices-page .fm-danger-btn {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, .25);
+}
+#devices-page .fm-field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--ink);
+}
+#devices-page .fm-textarea,
+#devices-page .dev-rename-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--bg);
+  resize: vertical;
+}
+#devices-page .dev-rename-input {
+  flex: 1;
+  min-width: 0;
+  margin-right: 6px;
+}

@@ -49,6 +49,7 @@ const STATIC_ASSETS = {
   'memory.js': loadStaticAsset('memory.js', 'application/javascript; charset=utf-8'),
   'attendance.js': loadStaticAsset('attendance.js', 'application/javascript; charset=utf-8'),
   'persona.js': loadStaticAsset('persona.js', 'application/javascript; charset=utf-8'),
+  'devices.js': loadStaticAsset('devices.js', 'application/javascript; charset=utf-8'),
 }
 const assetUrl = name => '/' + name + '?v=' + STATIC_ASSETS[name].version
 const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
@@ -390,7 +391,10 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.addHook('onRequest', async (req, res) => {
     res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-    if (['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) {
+    const routeEarly = req.routeOptions.url
+    const deviceBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+famdev_[a-f0-9]{48}$/i.test(req.headers.authorization.trim())
+    const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && routeEarly === '/api/devices/result'))
+    if (!isDeviceDaemon && ['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) {
       console.warn(`[mobile] rejected ${req.method} ${req.url} origin=${String(req.headers.origin || '(none)')}`)
       return res.code(403).send()
     }
@@ -413,7 +417,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       const body = `<main class="login"><div class="login-card"><a class="avatar avatar-lg" href="/dashboard" aria-label="查看管理仪表盘">${AVATAR}</a><h1>Famila</h1><p class="login-hint">输入你的专属身份码或测试码，进入独立对话空间</p><form id="login"><label class="field"><span>访问口令 / 测试码</span><input type="password" required autocomplete="current-password" id="password" placeholder="请输入身份码或测试码"></label><button class="btn-primary">进入对话</button></form><p role="status" id="status"></p><a class="subtle-link" href="/dashboard">查看服务状态</a></div></main>`
       return sendHtml(req, res, 401, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-login'))
     }
-    if (!['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/desktop/latest.json', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
+    if (!isDeviceDaemon && !['/dashboard', '/session', '/chat.js', '/chat.css', '/updates/desktop/latest.json', '/updates/:platform', '/updates/packages/:name'].includes(route) && !req.identity) return res.code(401).send()
   })
   app.addHook('onResponse', async (req, res) => {
     if (['POST', 'DELETE'].includes(req.method) && res.statusCode >= 400) {
@@ -426,6 +430,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.get('/dashboard.js', serveStaticAsset('dashboard.js', true))
   app.get('/attendance.js', serveStaticAsset('attendance.js', true))
   app.get('/persona.js', serveStaticAsset('persona.js', true))
+  app.get('/devices.js', serveStaticAsset('devices.js', true))
   app.get('/chat.css', serveStaticAsset('chat.css', false))
   app.get('/chat.js', serveStaticAsset('chat.js', false))
 
@@ -664,7 +669,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const emptyState = !unavailable && !snapshot.messages.length
       ? `<li class="empty-stage" id="empty-state"><div class="empty-orb${avatarClass}" aria-hidden="true">${avatarInner}</div><h2 id="empty-greeting">你好，今天想聊点什么？</h2><p class="empty-sub">想聊点什么？也可以发张照片，或让我帮你查资料。</p><div class="empty-chips"><button type="button" class="starter-chip" data-prompt="今天有什么值得关注的动向？">聊聊今日动向</button><button type="button" class="starter-chip" data-prompt="帮我查一下最近一个值得深挖的话题，整理要点给我。">派后台查资料</button><button type="button" class="starter-chip" data-prompt="我最近想理一理手头的计划，陪我一起梳理一下？">一起梳理计划</button></div></li>`
       : ''
-    const sidebarNav = `<aside id="desktop-sidebar" class="desktop-sidebar" aria-label="工作区导航"><div class="sidebar-head"><a class="sidebar-brand" href="/dashboard"><div class="avatar avatar-sm${avatarClass}" aria-hidden="true">${avatarInner}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="sidebar-presence-dot"></span></div><div class="sidebar-brand-text"><strong>Famila</strong><span id="sidebar-activity" class="activity ${unavailable ? 'offline' : ''}">${unavailable ? '暂不可用' : '在线'}</span></div></a></div><nav class="sidebar-nav" aria-label="主要视图"><a class="sidebar-link is-active" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>对话</span></a><a class="sidebar-link" href="/dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>仪表盘</span></a><a class="sidebar-link" href="/dashboard#memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.7 1.5 5 3.8 6.2L9 20h6l.2-4.8A7 7 0 0 0 12 2z"/><path d="M9.5 22h5"/></svg><span>关键记忆</span></a>${isOwner ? '<a class="sidebar-link" href="/dashboard#persona"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span>人物设定卡</span></a><a class="sidebar-link" href="/dashboard#attendance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>工时与加班</span></a><a class="sidebar-link" href="/radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/></svg><span>A股雷达</span></a>' : ''}<a class="sidebar-link" href="/dashboard#tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 17l2 2 4-4M13 17h7"/></svg><span>任务与交付</span></a></nav><section class="sidebar-section" aria-label="后台任务速览"><div class="sidebar-section-head"><span>后台任务</span><a href="/dashboard#tasks">全部</a></div><div id="sidebar-task-body" class="sidebar-task-body"><p class="sidebar-task-empty">当前没有进行中的任务</p></div></section><div class="sidebar-foot" id="sidebar-foot"></div></aside>`
+    const sidebarNav = `<aside id="desktop-sidebar" class="desktop-sidebar" aria-label="工作区导航"><div class="sidebar-head"><a class="sidebar-brand" href="/dashboard"><div class="avatar avatar-sm${avatarClass}" aria-hidden="true">${avatarInner}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="sidebar-presence-dot"></span></div><div class="sidebar-brand-text"><strong>Famila</strong><span id="sidebar-activity" class="activity ${unavailable ? 'offline' : ''}">${unavailable ? '暂不可用' : '在线'}</span></div></a></div><nav class="sidebar-nav" aria-label="主要视图"><a class="sidebar-link is-active" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>对话</span></a><a class="sidebar-link" href="/dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>仪表盘</span></a><a class="sidebar-link" href="/dashboard#memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.7 1.5 5 3.8 6.2L9 20h6l.2-4.8A7 7 0 0 0 12 2z"/><path d="M9.5 22h5"/></svg><span>关键记忆</span></a>${isOwner ? '<a class="sidebar-link" href="/dashboard#persona"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span>人物设定卡</span></a><a class="sidebar-link" href="/dashboard#devices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>远端设备</span></a><a class="sidebar-link" href="/dashboard#attendance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>工时与加班</span></a><a class="sidebar-link" href="/radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/></svg><span>A股雷达</span></a>' : ''}<a class="sidebar-link" href="/dashboard#tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 17l2 2 4-4M13 17h7"/></svg><span>任务与交付</span></a></nav><section class="sidebar-section" aria-label="后台任务速览"><div class="sidebar-section-head"><span>后台任务</span><a href="/dashboard#tasks">全部</a></div><div id="sidebar-task-body" class="sidebar-task-body"><p class="sidebar-task-empty">当前没有进行中的任务</p></div></section><div class="sidebar-foot" id="sidebar-foot"></div></aside>`
     const sidebarToggleBtn = `<button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="收起或展开侧边栏" title="收起 / 展开侧边栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>`
     const body = `<div class="chat-shell">${sidebarNav}<div class="chat-main"><header class="top-bar chat-header"><div class="header-left">${sidebarToggleBtn}<a class="contact-head" href="/dashboard" aria-label="进入管理仪表盘"><div class="avatar avatar-sm${avatarClass}" aria-hidden="true">${avatarInner}<span class="presence-dot ${unavailable ? 'offline' : 'online'}" id="presence-dot"></span></div><div class="chat-title"><span class="contact-name"><h1>Famila</h1>${ICON_CHEVRON}</span><span id="activity" class="activity ${unavailable ? 'offline' : ''}" role="status">${unavailable ? '暂不可用 · 点此查看' : '在线'}</span></div></a></div><div class="header-right"><span id="status" class="conn-pill" role="status"></span><button type="button" id="task-pill" class="task-pill ${unavailable ? 'offline' : 'idle'}" aria-expanded="false" aria-controls="task-drawer"><span class="task-pill-dot" aria-hidden="true"></span><span id="task-pill-text">${unavailable ? '离线' : '任务'}</span></button></div></header><div id="owner-alert" class="owner-alert" hidden role="status"><span id="owner-alert-text"></span><a class="owner-alert-link" href="/dashboard#system">查看</a><button type="button" id="owner-alert-close" class="owner-alert-close" aria-label="关闭提醒">×</button></div><section id="task-drawer" class="task-drawer" hidden aria-label="后台任务实时状态"><div class="task-drawer-head"><strong id="task-drawer-title">后台任务</strong><a class="task-drawer-link" href="/dashboard#tasks">任务与交付 →</a></div><div id="task-drawer-body" class="task-drawer-body"><p class="task-drawer-empty">目前没有进行中的任务。</p></div></section><div class="chat-stage"><ol id="messages" data-user-id="${escape(req.identity.userId)}" data-role="${escape(req.identity.role)}" data-avatar-v="${avatarVersion}" aria-label="对话" data-legacy="${legacy}" data-cursor="${Number(snapshot.cursor)}">${offlineNotice}${emptyState}${messages}</ol><div id="thinking-indicator" class="thinking-bar" hidden aria-live="polite"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">法弥拉正在思考…</span></div><button type="button" id="jump-bottom" class="jump-bottom" hidden aria-label="回到底部">${ICON_DOWN}<span class="jump-dot" id="jump-dot" hidden></span></button><div id="toast" class="toast" role="status" hidden></div></div><div id="msg-menu-backdrop" class="msg-menu-backdrop" hidden></div><div id="msg-menu" class="msg-menu" hidden role="menu" aria-label="消息操作"></div><div id="select-modal" class="select-modal" hidden role="dialog" aria-modal="true" aria-label="自由选词"><div class="select-sheet"><div class="select-head"><strong>自由选词</strong><button type="button" id="select-close" class="select-close" aria-label="关闭">完成</button></div><div id="select-body" class="select-body selectable-text"></div></div></div>${isOwner?'<section id="sticker-drawer" hidden><header><strong id="sticker-count">我的表情包</strong><button id="sticker-upload" type="button">上传</button><button id="sticker-manage" type="button">管理</button></header><div id="sticker-grid"></div><input id="sticker-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden></section>':''}<div id="image-tray"></div><input id="image-picker" data-limit="${Number(process.env.FAMILA_MEDIA_PER_MESSAGE)||4}" data-bytes="${Number(process.env.FAMILA_MEDIA_UPLOAD_BYTES)||10485760}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>${QUICK_MENU}<form id="compose" class="composer"><div id="quote-bar" class="quote-bar" hidden><span id="quote-text" class="quote-text"></span><button type="button" id="quote-clear" class="quote-clear" aria-label="取消引用">×</button></div><div class="composer-capsule"><button type="button" id="quick-btn" class="plus-btn" aria-label="更多操作" aria-expanded="false" aria-controls="quick-menu">${ICON_PLUS}</button>${isOwner?'<button type="button" id="sticker-open" class="plus-btn sticker-open-btn" aria-label="我的表情包" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg></button>':''}<textarea id="text" rows="1" maxlength="16000" aria-label="消息" placeholder="发消息给 Famila…" required></textarea><button type="submit" class="send-btn" aria-label="发送">${ICON_SEND}</button></div></form></div></div>`
     return sendHtml(req, res, 200, layout(body, '<script src="' + assetUrl('chat.js') + '" defer></script>', 'page-chat'))
@@ -693,7 +698,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <template id="board-update">${update}</template>
       <div id="toast" class="toast" role="status" hidden></div>
     </main>`
-    const scripts = ['chat.js', 'memory.js', 'attendance.js', 'persona.js', 'dashboard.js'].map(f => '<script src="' + assetUrl(f) + '" defer></script>').join('')
+    const scripts = ['chat.js', 'memory.js', 'attendance.js', 'persona.js', 'devices.js', 'dashboard.js'].map(f => '<script src="' + assetUrl(f) + '" defer></script>').join('')
     return sendHtml(req, res, 200, layout(body, scripts, 'page-overview'))
   })
 
@@ -793,6 +798,70 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       return res.code(503).send({ error: '考勤服务暂不可用' })
     }
   }
+  async function devicesProxy(req, res) {
+    if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const route = req.routeOptions.url
+    try {
+      if (route === '/api/devices' && req.method === 'GET') {
+        const r = await upstream('/api/devices', { signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/register' && req.method === 'POST') {
+        const r = await upstream('/api/devices/register', { method: 'POST', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/privacy' && req.method === 'POST') {
+        const r = await upstream('/api/devices/privacy', { method: 'PATCH', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/:id' && req.method === 'POST') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const r = await upstream('/api/devices/' + id, { method: 'PATCH', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/:id' && req.method === 'DELETE') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const r = await upstream('/api/devices/' + id, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      return res.code(404).send({ error: 'Not found' })
+    } catch {
+      return res.code(503).send({ error: '远端设备服务暂不可用' })
+    }
+  }
+  app.get('/api/devices', devicesProxy)
+  app.post('/api/devices/register', devicesProxy)
+  app.post('/api/devices/privacy', devicesProxy)
+  app.post('/api/devices/:id', devicesProxy)
+  app.delete('/api/devices/:id', devicesProxy)
+  app.get('/api/devices/poll', async (req, res) => {
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+    const ownerId = { userId: 'yz', role: 'owner' }
+    const ctrl = new AbortController()
+    req.raw.once('close', () => ctrl.abort())
+    try {
+      const r = await upstream('/api/devices/poll' + qs, { headers: { 'x-famila-device-token': auth }, signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(32000)]) }, ownerId)
+      return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+    } catch {
+      return res.code(503).send({ error: 'Device poll unavailable' })
+    }
+  })
+  app.post('/api/devices/result', { bodyLimit: 8 * 1024 ** 2 }, async (req, res) => {
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const ownerId = { userId: 'yz', role: 'owner' }
+    try {
+      const r = await upstream('/api/devices/result', { method: 'POST', headers: { 'x-famila-device-token': auth }, body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(15000) }, ownerId)
+      return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+    } catch {
+      return res.code(503).send({ error: 'Device result upload failed' })
+    }
+  })
   app.get('/api/attendance', attendanceProxy)
   app.post('/api/attendance/event', attendanceProxy)
   app.post('/api/attendance/config', attendanceProxy)

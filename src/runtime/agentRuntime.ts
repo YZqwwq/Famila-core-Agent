@@ -26,6 +26,7 @@ export interface AgentRuntime {
   generatedMedia?: import('./hdsi/imageGeneration').GeneratedMediaStore
   attendance?: import('./hdsi/attendance').AttendanceStore
   characterCard?: import('./hdsi/characterCard').CharacterCardStore
+  remoteDevices?: import('./hdsi/remoteDevices').RemoteDeviceHub
   resolveRuntime?(identity?: RuntimeIdentity): Promise<AgentRuntime>
   checkUserQuota?(identity: RuntimeIdentity, consume?: boolean): { allowed: boolean; remaining: number; limit: number }
   dashboardMetrics?(identity: RuntimeIdentity): Promise<import('./hdsi/dashboard').DashboardMetrics>

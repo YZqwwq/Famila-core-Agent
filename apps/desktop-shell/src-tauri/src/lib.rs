@@ -1,4 +1,7 @@
+mod remote_screen;
+
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use remote_screen::{spawn_remote_screen_worker, RemoteScreenManager, RemoteScreenStatus};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Read;
@@ -16,7 +19,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-const TRUSTED_ORIGIN: &str = "https://famila.taliaterritory.com";
+pub(crate) const TRUSTED_ORIGIN: &str = "https://famila.taliaterritory.com";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILES_PER_PICK: usize = 4;
@@ -101,7 +104,7 @@ fn is_self_app(name: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+pub(crate) fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
     let script = r#"
         tell application "System Events"
             set frontApp to first application process whose frontmost is true
@@ -135,7 +138,7 @@ fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
 }
 
 #[cfg(target_os = "windows")]
-fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+pub(crate) fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let ps = r#"
@@ -181,7 +184,7 @@ Write-Output ("$name|||" + $sb.ToString())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
+pub(crate) fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
     None
 }
 
@@ -194,7 +197,7 @@ fn temp_capture_path() -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn capture_screen_bytes(interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+pub(crate) fn capture_screen_bytes(interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     let path = temp_capture_path();
     let mut cmd = std::process::Command::new("/usr/sbin/screencapture");
     if interactive {
@@ -222,7 +225,7 @@ fn capture_screen_bytes(interactive: bool) -> Result<Option<(Vec<u8>, &'static s
 }
 
 #[cfg(target_os = "windows")]
-fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+pub(crate) fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let path = temp_capture_path();
@@ -274,7 +277,7 @@ $out.Dispose()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+pub(crate) fn capture_screen_bytes(_interactive: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     Err("当前系统暂不支持内置截屏".to_string())
 }
 
@@ -472,6 +475,40 @@ fn trigger_update_check(app: &AppHandle) {
 }
 
 #[tauri::command]
+fn get_remote_screen_status(
+    window: WebviewWindow,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+) -> Result<RemoteScreenStatus, String> {
+    assert_trusted_window(&window)?;
+    Ok(remote.status())
+}
+
+#[tauri::command]
+fn configure_remote_screen(
+    window: WebviewWindow,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    device_id: String,
+    device_token: String,
+    device_name: Option<String>,
+) -> Result<RemoteScreenStatus, String> {
+    assert_trusted_window(&window)?;
+    Ok(remote.configure(device_id, device_token, device_name))
+}
+
+#[tauri::command]
+fn set_remote_screen_enabled(
+    window: WebviewWindow,
+    app: AppHandle,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    enabled: bool,
+) -> Result<RemoteScreenStatus, String> {
+    assert_trusted_window(&window)?;
+    let status = remote.set_enabled(enabled);
+    let _ = app.emit("famila-remote-screen-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
 fn reload_window(window: WebviewWindow, _hard: Option<bool>) -> Result<(), String> {
     assert_trusted_window(&window)?;
     reload_webview_from_origin(&window)
@@ -656,9 +693,11 @@ async fn pick_local_files(window: WebviewWindow, app: AppHandle) -> Result<Vec<L
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared_state = Arc::new(DesktopState::default());
+    let remote_manager = Arc::new(RemoteScreenManager::new());
 
     tauri::Builder::default()
         .manage(Arc::clone(&shared_state))
+        .manage(Arc::clone(&remote_manager))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -732,23 +771,45 @@ pub fn run() {
                 app.set_menu(app_menu)?;
             }
 
+            // Initialize remote read-only screen manager & start background poll daemon.
+            remote_manager.init_from_app(app.handle());
+            spawn_remote_screen_worker(app.handle().clone(), Arc::clone(&remote_manager));
+
             // System Tray / Menu Bar
+            let remote_label = if remote_manager.is_enabled() {
+                "✓ 远端只读看屏：已开启"
+            } else {
+                "○ 远端只读看屏：已暂停"
+            };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
+            let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
+            let remote_item_for_cb = remote_item.clone();
             let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "update", "检查桌面端更新", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &reload_item, &shot_item, &pin_item, &update_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &reload_item, &remote_item, &shot_item, &pin_item, &update_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Famila 桌面伴侣")
-                .on_menu_event(|app, event| match event.id().as_ref() {
+                .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => toggle_main_window(app),
                     "reload" => {
                         show_and_focus_main(app);
                         reload_main_window(app);
+                    }
+                    "remote_screen" => {
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let next = !remote.is_enabled();
+                        let status = remote.set_enabled(next);
+                        let _ = remote_item_for_cb.set_text(if next {
+                            "✓ 远端只读看屏：已开启"
+                        } else {
+                            "○ 远端只读看屏：已暂停"
+                        });
+                        let _ = app.emit("famila-remote-screen-changed", status);
                     }
                     "shot" => {
                         let _ = app.emit("famila-quick-screenshot", ());
@@ -845,7 +906,10 @@ pub fn run() {
             pick_local_files,
             check_desktop_update,
             install_desktop_update,
-            reload_window
+            reload_window,
+            get_remote_screen_status,
+            configure_remote_screen,
+            set_remote_screen_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running Famila desktop shell");

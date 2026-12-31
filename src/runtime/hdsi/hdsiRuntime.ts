@@ -64,6 +64,8 @@ export { AttendanceStore, attendanceDayKey, defaultDayTypeForKey, computeDuratio
 import { AttendanceStore } from './attendance'
 export { CharacterCardStore, type CharacterCardFields, type PersonaAnchorImage, type PersonaCardSnapshot } from './characterCard'
 import { CharacterCardStore } from './characterCard'
+export { RemoteDeviceHub, DEFAULT_PRIVACY_APPS, DEFAULT_PRIVACY_TITLE_KEYWORDS, type RemoteDeviceRecord, type PrivacyBlacklistConfig, type DeviceViewLogEntry, type RemoteScreenCaptureResult } from './remoteDevices'
+import { RemoteDeviceHub } from './remoteDevices'
 export { DirectChatEngine, splitNativeBubbles } from './directChatEngine'
 import { DirectChatEngine } from './directChatEngine'
 import { familaStoryDefaults as defaultOwnerStory } from './persona'
@@ -157,6 +159,7 @@ export class HdsiRuntime implements AgentRuntime {
   generatedMedia?: GeneratedMediaStore
   attendance?: AttendanceStore
   characterCard?: CharacterCardStore
+  remoteDevices?: RemoteDeviceHub
   private imageGen?: BackgroundImageGenerator
   private capabilityNotices?: CapabilityNoticeStore
   private incidents?: IncidentLog
@@ -507,6 +510,10 @@ export class HdsiRuntime implements AgentRuntime {
           actions = { ...actions, tools: [...(actions.tools ?? []), ...tools] }
         }
         const isOwner = (this.execution.mediaUserId ?? 'yz') === 'yz'
+        if (isOwner) {
+          this.remoteDevices = new RemoteDeviceHub(this.db, { owner: true, postgres: !!this.execution.databaseStage })
+          await this.remoteDevices.initialize()
+        }
         this.capabilityNotices = new CapabilityNoticeStore(this.db, isOwner, () => {
           const caps = new Set<string>()
           if (this.cognition) caps.add('cognition')
@@ -518,6 +525,7 @@ export class HdsiRuntime implements AgentRuntime {
           if (this.selfPersona) caps.add('self_persona')
           if (this.work) caps.add('background_work')
           if (actions.toolsets?.some(ts => ts.name === TRAVEL_TOOLSET_NAME)) caps.add('travel_planning')
+          if (this.remoteDevices) caps.add('remote_screen')
           return caps
         })
         await this.capabilityNotices.initialize()
@@ -606,6 +614,7 @@ export class HdsiRuntime implements AgentRuntime {
             exploration: this.exploration,
             research: this.research,
             imageGen: this.imageGen,
+            remoteDevices: this.remoteDevices,
             getStancePrompt: () => mindStancePrompt(this.stance!.get()),
             getPortraitPrompt: () => this.portrait?.promptSection(),
             confirmedStops,
@@ -1586,6 +1595,7 @@ export class HdsiRuntime implements AgentRuntime {
   }
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      this.remoteDevices?.close()
       await this.memory?.close()
       await this.imageGen?.close()
       this.generatedMedia?.close()

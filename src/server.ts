@@ -22,7 +22,7 @@ function identityFromRequest(request: { headers: Record<string, unknown> }): Run
 
 export function createFamilaServer(runtime: AgentRuntime, options: { token?: string; logger?: boolean } = {}) {
   const app = Fastify({
-    logger: options.logger ? { redact: ['req.headers.authorization'] } : false,
+    logger: options.logger ? { redact: ['req.headers.authorization', 'req.headers["x-famila-device-token"]'] } : false,
     bodyLimit: 256 * 1024,
     keepAliveTimeout: 5000,
     pluginTimeout: 120000,
@@ -211,6 +211,57 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     const store = await personaFor(req)
     await store.setAvatarFromSource('reset')
     return store.snapshot(true)
+  })
+  const remoteDevicesFor = async (req: Parameters<typeof runtimeFor>[0]) => {
+    if (!hasIdentityHeaders(req.headers)) throw Object.assign(Error('Explicit identity required'), { statusCode: 400 })
+    const preIdentity = identityFromRequest(req)
+    if (preIdentity.role !== 'owner' || preIdentity.userId !== 'yz') throw Object.assign(Error('Owner only'), { statusCode: 403 })
+    const { identity, target } = await runtimeFor(req)
+    if (identity.role !== 'owner' || identity.userId !== 'yz') throw Object.assign(Error('Owner only'), { statusCode: 403 })
+    if (!target.remoteDevices) throw Object.assign(Error('Remote devices unavailable'), { statusCode: 503 })
+    return target.remoteDevices
+  }
+  app.get('/api/devices', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).overview()
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceRegisterInput }>('/api/devices/register', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).registerOrUpdate(req.body ?? {})
+  })
+  app.patch<{ Body: { enabled?: boolean; apps?: string[]; titleKeywords?: string[]; resetDefaults?: boolean } }>('/api/devices/privacy', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).updatePrivacyConfig(req.body ?? {})
+  })
+  app.patch<{ Params: { id: string }; Body: { name?: string; allowRemoteView?: boolean } }>('/api/devices/:id', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).updateDevice(req.params.id, req.body ?? {})
+  })
+  app.delete<{ Params: { id: string } }>('/api/devices/:id', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).revokeDevice(req.params.id)
+  })
+  app.get<{ Querystring: { allow?: string; app?: string; title?: string; version?: string; waitMs?: string } }>('/api/devices/poll', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    const controller = new AbortController()
+    req.raw.once('close', () => controller.abort())
+    return hub.pollNextCommand(
+      req.headers['x-famila-device-token'] ?? req.headers.authorization,
+      {
+        localViewEnabled: req.query?.allow === undefined ? undefined : req.query.allow !== '0' && req.query.allow !== 'false',
+        activeApp: typeof req.query?.app === 'string' ? req.query.app : undefined,
+        activeWindowTitle: typeof req.query?.title === 'string' ? req.query.title : undefined,
+        appVersion: typeof req.query?.version === 'string' ? req.query.version : undefined,
+        waitMs: req.query?.waitMs !== undefined ? Number(req.query.waitMs) : undefined
+      },
+      controller.signal
+    )
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCaptureSubmission }>('/api/devices/result', { bodyLimit: 8 * 1024 ** 2 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitCaptureResult(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
   })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})

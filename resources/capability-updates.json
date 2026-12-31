@@ -26,5 +26,12 @@
     "capabilityKey": "travel_planning",
     "ownerOnly": true,
     "summary": "YZ 为你接入了「出行规划」三合一专业工具集（默认收起、聊到吃喝玩乐/口碑/预算/行程时按需展开）：高德地图查真实门店营业时间/人均与步行地铁打车费用，全网核验真实食客口碑与排队避雷，以及携程问道查跨城攻略、景点门票与酒店参考。"
+  },
+  {
+    "id": "2026-12-31-remote-screen-perception",
+    "date": "2026-12-31",
+    "capabilityKey": "remote_screen",
+    "ownerOnly": true,
+    "summary": "YZ 为你开放了跨设备只读屏幕感知能力：当 YZ 在聊天里让你帮忙看他的 Mac 或 Windows 设备当前屏幕状态时，你可以先调用 list_my_devices 确认在线设备，再调用 view_device_screen 临时查看一次画面（仅只读、阅后即焚，受设备端总开关与隐私黑名单保护）。"
   }
 ]

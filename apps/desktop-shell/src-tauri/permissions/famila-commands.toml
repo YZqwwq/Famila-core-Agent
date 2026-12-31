@@ -10,5 +10,8 @@ commands.allow = [
   "pick_local_files",
   "check_desktop_update",
   "install_desktop_update",
-  "reload_window"
+  "reload_window",
+  "get_remote_screen_status",
+  "configure_remote_screen",
+  "set_remote_screen_enabled"
 ]

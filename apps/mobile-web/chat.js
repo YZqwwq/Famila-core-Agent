@@ -2510,6 +2510,39 @@ if (byId('compose')) (() => {
       const msg = typeof event?.payload === 'string' ? event.payload : ''
       if (msg) showToast(msg, 3500)
     })
+    // Auto-pair this desktop device for owner-only remote read-only screen perception.
+    if (list.dataset.role === 'owner') {
+      const pairDesktopDevice = async () => {
+        try {
+          const st = await invoke('get_remote_screen_status')
+          if (!st || st.paired || !st.deviceKey) return
+          const r = await post('/api/devices/register', {
+            deviceKey: st.deviceKey,
+            name: st.deviceName,
+            platform: st.platform,
+            appVersion: st.version,
+            localViewEnabled: st.allowRemoteView
+          })
+          if (!r.ok) return
+          const data = await r.json()
+          if (data?.device?.id && data?.deviceToken) {
+            await invoke('configure_remote_screen', {
+              deviceId: data.device.id,
+              deviceToken: data.deviceToken,
+              deviceName: data.device.name
+            })
+          }
+        } catch {}
+      }
+      setTimeout(() => { void pairDesktopDevice() }, 1200)
+      void listen('famila-remote-screen-changed', event => {
+        const on = Boolean(event?.payload?.allowRemoteView)
+        showToast(on ? '远端只读看屏：已开启' : '远端只读看屏：已暂停', 2600)
+      })
+      void listen('famila-remote-screen-revoked', () => {
+        showToast('该设备的远端看屏授权已移除', 3500)
+      })
+    }
     // Quietly check for a newer desktop shell once per window load.
     setTimeout(() => {
       invoke('check_desktop_update').then(showUpdateOffer).catch(() => {})

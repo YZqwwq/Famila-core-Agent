@@ -15,6 +15,7 @@ import { claimsWrite, SceneActionStore, type SceneActionsOptions } from './scene
 import { claimsPermanentImage, type DeliveryMeta } from './sceneGateway'
 import { formatMindStickerIndex, type StickerStore } from './stickerStore'
 import { TRAVEL_TOOLSET_NAME, TRAVEL_TOOLSET_PROMPT } from './travelTools'
+import type { RemoteDeviceHub } from './remoteDevices'
 
 function payloadObj(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -63,7 +64,7 @@ function claimsAvatarChange(reply: string): boolean {
 }
 
 const INTERNAL_ID_LEAK_RE =
-  /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:pimg|memimg|genimg|img|doc|ostk|mstk)_[0-9a-f]{12,32})\b|\/api\/(?:persona|memory|media|generated|documents|stickers)\/[^\s"'<>）)]+/gi
+  /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:pimg|memimg|genimg|img|doc|ostk|mstk|dev|scr)_[0-9a-f]{12,32})\b|\/api\/(?:persona|memory|media|generated|documents|stickers|devices)\/[^\s"'<>）)]+/gi
 
 const AWAKENING_ALLOWED_TOOLS = new Set([
   'recall_cognition',
@@ -172,7 +173,7 @@ function assistantHistoryMessage(choiceMessage: any, content: string, toolCalls?
 }
 
 function safeAuditPreview(tool: string, result: unknown): string {
-  if (['read_document', 'view_persona_image', 'view_memory_image', 'view_chat_image'].includes(tool)) {
+  if (['read_document', 'view_persona_image', 'view_memory_image', 'view_chat_image', 'view_device_screen'].includes(tool)) {
     const ok = typeof result === 'object' && result !== null ? (result as any).ok !== false : true
     return ok ? '[已读取内容，预览已省略]' : sanitizeOutboundText(String((result as any)?.error ?? '失败')).slice(0, 120)
   }
@@ -195,6 +196,7 @@ export interface DirectChatEngineDeps {
   exploration?: ExplorationStore
   research?: ExplorationResearch
   imageGen?: BackgroundImageGenerator
+  remoteDevices?: RemoteDeviceHub
   getStancePrompt?: () => string | undefined
   getPortraitPrompt?: () => string | undefined
   confirmedStops?: (events: any[]) => Promise<string[]>
@@ -740,6 +742,20 @@ export class DirectChatEngine {
         this.deps.imageGen &&
         (readyImages.length > 0 || (await this.deps.imageGen.store.recent()).length > 0)
       )
+      const hasRemoteDevices = !!(
+        this.deps.isOwner &&
+        !isSelfAwakening &&
+        this.deps.remoteDevices &&
+        (await this.deps.remoteDevices.hasRegisteredDevices())
+      )
+      if (hasRemoteDevices && typeof messages[0]?.content === 'string') {
+        messages[0] = {
+          role: 'system',
+          content:
+            messages[0].content +
+            '\n\n【远端设备只读看屏】YZ 绑定了桌面设备；当 YZ 让你帮忙看某台电脑屏幕上正在显示什么时，可调用 list_my_devices / view_device_screen 按需查看（仅在 YZ 明确需要时调用，阅后即焚，若命中隐私黑名单或离线请如实说明）。'
+        }
+      }
       const canReadDocs = !!(this.deps.documents && (await this.deps.documents.hasDelivered()))
       const archived = new Set<string>()
 
@@ -938,6 +954,34 @@ export class DirectChatEngine {
               }
             }
           })
+        }
+        if (this.deps.isOwner && !isSelfAwakening && this.deps.remoteDevices) {
+          tools.push(
+            {
+              type: 'function',
+              function: {
+                name: 'list_my_devices',
+                description: '列出 YZ 已绑定的桌面设备（名称、系统、在线状态、是否允许只读看屏、当前前台应用）。',
+                parameters: { type: 'object', properties: {}, additionalProperties: false }
+              }
+            },
+            {
+              type: 'function',
+              function: {
+                name: 'view_device_screen',
+                description: '按需只读查看 YZ 指定在线桌面设备的当前屏幕画面（阅后即焚，受设备端总开关与隐私黑名单保护）。仅在 YZ 主动需要你看电脑屏幕时调用。',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    device: { type: 'string', description: '可选：设备名称或系统（如 Mac、Windows）；仅有一台在线设备时可省略' },
+                    reason: { type: 'string', description: '简短说明本次查看原因（将实时提示在对方设备上）' }
+                  },
+                  required: ['reason'],
+                  additionalProperties: false
+                }
+              }
+            }
+          )
         }
         if (this.deps.imageGen && !isSelfAwakening && !startedImageJob) {
           tools.push(generateImageTool())
@@ -1213,7 +1257,7 @@ export class DirectChatEngine {
 
         // Execute native tool calls
         messages.push(assistantHistoryMessage(msg, text, toolCalls))
-        const injectedImages: Array<{ label: string; buffer: Buffer }> = []
+        const injectedImages: Array<{ label: string; buffer: Buffer; mime?: string }> = []
 
         for (const call of toolCalls) {
           const started = Date.now()
@@ -1334,6 +1378,50 @@ export class DirectChatEngine {
                 const buffer = await this.deps.media.read(resolveRef(args.id))
                 injectedImages.push({ label: `历史聊天图片（${args.id}）`, buffer })
                 result = { ok: true, shown: true }
+              }
+            } else if (name === 'list_my_devices') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端设备能力仅对主人开放')
+              const list = await this.deps.remoteDevices.listDevices()
+              result = {
+                ok: true,
+                devices: list.map((d) => ({
+                  name: d.name,
+                  platform: d.platform,
+                  online: d.online,
+                  viewEnabled: d.effectiveViewEnabled,
+                  activeApp: d.online ? d.activeApp || '未知' : ''
+                }))
+              }
+            } else if (name === 'view_device_screen') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端看屏能力仅对主人开放')
+              const res = await this.deps.remoteDevices.requestScreenCapture(
+                typeof args.device === 'string' ? args.device : undefined,
+                typeof args.reason === 'string' ? args.reason : '主人请求查看当前屏幕',
+                controller.signal
+              )
+              if (res.ok && res.buffer) {
+                const appTag = res.activeApp ? ` · 当前应用：${res.activeApp}` : ''
+                injectedImages.push({
+                  label: `远端设备屏幕（${res.deviceName || '桌面设备'}${appTag}）`,
+                  buffer: res.buffer,
+                  mime: res.mime || 'image/jpeg'
+                })
+                result = {
+                  ok: true,
+                  shown: true,
+                  deviceName: res.deviceName,
+                  platform: res.platform,
+                  activeApp: res.activeApp || '',
+                  activeWindowTitle: res.activeWindowTitle || ''
+                }
+              } else {
+                failed = true
+                result = {
+                  ok: false,
+                  status: res.status,
+                  deviceName: res.deviceName,
+                  message: res.message
+                }
               }
             } else if (name === 'generate_image') {
               if (!this.deps.imageGen) throw new Error('当前未启用生图能力')
@@ -1532,9 +1620,10 @@ export class DirectChatEngine {
         if (injectedImages.length) {
           const parts: any[] = []
           for (const img of injectedImages) {
+            const mime = img.mime || 'image/webp'
             parts.push(
               { type: 'text', text: `[已为你展开查看：${img.label}。仅作本轮视觉核对，切勿输出任何内部编号]` },
-              { type: 'image_url', image_url: { url: `data:image/webp;base64,${img.buffer.toString('base64')}` } }
+              { type: 'image_url', image_url: { url: `data:${mime};base64,${img.buffer.toString('base64')}` } }
             )
           }
           messages.push({ role: 'user', content: parts })
