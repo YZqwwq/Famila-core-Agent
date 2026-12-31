@@ -66,6 +66,10 @@ function claimsAvatarChange(reply: string): boolean {
 const INTERNAL_ID_LEAK_RE =
   /\b(?:self_ref_\d{1,2}|refpic_\d{1,3}|(?:pimg|memimg|genimg|img|doc|ostk|mstk|dev|scr)_[0-9a-f]{12,32})\b|\/api\/(?:persona|memory|media|generated|documents|stickers|devices)\/[^\s"'<>）)]+/gi
 
+const CREATIVE_DRAWER_NAME = '形象与创作'
+const CREATIVE_DRAWER_KEYWORDS =
+  /画|绘|生图|配图|插画|立绘|头像|表情包|贴纸|透明底|\bpng\b|抠图|收藏.{0,6}(?:表情|图)|删.{0,4}表情|改.{0,4}备注|永久留档|存图|参考图|自画|改图|重画|造型|形象/i
+
 const AWAKENING_ALLOWED_TOOLS = new Set([
   'recall_cognition',
   'save_cognition',
@@ -759,20 +763,34 @@ export class DirectChatEngine {
       const canReadDocs = !!(this.deps.documents && (await this.deps.documents.hasDelivered()))
       const archived = new Set<string>()
 
+      const hasCreativeTools = Boolean(
+        !isSelfAwakening &&
+          (this.deps.imageGen ||
+            stickerTools ||
+            (assets && (anchors.length > 0 || hasPermanent || hasChatImages || hasGeneratedImages || this.deps.characterCard.get().avatarAssetId)))
+      )
+      if (
+        hasCreativeTools &&
+        (CREATIVE_DRAWER_KEYWORDS.test(focusText) || readyImages.length > 0 || mediaParts.length > 0)
+      ) {
+        activeToolsets.add(CREATIVE_DRAWER_NAME)
+        touchedToolsets.add(CREATIVE_DRAWER_NAME)
+      }
+
       const generateImageTool = () => ({
         type: 'function',
         function: {
           name: 'generate_image',
-          description: `在后台生图或按参考图改图（不阻塞聊天）。默认标准档（${this.deps.imageGen!.config.model}），需要高精度、细节或人物参考图强一致时选精细档（${this.deps.imageGen!.config.precisionModel}）。需要透明背景或 PNG 原图（如头像、立绘、图标、贴纸）时传 transparent=true 或 format="png"。画自己或换头像时，请把人物卡视觉参考编号（如 self_ref_01）放入 refIds。`,
+          description: `后台生图/改图（标准 ${this.deps.imageGen!.config.model}；高精度或强一致选精细 ${this.deps.imageGen!.config.precisionModel}）。透明底或 PNG 原图传 transparent=true/format="png"；画自己时把 self_ref_01 等编号填入 refIds。`,
           parameters: {
             type: 'object',
             properties: {
               prompt: { type: 'string' },
               size: { type: 'string', enum: ['方图', '横图', '竖图'] },
               tier: { type: 'string', enum: ['标准', '精细'] },
-              transparent: { type: 'boolean', description: '是否输出真透明背景（设为 true 时自动保存为透明底 PNG 原图）' },
-              format: { type: 'string', enum: ['png', 'webp'], description: '输出图片格式；需要 PNG 原图或透明底时选 png' },
-              purpose: { type: 'string', enum: ['general', 'avatar'], description: '用途标记：专门画自己的头像时可填 avatar' },
+              transparent: { type: 'boolean', description: '透明底 PNG 原图' },
+              format: { type: 'string', enum: ['png', 'webp'] },
+              purpose: { type: 'string', enum: ['general', 'avatar'] },
               refIds: { type: 'array', maxItems: 4, items: { type: 'string' } },
               note: { type: 'string' }
             },
@@ -787,19 +805,19 @@ export class DirectChatEngine {
         function: {
           name: 'create_sticker',
           description:
-            '在后台为自己创作一张专属透明底 PNG 聊天表情包（自动应用清晰的贴纸构图，并默认绑定你的人物设定视觉参考保持形象一致）。成图展示给你后，满意再调用 collect_mind_sticker 收进表情库并可用 send_mind_sticker 发送。',
+            '后台自创透明底 PNG 表情包（默认对齐自身形象参考）。成图展示后满意再 collect_mind_sticker 收藏并可 send_mind_sticker 发送。',
           parameters: {
             type: 'object',
             properties: {
               expression: {
                 type: 'string',
-                description: '表情主题与使用场景备注（1-40字，写清情绪+动作+适用场景，如：偷笑得意-调侃或小得意时用、捂脸叹气-安慰倒霉时用、瘫倒摆烂-摸鱼吐槽时用）'
+                description: '1-40字「情绪+动作+适用场景」备注（如：偷笑得意-调侃时用）'
               },
-              prompt: { type: 'string', description: '表情动作、神态、构图与细节描述（不需要手写透明底要求，系统会自动加上）' },
-              caption: { type: 'string', description: '可选：画在贴纸上的极短配字（如：盯——、好耶、行吧），留空则纯图无字' },
-              useSelfRef: { type: 'boolean', description: '是否默认参考自己的人物设定图（默认 true）' },
-              refIds: { type: 'array', maxItems: 4, items: { type: 'string' }, description: '可选：手动指定参考图编号（如 self_ref_01、refpic_001）' },
-              tier: { type: 'string', enum: ['标准', '精细'], description: '画质档位，默认标准即可，精细用于特别重要的主表情' }
+              prompt: { type: 'string', description: '动作、神态与构图描述（无需手写透明底）' },
+              caption: { type: 'string', description: '可选极短配字，留空则纯图无字' },
+              useSelfRef: { type: 'boolean', description: '默认 true，参考自身设定图' },
+              refIds: { type: 'array', maxItems: 4, items: { type: 'string' } },
+              tier: { type: 'string', enum: ['标准', '精细'] }
             },
             required: ['expression', 'prompt'],
             additionalProperties: false
@@ -809,14 +827,50 @@ export class DirectChatEngine {
 
       const buildTools = (): any[] => {
         const availableReadyImages = readyImages.filter((c) => !discardedImages.has(c.id))
-        const tools: any[] = [...this.store.toolDefinitions(activeToolsets)]
+        const creativeOpen = activeToolsets.has(CREATIVE_DRAWER_NAME) || isSelfAwakening
+        const tools: any[] = this.store.toolDefinitions(activeToolsets).map((t: any) => {
+          if (t?.function?.name !== 'open_toolset' || !hasCreativeTools || creativeOpen) return t
+          const curEnum: string[] = Array.isArray(t.function?.parameters?.properties?.['名称']?.enum)
+            ? [...t.function.parameters.properties['名称'].enum]
+            : []
+          if (!curEnum.includes(CREATIVE_DRAWER_NAME)) curEnum.push(CREATIVE_DRAWER_NAME)
+          return {
+            ...t,
+            function: {
+              ...t.function,
+              description: `打开工具集：按需挂载 ${curEnum.join('/')}`,
+              parameters: {
+                ...t.function.parameters,
+                properties: {
+                  ...t.function.parameters.properties,
+                  名称: { ...t.function.parameters.properties['名称'], enum: curEnum }
+                }
+              }
+            }
+          }
+        })
+        if (hasCreativeTools && !creativeOpen && !tools.some((t: any) => t?.function?.name === 'open_toolset')) {
+          tools.push({
+            type: 'function',
+            function: {
+              name: 'open_toolset',
+              description: `打开工具集：按需挂载 ${CREATIVE_DRAWER_NAME}`,
+              parameters: {
+                type: 'object',
+                properties: { 名称: { type: 'string', enum: [CREATIVE_DRAWER_NAME] } },
+                required: ['名称'],
+                additionalProperties: false
+              }
+            }
+          })
+        }
 
         if (anchors.length > 0) {
           tools.push({
             type: 'function',
             function: {
               name: 'view_persona_image',
-              description: '查看自己人物设定卡上附带的视觉锚定参考图原图（按需查看外观细节，传入 self_ref_01 等编号）。',
+              description: '查看自己人物设定参考原图（传入 self_ref_01 等编号）。',
               parameters: {
                 type: 'object',
                 properties: { refId: { type: 'string' } },
@@ -827,13 +881,16 @@ export class DirectChatEngine {
           })
         }
 
-        if (assets && (anchors.length > 0 || hasPermanent || hasChatImages || hasGeneratedImages || this.deps.characterCard.get().avatarAssetId)) {
+        if (
+          creativeOpen &&
+          assets &&
+          (anchors.length > 0 || hasPermanent || hasChatImages || hasGeneratedImages || this.deps.characterCard.get().avatarAssetId)
+        ) {
           tools.push({
             type: 'function',
             function: {
               name: 'set_avatar',
-              description:
-                '为自己设置或更换聊天头像（永久保存，前端聊天界面会实时同步生效）。支持自画图（generated_media）、人物设定参考图（persona_anchor，如 self_ref_01）、长期记忆图（memory_image，如 refpic_001）、聊天图（chat_media），或传 sourceType="reset" 恢复默认图标。',
+              description: '更换自己的聊天头像（支持自画图/设定图/记忆图/聊天图，或 reset 恢复默认）。',
               parameters: {
                 type: 'object',
                 properties: {
@@ -841,8 +898,8 @@ export class DirectChatEngine {
                     type: 'string',
                     enum: ['generated_media', 'persona_anchor', 'memory_image', 'chat_media', 'reset']
                   },
-                  sourceRef: { type: 'string', description: '图片来源编号（reset 时可省略）' },
-                  note: { type: 'string', description: '可选简短说明（如：浅蓝长发半身头像）' }
+                  sourceRef: { type: 'string' },
+                  note: { type: 'string' }
                 },
                 required: ['sourceType'],
                 additionalProperties: false
@@ -853,31 +910,31 @@ export class DirectChatEngine {
 
         if (stickerTools) {
           const str = { type: 'string' }
-          tools.push({
-            type: 'function',
-            function: {
-              name: 'collect_mind_sticker',
-              description: '收藏表情包副本（支持聊天图片、对方表情、自画图或公开图片链接）。备注请写清「情绪+动作+适用场景」以便日后精准选用。',
-              parameters: {
-                type: 'object',
-                properties: {
-                  sourceType: { type: 'string', enum: ['chat_media', 'owner_sticker', 'generated_media', 'url'] },
-                  sourceRef: str,
-                  note: { type: 'string', description: '1-60字单行备注，建议写清「情绪+动作+适用场景」（如：眯眼偷笑-调侃或得意时用）' },
-                  replaceId: str
-                },
-                required: ['sourceType', 'sourceRef', 'note'],
-                additionalProperties: false
+          if (creativeOpen) {
+            tools.push({
+              type: 'function',
+              function: {
+                name: 'collect_mind_sticker',
+                description: '收藏表情包副本，备注写清「情绪+动作+适用场景」。',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    sourceType: { type: 'string', enum: ['chat_media', 'owner_sticker', 'generated_media', 'url'] },
+                    sourceRef: str,
+                    note: { type: 'string', description: '1-60字单行「情绪+动作+场景」备注' },
+                    replaceId: str
+                  },
+                  required: ['sourceType', 'sourceRef', 'note'],
+                  additionalProperties: false
+                }
               }
-            }
-          })
-          if (mindStickerCount > 0) {
-            tools.push(
-              {
+            })
+            if (mindStickerCount > 0) {
+              tools.push({
                 type: 'function',
                 function: {
                   name: 'manage_mind_sticker',
-                  description: '删除自己的表情收藏或修改备注。',
+                  description: '删除表情收藏或改备注。',
                   parameters: {
                     type: 'object',
                     properties: {
@@ -889,30 +946,32 @@ export class DirectChatEngine {
                     additionalProperties: false
                   }
                 }
-              },
-              {
-                type: 'function',
-                function: {
-                  name: 'send_mind_sticker',
-                  description: '本轮发送一张自己收藏的表情包。',
-                  parameters: {
-                    type: 'object',
-                    properties: { stickerId: str },
-                    required: ['stickerId'],
-                    additionalProperties: false
-                  }
+              })
+            }
+          }
+          if (mindStickerCount > 0) {
+            tools.push({
+              type: 'function',
+              function: {
+                name: 'send_mind_sticker',
+                description: '发送一张自己收藏的表情包。',
+                parameters: {
+                  type: 'object',
+                  properties: { stickerId: str },
+                  required: ['stickerId'],
+                  additionalProperties: false
                 }
               }
-            )
+            })
           }
         }
 
-        if (assets && (hasChatImages || hasGeneratedImages) && !isSelfAwakening) {
+        if (creativeOpen && assets && (hasChatImages || hasGeneratedImages) && !isSelfAwakening) {
           tools.push({
             type: 'function',
             function: {
               name: 'archive_memory_image',
-              description: '将一张聊天图片或自画生成图永久留档为参考图。',
+              description: '将聊天图或自画图永久留档为参考图。',
               parameters: {
                 type: 'object',
                 properties: {
@@ -931,7 +990,7 @@ export class DirectChatEngine {
             type: 'function',
             function: {
               name: 'view_memory_image',
-              description: '查看长期记忆中留存的参考图或近期自画图（传入本轮 refpic_ 代号或先用 recall_cognition 查编号）。',
+              description: '查看记忆参考图或近期自画图（传 refpic_ 代号）。',
               parameters: {
                 type: 'object',
                 properties: { assetId: { type: 'string' } },
@@ -946,7 +1005,7 @@ export class DirectChatEngine {
             type: 'function',
             function: {
               name: 'view_chat_image',
-              description: '查看近期聊天图片。不传 id 列出近期图片，传 id 查看原图。',
+              description: '查看近期聊天图（不传 id 列清单，传 id 看原图）。',
               parameters: {
                 type: 'object',
                 properties: { id: { type: 'string' } },
@@ -961,7 +1020,7 @@ export class DirectChatEngine {
               type: 'function',
               function: {
                 name: 'list_my_devices',
-                description: '列出 YZ 已绑定的桌面设备（名称、系统、在线状态、是否允许只读看屏、当前前台应用）。',
+                description: '列出 YZ 已绑定的桌面设备及在线/前台状态。',
                 parameters: { type: 'object', properties: {}, additionalProperties: false }
               }
             },
@@ -969,12 +1028,12 @@ export class DirectChatEngine {
               type: 'function',
               function: {
                 name: 'view_device_screen',
-                description: '按需只读查看 YZ 指定在线桌面设备的当前屏幕画面（阅后即焚，受设备端总开关与隐私黑名单保护）。仅在 YZ 主动需要你看电脑屏幕时调用。',
+                description: '按需只读查看 YZ 在线电脑当前屏幕（阅后即焚，受黑名单保护；仅在对方需要时调用）。',
                 parameters: {
                   type: 'object',
                   properties: {
-                    device: { type: 'string', description: '可选：设备名称或系统（如 Mac、Windows）；仅有一台在线设备时可省略' },
-                    reason: { type: 'string', description: '简短说明本次查看原因（将实时提示在对方设备上）' }
+                    device: { type: 'string', description: '可选：设备名或 Mac/Windows' },
+                    reason: { type: 'string', description: '查看原因（会提示在对方设备上）' }
                   },
                   required: ['reason'],
                   additionalProperties: false
@@ -983,7 +1042,7 @@ export class DirectChatEngine {
             }
           )
         }
-        if (this.deps.imageGen && !isSelfAwakening && !startedImageJob) {
+        if (creativeOpen && this.deps.imageGen && !isSelfAwakening && !startedImageJob) {
           tools.push(generateImageTool())
           if (stickerTools) tools.push(createStickerTool())
         }
@@ -1214,15 +1273,21 @@ export class DirectChatEngine {
             !stagedStickerId &&
             claimsImageDelivery(text)
           ) {
+            activeToolsets.add(CREATIVE_DRAWER_NAME)
+            touchedToolsets.add(CREATIVE_DRAWER_NAME)
             guardError = '你尚未调用 deliver_image 绑定图片或 generate_image 提交生图。请先调用对应工具，否则不要声称图片已发给对方。'
           }
           if (!guardError && !isSelfAwakening && stickerTools && !stagedStickerId && claimsStickerDelivery(text)) {
             guardError = '你尚未调用 send_mind_sticker 发送表情包。请先调用工具，否则不要声称已发表情包。'
           }
           if (!guardError && !isSelfAwakening && archived.size === 0 && claimsPermanentImage(text)) {
+            activeToolsets.add(CREATIVE_DRAWER_NAME)
+            touchedToolsets.add(CREATIVE_DRAWER_NAME)
             guardError = '你尚未调用 archive_memory_image 完成永久留档。若要永久保存请先调用该工具，否则请据实回复不要声称已永久保存。'
           }
           if (!guardError && !isSelfAwakening && !avatarUpdated && claimsAvatarChange(text)) {
+            activeToolsets.add(CREATIVE_DRAWER_NAME)
+            touchedToolsets.add(CREATIVE_DRAWER_NAME)
             guardError = '你尚未调用 set_avatar 完成头像更新。请先调用 set_avatar，否则不要声称已经换好头像。'
           }
 
@@ -1288,8 +1353,16 @@ export class DirectChatEngine {
             }
 
             if (name === 'open_toolset') {
-              const target = String(args.toolset ?? args.name ?? '').trim()
-              if (!this.store.hasToolset(target)) {
+              const target = String(args['名称'] ?? args.toolset ?? args.name ?? '').trim()
+              if (target === CREATIVE_DRAWER_NAME && hasCreativeTools) {
+                activeToolsets.add(CREATIVE_DRAWER_NAME)
+                touchedToolsets.add(CREATIVE_DRAWER_NAME)
+                result = {
+                  ok: true,
+                  opened: CREATIVE_DRAWER_NAME,
+                  tools: ['generate_image', 'create_sticker', 'set_avatar', 'collect_mind_sticker', 'manage_mind_sticker', 'archive_memory_image']
+                }
+              } else if (!this.store.hasToolset(target)) {
                 result = { ok: false, message: `未知工具集「${target}」` }
                 failed = true
               } else {

@@ -66,6 +66,8 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
   await new Promise((r) => modelServer.listen(0, '127.0.0.1', r))
   const modelPort = modelServer.address().port
 
+  const prevStickers = process.env.FAMILA_STICKERS
+  process.env.FAMILA_STICKERS = '1'
   const rt = await startHdsiRuntime(
     {
       dataDirectory: tmpDir,
@@ -78,7 +80,11 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
       userPortrait: false,
       selfPersona: false,
       exploration: false,
-      selfAwakening: true
+      selfAwakening: true,
+      imageGen: {
+        config: { provider: 'openai', apiKey: 'test' },
+        provider: async () => ({ buffer: jpegBuf, mime: 'image/jpeg', model: 'mock-img' })
+      }
     }
   )
 
@@ -204,6 +210,67 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
     assert.equal(cap2.status, 'blocked_blacklist')
     assert.equal(cap2.buffer, undefined)
 
+    // 5.5 Ordinary chat keeps remote screen tools resident while folding heavy creative tools into 形象与创作 drawer
+    observedModelBodies.length = 0
+    await rt.directEngine.runBatch({
+      id: 'batch-ordinary-chat-tools',
+      events: [
+        {
+          id: 'ev-ordinary-chat-tools',
+          eventId: 'ev-ordinary-chat-tools',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '早安，刚泡完咖啡准备开始干活' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-ordinary-chat-tools'
+        }
+      ],
+      anchorId: 'ev-ordinary-chat-tools',
+      recovering: false
+    })
+    const ordinaryTools = observedModelBodies[0]?.tools || []
+    const ordinaryToolNames = ordinaryTools.map((t) => t.function?.name)
+    assert.equal(ordinaryToolNames.includes('list_my_devices'), true)
+    assert.equal(ordinaryToolNames.includes('view_device_screen'), true)
+    assert.equal(ordinaryToolNames.includes('generate_image'), false)
+    assert.equal(ordinaryToolNames.includes('create_sticker'), false)
+    assert.equal(ordinaryToolNames.includes('set_avatar'), false)
+    assert.equal(ordinaryToolNames.includes('collect_mind_sticker'), false)
+    assert.equal(ordinaryToolNames.includes('manage_mind_sticker'), false)
+    assert.equal(ordinaryToolNames.includes('archive_memory_image'), false)
+    const openToolsetDecl = ordinaryTools.find((t) => t.function?.name === 'open_toolset')
+    assert.ok(openToolsetDecl, 'expected open_toolset to be available')
+    assert.ok(openToolsetDecl.function?.parameters?.properties?.['名称']?.enum?.includes('形象与创作'))
+
+    // Creative intent auto-preopens 形象与创作 drawer on round 0
+    observedModelBodies.length = 0
+    await rt.directEngine.runBatch({
+      id: 'batch-creative-chat-tools',
+      events: [
+        {
+          id: 'ev-creative-chat-tools',
+          eventId: 'ev-creative-chat-tools',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '帮自己画个新头像或者收藏一张表情包吧' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-creative-chat-tools'
+        }
+      ],
+      anchorId: 'ev-creative-chat-tools',
+      recovering: false
+    })
+    const creativeToolNames = (observedModelBodies[0]?.tools || []).map((t) => t.function?.name)
+    assert.equal(creativeToolNames.includes('generate_image'), true)
+    assert.equal(creativeToolNames.includes('create_sticker'), true)
+    assert.equal(creativeToolNames.includes('collect_mind_sticker'), true)
+    assert.equal(creativeToolNames.includes('list_my_devices'), true)
+    assert.equal(creativeToolNames.includes('view_device_screen'), true)
+
     // 6. Self-awakening must NEVER see view_device_screen tool
     observedModelBodies.length = 0
     await rt.directEngine.runBatch({
@@ -249,6 +316,8 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
     })
     assert.equal(afterRevokePoll.status, 401)
   } finally {
+    if (prevStickers === undefined) delete process.env.FAMILA_STICKERS
+    else process.env.FAMILA_STICKERS = prevStickers
     await app.close()
     await rt.close()
     await new Promise((r) => modelServer.close(r))
