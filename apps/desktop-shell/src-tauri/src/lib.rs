@@ -1,6 +1,8 @@
+mod local_codex;
 mod remote_screen;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use local_codex::{LocalCodexManager, LocalCodexStatus};
 use remote_screen::{spawn_remote_screen_worker, RemoteScreenManager, RemoteScreenStatus};
 use serde::Serialize;
 use std::fs::{self, File};
@@ -11,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -509,6 +511,101 @@ fn set_remote_screen_enabled(
 }
 
 #[tauri::command]
+fn get_local_codex_status(
+    window: WebviewWindow,
+    codex: State<'_, Arc<LocalCodexManager>>,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    Ok(codex.status())
+}
+
+#[tauri::command]
+fn set_local_codex_enabled(
+    window: WebviewWindow,
+    app: AppHandle,
+    codex: State<'_, Arc<LocalCodexManager>>,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    enabled: bool,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    let status = codex.set_enabled(enabled);
+    remote.wake_worker();
+    let _ = app.emit("famila-local-codex-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_local_codex_write_allowed(
+    window: WebviewWindow,
+    app: AppHandle,
+    codex: State<'_, Arc<LocalCodexManager>>,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    allowed: bool,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    let status = codex.set_write_allowed(allowed);
+    remote.wake_worker();
+    let _ = app.emit("famila-local-codex-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn pick_local_codex_workspace(
+    window: WebviewWindow,
+    app: AppHandle,
+    codex: State<'_, Arc<LocalCodexManager>>,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("选择允许 Famila 本地 Codex 操作的项目文件夹")
+        .pick_folder(move |folder| {
+            let _ = tx.send(folder);
+        });
+    let picked = rx.await.map_err(|_| "目录选择已取消".to_string())?;
+    let Some(fp) = picked else {
+        return Ok(codex.status());
+    };
+    let path = fp.into_path().map_err(|e| format!("无法读取目录路径：{e}"))?;
+    let (_alias, status) = codex.add_workspace_path(&path)?;
+    remote.wake_worker();
+    let _ = app.emit("famila-local-codex-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+fn remove_local_codex_workspace(
+    window: WebviewWindow,
+    app: AppHandle,
+    codex: State<'_, Arc<LocalCodexManager>>,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    alias: String,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    let status = codex.remove_workspace(&alias);
+    remote.wake_worker();
+    let _ = app.emit("famila-local-codex-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+fn cancel_local_codex_job(
+    window: WebviewWindow,
+    app: AppHandle,
+    codex: State<'_, Arc<LocalCodexManager>>,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+) -> Result<LocalCodexStatus, String> {
+    assert_trusted_window(&window)?;
+    let _ = codex.cancel_active_job(None);
+    remote.wake_worker();
+    let status = codex.status();
+    let _ = app.emit("famila-local-codex-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
 fn reload_window(window: WebviewWindow, _hard: Option<bool>) -> Result<(), String> {
     assert_trusted_window(&window)?;
     reload_webview_from_origin(&window)
@@ -694,10 +791,12 @@ async fn pick_local_files(window: WebviewWindow, app: AppHandle) -> Result<Vec<L
 pub fn run() {
     let shared_state = Arc::new(DesktopState::default());
     let remote_manager = Arc::new(RemoteScreenManager::new());
+    let codex_manager = Arc::new(LocalCodexManager::new());
 
     tauri::Builder::default()
         .manage(Arc::clone(&shared_state))
         .manage(Arc::clone(&remote_manager))
+        .manage(Arc::clone(&codex_manager))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -771,9 +870,14 @@ pub fn run() {
                 app.set_menu(app_menu)?;
             }
 
-            // Initialize remote read-only screen manager & start background poll daemon.
+            // Initialize remote screen & local Codex managers and start background poll daemon.
             remote_manager.init_from_app(app.handle());
-            spawn_remote_screen_worker(app.handle().clone(), Arc::clone(&remote_manager));
+            codex_manager.init_from_app(app.handle());
+            spawn_remote_screen_worker(
+                app.handle().clone(),
+                Arc::clone(&remote_manager),
+                Arc::clone(&codex_manager),
+            );
 
             // System Tray / Menu Bar
             let remote_label = if remote_manager.is_enabled() {
@@ -781,15 +885,53 @@ pub fn run() {
             } else {
                 "○ 远端只读看屏：已暂停"
             };
+            let codex_toggle_label = if codex_manager.is_enabled() {
+                "✓ 远端本地 Codex：已开启"
+            } else {
+                "○ 远端本地 Codex：已暂停"
+            };
+            let codex_mode_label = if codex_manager.is_write_allowed() {
+                "✎ 权限：允许改代码 (workspace-write)"
+            } else {
+                "👁 权限：仅只读分析 (read-only)"
+            };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
             let remote_item_for_cb = remote_item.clone();
+
+            let codex_toggle_item = MenuItem::with_id(app, "codex_toggle", codex_toggle_label, true, None::<&str>)?;
+            let codex_toggle_for_cb = codex_toggle_item.clone();
+            let codex_toggle_for_add = codex_toggle_item.clone();
+            let codex_mode_item = MenuItem::with_id(app, "codex_mode", codex_mode_label, true, None::<&str>)?;
+            let codex_mode_for_cb = codex_mode_item.clone();
+            let codex_add_ws_item = MenuItem::with_id(app, "codex_add_ws", "＋ 添加白名单项目目录…", true, None::<&str>)?;
+            let codex_clear_ws_item = MenuItem::with_id(app, "codex_clear_ws", "✕ 清空白名单项目目录", true, None::<&str>)?;
+            let codex_cancel_item = MenuItem::with_id(app, "codex_cancel", "■ 停止当前本地 Codex 任务", true, None::<&str>)?;
+            let codex_submenu = SubmenuBuilder::new(app, "本地 Codex 桥接")
+                .item(&codex_toggle_item)
+                .item(&codex_mode_item)
+                .separator()
+                .item(&codex_add_ws_item)
+                .item(&codex_clear_ws_item)
+                .separator()
+                .item(&codex_cancel_item)
+                .build()?;
+
             let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "update", "检查桌面端更新", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &reload_item, &remote_item, &shot_item, &pin_item, &update_item, &quit_item])?;
+            let menu = MenuBuilder::new(app)
+                .item(&show_item)
+                .item(&reload_item)
+                .item(&remote_item)
+                .item(&codex_submenu)
+                .item(&shot_item)
+                .item(&pin_item)
+                .item(&update_item)
+                .item(&quit_item)
+                .build()?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -810,6 +952,97 @@ pub fn run() {
                             "○ 远端只读看屏：已暂停"
                         });
                         let _ = app.emit("famila-remote-screen-changed", status);
+                    }
+                    "codex_toggle" => {
+                        let codex = app.state::<Arc<LocalCodexManager>>();
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let next = !codex.is_enabled();
+                        let status = codex.set_enabled(next);
+                        remote.wake_worker();
+                        let _ = codex_toggle_for_cb.set_text(if next {
+                            "✓ 远端本地 Codex：已开启"
+                        } else {
+                            "○ 远端本地 Codex：已暂停"
+                        });
+                        let _ = app.emit("famila-local-codex-changed", status);
+                    }
+                    "codex_mode" => {
+                        let codex = app.state::<Arc<LocalCodexManager>>();
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let next = !codex.is_write_allowed();
+                        let status = codex.set_write_allowed(next);
+                        remote.wake_worker();
+                        let _ = codex_mode_for_cb.set_text(if next {
+                            "✎ 权限：允许改代码 (workspace-write)"
+                        } else {
+                            "👁 权限：仅只读分析 (read-only)"
+                        });
+                        let _ = app.emit("famila-local-codex-changed", status);
+                    }
+                    "codex_add_ws" => {
+                        let app_handle = app.clone();
+                        let toggle_item = codex_toggle_for_add.clone();
+                        app.dialog()
+                            .file()
+                            .set_title("选择允许 Famila 本地 Codex 操作的项目文件夹")
+                            .pick_folder(move |folder| {
+                                let Some(fp) = folder else { return };
+                                let Ok(path) = fp.into_path() else { return };
+                                let codex = app_handle.state::<Arc<LocalCodexManager>>();
+                                let remote = app_handle.state::<Arc<RemoteScreenManager>>();
+                                match codex.add_workspace_path(&path) {
+                                    Ok((alias, status)) => {
+                                        remote.wake_worker();
+                                        let _ = toggle_item.set_text("✓ 远端本地 Codex：已开启");
+                                        let _ = app_handle.emit("famila-local-codex-changed", status);
+                                        let _ = app_handle
+                                            .notification()
+                                            .builder()
+                                            .title("已添加本地 Codex 白名单项目")
+                                            .body(format!("别名「{alias}」已登记并同步给 Famila"))
+                                            .show();
+                                    }
+                                    Err(err) => {
+                                        let _ = app_handle
+                                            .notification()
+                                            .builder()
+                                            .title("添加白名单项目失败")
+                                            .body(err)
+                                            .show();
+                                    }
+                                }
+                            });
+                    }
+                    "codex_clear_ws" => {
+                        let codex = app.state::<Arc<LocalCodexManager>>();
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let status = codex.clear_workspaces();
+                        remote.wake_worker();
+                        let _ = app.emit("famila-local-codex-changed", status);
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("已清空白名单项目")
+                            .body("Famila 将无法在本机启动新的 Codex 项目任务。")
+                            .show();
+                    }
+                    "codex_cancel" => {
+                        let codex = app.state::<Arc<LocalCodexManager>>();
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let cancelled = codex.cancel_active_job(None);
+                        remote.wake_worker();
+                        let _ = app.emit("famila-local-codex-changed", codex.status());
+                        let body = if cancelled.is_some() {
+                            "已发送终止信号并停止当前本地 Codex 任务。"
+                        } else {
+                            "当前没有正在运行的本地 Codex 任务。"
+                        };
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("本地 Codex 停止控制")
+                            .body(body)
+                            .show();
                     }
                     "shot" => {
                         let _ = app.emit("famila-quick-screenshot", ());
@@ -909,7 +1142,13 @@ pub fn run() {
             reload_window,
             get_remote_screen_status,
             configure_remote_screen,
-            set_remote_screen_enabled
+            set_remote_screen_enabled,
+            get_local_codex_status,
+            set_local_codex_enabled,
+            set_local_codex_write_allowed,
+            pick_local_codex_workspace,
+            remove_local_codex_workspace,
+            cancel_local_codex_job
         ])
         .run(tauri::generate_context!())
         .expect("error while running Famila desktop shell");

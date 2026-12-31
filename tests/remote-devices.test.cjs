@@ -324,3 +324,355 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('RemoteDeviceHub: Local Codex Bridge sync, whitelist/mode enforcement, dispatch/event/cancel, session read, and DirectChatEngine tools', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-local-codex-'))
+  const observedModelBodies = []
+  let scriptedStep = 0
+
+  const modelServer = http.createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    observedModelBodies.push(body)
+    const msgs = body.messages || []
+    const last = msgs[msgs.length - 1]
+    const lastText = typeof last?.content === 'string' ? last.content : ''
+
+    if (lastText.includes('让本地 codex 帮我检查项目结构')) {
+      scriptedStep++
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_list_codex',
+                    type: 'function',
+                    function: { name: 'list_local_codex', arguments: '{}' }
+                  },
+                  {
+                    id: 'call_dispatch_write_denied',
+                    type: 'function',
+                    function: {
+                      name: 'dispatch_local_codex',
+                      arguments: JSON.stringify({
+                        device: 'Windows',
+                        workspace: 'Famila-core-Agent',
+                        mode: 'workspace-write',
+                        prompt: '直接帮我改一下 README'
+                      })
+                    }
+                  },
+                  {
+                    id: 'call_dispatch_unknown_ws',
+                    type: 'function',
+                    function: {
+                      name: 'dispatch_local_codex',
+                      arguments: JSON.stringify({
+                        device: 'Windows',
+                        workspace: 'NotInWhitelist',
+                        mode: 'read-only',
+                        prompt: '看看这个目录'
+                      })
+                    }
+                  },
+                  {
+                    id: 'call_dispatch_ok',
+                    type: 'function',
+                    function: {
+                      name: 'dispatch_local_codex',
+                      arguments: JSON.stringify({
+                        device: 'Windows',
+                        workspace: 'Famila-core-Agent',
+                        mode: 'read-only',
+                        prompt: '检查一下项目目录结构'
+                      })
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        })
+      )
+      return
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已经派发给你的 Windows 本地 Codex 在后台只读检查了。' } }]
+      })
+    )
+  })
+  await new Promise((r) => modelServer.listen(0, '127.0.0.1', r))
+  const modelPort = modelServer.address().port
+
+  const rt = await startHdsiRuntime(
+    {
+      dataDirectory: tmpDir,
+      model: { baseURL: `http://127.0.0.1:${modelPort}/v1`, modelKey: 'k', model: 'gemini-4-hydrogen', vendor: 'google' }
+    },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: false,
+      exploration: false,
+      selfAwakening: true
+    }
+  )
+
+  const app = createFamilaServer(rt, { token: 'core-secret-token' })
+  await app.listen({ host: '127.0.0.1', port: 0 })
+  const baseUrl = `http://127.0.0.1:${app.server.address().port}`
+  const ownerHeaders = {
+    authorization: 'Bearer core-secret-token',
+    'x-famila-user': 'yz',
+    'x-famila-role': 'owner',
+    'content-type': 'application/json'
+  }
+
+  try {
+    // 1. Register Windows device
+    const regRes = await fetch(`${baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ deviceKey: 'win-codex-001', name: '主机 Windows', platform: 'windows', appVersion: '0.1.5' })
+    })
+    assert.equal(regRes.status, 200)
+    const regData = await regRes.json()
+    const devHeaders = { ...ownerHeaders, 'x-famila-device-token': `Bearer ${regData.deviceToken}` }
+
+    // 2. Invalid device token rejected on codex-* endpoints
+    for (const p of ['/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result']) {
+      const bad = await fetch(`${baseUrl}${p}`, {
+        method: 'POST',
+        headers: { ...ownerHeaders, 'x-famila-device-token': 'Bearer famdev_' + 'f'.repeat(48) },
+        body: JSON.stringify({})
+      })
+      assert.equal(bad.status, 401, `expected 401 for ${p}`)
+    }
+
+    // 3. Device reports local Codex sync (read-only mode + 1 whitelisted workspace + 1 recent session)
+    const syncRes = await fetch(`${baseUrl}/api/devices/codex-sync`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        codexAvailable: true,
+        localCodexEnabled: true,
+        localCodexMode: 'read-only',
+        workspaces: [{ alias: 'Famila-core-Agent', name: 'Famila-core-Agent' }],
+        sessions: [
+          {
+            id: 'sess-win-001',
+            title: '排查风扇异常脚本',
+            updatedAt: '2027-01-01T00:10:00Z'
+          }
+        ]
+      })
+    })
+    assert.equal(syncRes.status, 200)
+
+    const ov1 = await (await fetch(`${baseUrl}/api/devices`, { headers: ownerHeaders })).json()
+    assert.equal(ov1.devices.length, 1)
+    assert.equal(ov1.devices[0].codexAvailable, true)
+    assert.equal(ov1.devices[0].localCodexEnabled, true)
+    assert.equal(ov1.devices[0].localCodexMode, 'read-only')
+    assert.equal(ov1.devices[0].effectiveCodexEnabled, true)
+    assert.equal(ov1.devices[0].codexWorkspaces.length, 1)
+    assert.equal(ov1.devices[0].codexSessions.length, 1)
+
+    // 4. DirectChatEngine exposes Local Codex tools, enforces read-only & whitelist, and accepts valid job
+    const chatRes = await rt.directEngine.runBatch({
+      id: 'batch-local-codex-1',
+      events: [
+        {
+          id: 'ev-local-codex-1',
+          eventId: 'ev-local-codex-1',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '帮我让本地 codex 帮我检查项目结构' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-local-codex-1'
+        }
+      ],
+      anchorId: 'ev-local-codex-1',
+      recovering: false
+    })
+    assert.equal(scriptedStep, 1)
+    assert.match(chatRes.bubbles[0], /本地 Codex/)
+
+    const firstToolNames = (observedModelBodies[0]?.tools || []).map((t) => t.function?.name)
+    assert.equal(firstToolNames.includes('list_local_codex'), true)
+    assert.equal(firstToolNames.includes('read_local_codex'), true)
+    assert.equal(firstToolNames.includes('dispatch_local_codex'), true)
+    assert.equal(firstToolNames.includes('cancel_local_codex'), true)
+
+    // Inspect tool results returned to model in turn 2
+    const toolMsgs = (observedModelBodies[1]?.messages || []).filter((m) => m.role === 'tool')
+    const writeDenied = JSON.parse(toolMsgs.find((m) => m.tool_call_id === 'call_dispatch_write_denied').content)
+    assert.equal(writeDenied.ok, false)
+    assert.match(writeDenied.message, /只读/)
+
+    const unknownWs = JSON.parse(toolMsgs.find((m) => m.tool_call_id === 'call_dispatch_unknown_ws').content)
+    assert.equal(unknownWs.ok, false)
+    assert.match(unknownWs.message, /白名单/)
+
+    const dispatchedOk = JSON.parse(toolMsgs.find((m) => m.tool_call_id === 'call_dispatch_ok').content)
+    assert.equal(dispatchedOk.ok, true)
+    assert.match(dispatchedOk.jobId, /^lcodex_[a-f0-9]{16}$/)
+    const jobId = dispatchedOk.jobId
+
+    // 5. Device polls queued codex_run command
+    const pollRun = await (
+      await fetch(`${baseUrl}/api/devices/poll?allow=1&version=0.1.5&waitMs=2000`, { headers: devHeaders })
+    ).json()
+    assert.equal(pollRun.ok, true)
+    assert.equal(pollRun.allowLocalCodex, true)
+    assert.equal(pollRun.command?.command, 'codex_run')
+    assert.equal(pollRun.command?.jobId, jobId)
+    assert.equal(pollRun.command?.workspaceAlias, 'Famila-core-Agent')
+    assert.equal(pollRun.command?.mode, 'read-only')
+
+    // 6. Device streams running + completed events (including secret token to verify redaction)
+    const evRun = await fetch(`${baseUrl}/api/devices/codex-event`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        jobId,
+        status: 'running',
+        progress: '正在读取 src/ 与 apps/ 目录'
+      })
+    })
+    assert.equal(evRun.status, 200)
+
+    const evDone = await fetch(`${baseUrl}/api/devices/codex-event`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        jobId,
+        status: 'completed',
+        codexSessionId: 'sess-win-002',
+        resultSummary: '检查完毕，发现可疑 key sk-proj-1234567890abcdefghij 已忽略'
+      })
+    })
+    assert.equal(evDone.status, 200)
+
+    const jobAfter = await rt.remoteDevices.getLocalCodexJob(jobId)
+    assert.equal(jobAfter?.status, 'completed')
+    assert.equal(jobAfter?.codexSessionId, 'sess-win-002')
+    assert.equal(jobAfter?.resultSummary?.includes('sk-proj-1234567890abcdefghij'), false, 'expected secret redaction')
+
+    const tasks = await rt.listTasks()
+    const matchedTask = tasks.find((t) => t.id === jobAfter?.taskId)
+    assert.ok(matchedTask, 'expected local Codex job to be tracked in TaskCoordinator')
+    assert.equal(matchedTask.status, 'completed')
+
+    // 7. Read historical local Codex session over long-poll round-trip
+    const readPollPromise = fetch(`${baseUrl}/api/devices/poll?allow=1&waitMs=5000`, { headers: devHeaders }).then((r) =>
+      r.json()
+    )
+    await new Promise((r) => setTimeout(r, 80))
+    const sessionReadPromise = rt.remoteDevices.requestCodexSessionRead('Windows', 'sess-win-001', 10)
+    const readPoll = await readPollPromise
+    assert.equal(readPoll.command?.command, 'codex_read_session')
+    assert.equal(readPoll.command?.sessionId, 'sess-win-001')
+
+    const submitSessRes = await fetch(`${baseUrl}/api/devices/codex-session-result`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        requestId: readPoll.command.requestId,
+        ok: true,
+        sessionId: 'sess-win-001',
+        title: '排查风扇异常脚本',
+        transcript: '[用户] 帮我查风扇转速，不要泄露 Bearer famdev_' + 'a'.repeat(48) + '\n\n[Codex] 已生成 PowerShell 采样脚本'
+      })
+    })
+    assert.equal(submitSessRes.status, 200)
+    const sessionData = await sessionReadPromise
+    assert.equal(sessionData.ok, true)
+    assert.match(sessionData.transcript || '', /PowerShell/)
+    assert.equal((sessionData.transcript || '').includes('famdev_' + 'a'.repeat(48)), false, 'expected device token redaction')
+
+    // 8. Cancel an active job delivers codex_cancel command
+    const start2 = await rt.remoteDevices.startLocalCodexJob({
+      deviceQuery: 'Windows',
+      workspaceAlias: 'Famila-core-Agent',
+      mode: 'read-only',
+      prompt: '执行一个长任务'
+    })
+    assert.equal(start2.ok, true)
+    const job2Id = start2.job.id
+    // Drain codex_run first
+    const pollRun2 = await (await fetch(`${baseUrl}/api/devices/poll?allow=1&waitMs=500`, { headers: devHeaders })).json()
+    assert.equal(pollRun2.command?.command, 'codex_run')
+
+    const cancelRes = await rt.remoteDevices.cancelLocalCodexJob(job2Id)
+    assert.equal(cancelRes.ok, true)
+    const pollCancel = await (await fetch(`${baseUrl}/api/devices/poll?allow=1&waitMs=500`, { headers: devHeaders })).json()
+    assert.equal(pollCancel.command?.command, 'codex_cancel')
+    assert.equal(pollCancel.command?.jobId, job2Id)
+
+    await fetch(`${baseUrl}/api/devices/codex-event`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ jobId: job2Id, status: 'cancelled', resultSummary: '已按请求停止' })
+    })
+    assert.equal((await rt.remoteDevices.getLocalCodexJob(job2Id))?.status, 'cancelled')
+
+    // 9. Server-side cloud switch allowLocalCodex=false blocks new dispatch
+    const patchRes = await fetch(`${baseUrl}/api/devices/${regData.device.id}`, {
+      method: 'PATCH',
+      headers: ownerHeaders,
+      body: JSON.stringify({ allowLocalCodex: false })
+    })
+    assert.equal(patchRes.status, 200)
+    const blockedStart = await rt.remoteDevices.startLocalCodexJob({
+      deviceQuery: 'Windows',
+      workspaceAlias: 'Famila-core-Agent',
+      mode: 'read-only',
+      prompt: '再跑一次'
+    })
+    assert.equal(blockedStart.ok, false)
+    const pollAfterDisable = await (await fetch(`${baseUrl}/api/devices/poll?allow=1&waitMs=50`, { headers: devHeaders })).json()
+    assert.equal(pollAfterDisable.allowLocalCodex, false)
+
+    // 10. Self-awakening NEVER sees Local Codex tools
+    observedModelBodies.length = 0
+    await rt.directEngine.runBatch({
+      id: 'batch-awake-no-codex',
+      events: [
+        {
+          id: 'ev-awake-no-codex',
+          eventId: 'ev-awake-no-codex',
+          type: 'user_message',
+          source: 'self_awakening',
+          payload: { seedTopic: '检查一下本地 codex', canContact: false },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-awake-no-codex'
+        }
+      ],
+      anchorId: 'ev-awake-no-codex',
+      recovering: false
+    })
+    const awakeToolNames = (observedModelBodies[0]?.tools || []).map((t) => t.function?.name)
+    assert.equal(awakeToolNames.includes('list_local_codex'), false)
+    assert.equal(awakeToolNames.includes('dispatch_local_codex'), false)
+  } finally {
+    await app.close()
+    await rt.close()
+    await new Promise((r) => modelServer.close(r))
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

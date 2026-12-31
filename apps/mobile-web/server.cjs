@@ -393,7 +393,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     const routeEarly = req.routeOptions.url
     const deviceBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+famdev_[a-f0-9]{48}$/i.test(req.headers.authorization.trim())
-    const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && routeEarly === '/api/devices/result'))
+    const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && ['/api/devices/result', '/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result'].includes(routeEarly)))
     if (!isDeviceDaemon && ['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) {
       console.warn(`[mobile] rejected ${req.method} ${req.url} origin=${String(req.headers.origin || '(none)')}`)
       return res.code(403).send()
@@ -862,6 +862,20 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       return res.code(503).send({ error: 'Device result upload failed' })
     }
   })
+  for (const codexPath of ['/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result']) {
+    app.post(codexPath, { bodyLimit: 512 * 1024 }, async (req, res) => {
+      const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+      if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
+      if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+      const ownerId = { userId: 'yz', role: 'owner' }
+      try {
+        const r = await upstream(codexPath, { method: 'POST', headers: { 'x-famila-device-token': auth }, body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(15000) }, ownerId)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      } catch {
+        return res.code(503).send({ error: 'Device Codex relay failed' })
+      }
+    })
+  }
   app.get('/api/attendance', attendanceProxy)
   app.post('/api/attendance/event', attendanceProxy)
   app.post('/api/attendance/config', attendanceProxy)

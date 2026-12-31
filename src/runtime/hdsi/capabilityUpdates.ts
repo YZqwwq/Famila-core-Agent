@@ -26,7 +26,8 @@ export const KNOWN_CAPABILITY_KEYS = new Set([
   'self_persona',
   'background_work',
   'travel_planning',
-  'remote_screen'
+  'remote_screen',
+  'local_codex'
 ])
 
 export const DEFAULT_CAPABILITY_UPDATES_PATH = resolve(__dirname, '../../../resources/capability-updates.json')

@@ -64,7 +64,7 @@ export { AttendanceStore, attendanceDayKey, defaultDayTypeForKey, computeDuratio
 import { AttendanceStore } from './attendance'
 export { CharacterCardStore, type CharacterCardFields, type PersonaAnchorImage, type PersonaCardSnapshot } from './characterCard'
 import { CharacterCardStore } from './characterCard'
-export { RemoteDeviceHub, DEFAULT_PRIVACY_APPS, DEFAULT_PRIVACY_TITLE_KEYWORDS, type RemoteDeviceRecord, type PrivacyBlacklistConfig, type DeviceViewLogEntry, type RemoteScreenCaptureResult } from './remoteDevices'
+export { RemoteDeviceHub, DEFAULT_PRIVACY_APPS, DEFAULT_PRIVACY_TITLE_KEYWORDS, type RemoteDeviceRecord, type PrivacyBlacklistConfig, type DeviceViewLogEntry, type RemoteScreenCaptureResult, type LocalCodexMode, type LocalCodexJobRecord, type LocalCodexWorkspaceInfo, type LocalCodexSessionInfo, type LocalCodexSessionReadResult } from './remoteDevices'
 import { RemoteDeviceHub } from './remoteDevices'
 export { DirectChatEngine, splitNativeBubbles } from './directChatEngine'
 import { DirectChatEngine } from './directChatEngine'
@@ -511,7 +511,12 @@ export class HdsiRuntime implements AgentRuntime {
         }
         const isOwner = (this.execution.mediaUserId ?? 'yz') === 'yz'
         if (isOwner) {
-          this.remoteDevices = new RemoteDeviceHub(this.db, { owner: true, postgres: !!this.execution.databaseStage })
+          this.remoteDevices = new RemoteDeviceHub(this.db, {
+            owner: true,
+            postgres: !!this.execution.databaseStage,
+            tasks: this.tasks,
+            activity: this.activity
+          })
           await this.remoteDevices.initialize()
         }
         this.capabilityNotices = new CapabilityNoticeStore(this.db, isOwner, () => {
@@ -525,7 +530,10 @@ export class HdsiRuntime implements AgentRuntime {
           if (this.selfPersona) caps.add('self_persona')
           if (this.work) caps.add('background_work')
           if (actions.toolsets?.some(ts => ts.name === TRAVEL_TOOLSET_NAME)) caps.add('travel_planning')
-          if (this.remoteDevices) caps.add('remote_screen')
+          if (this.remoteDevices) {
+            caps.add('remote_screen')
+            caps.add('local_codex')
+          }
           return caps
         })
         await this.capabilityNotices.initialize()

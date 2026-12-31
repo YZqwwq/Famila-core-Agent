@@ -8,6 +8,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
 
+use crate::local_codex::{
+    handle_codex_cancel, handle_codex_read_session, post_codex_sync, spawn_codex_run, LocalCodexManager,
+};
 use crate::{capture_screen_bytes, query_frontmost_window_os, ActiveWindowInfo, TRUSTED_ORIGIN};
 
 const DEFAULT_PRIVACY_APPS: &[&str] = &[
@@ -93,11 +96,23 @@ pub struct RemoteScreenStatus {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PollCommand {
-    command: String,
-    request_id: String,
+pub(crate) struct PollCommand {
+    pub command: String,
+    pub request_id: String,
     #[serde(default)]
-    reason: String,
+    pub reason: String,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub workspace_alias: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub max_messages: usize,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +122,8 @@ struct PollResponse {
     device_name: String,
     #[serde(default)]
     allow_remote_view: Option<bool>,
+    #[serde(default)]
+    allow_local_codex: Option<bool>,
     #[serde(default)]
     privacy: Option<PrivacyBlacklist>,
     #[serde(default)]
@@ -348,6 +365,10 @@ impl RemoteScreenManager {
             .unwrap_or(true)
     }
 
+    pub fn wake_worker(&self) {
+        self.wake.notify_one();
+    }
+
     fn update_from_poll(&self, resp: &PollResponse) {
         if let Some(ref p) = resp.privacy {
             if let Ok(mut guard) = self.privacy.lock() {
@@ -376,7 +397,11 @@ impl RemoteScreenManager {
     }
 }
 
-pub fn spawn_remote_screen_worker(app: AppHandle, manager: Arc<RemoteScreenManager>) {
+pub fn spawn_remote_screen_worker(
+    app: AppHandle,
+    manager: Arc<RemoteScreenManager>,
+    codex: Arc<LocalCodexManager>,
+) {
     tauri::async_runtime::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(38))
@@ -387,6 +412,7 @@ pub fn spawn_remote_screen_worker(app: AppHandle, manager: Arc<RemoteScreenManag
         };
 
         let mut backoff_secs: u64 = 2;
+        let mut poll_cycles: u64 = 0;
 
         loop {
             let cfg = match manager.config.lock() {
@@ -398,6 +424,11 @@ pub fn spawn_remote_screen_worker(app: AppHandle, manager: Arc<RemoteScreenManag
                 let _ = tokio::time::timeout(Duration::from_secs(15), manager.wake.notified()).await;
                 continue;
             }
+
+            if poll_cycles % 4 == 0 || codex.take_sync_dirty() {
+                post_codex_sync(&client, &cfg.device_token, &codex).await;
+            }
+            poll_cycles = poll_cycles.wrapping_add(1);
 
             // Query current frontmost window (blocking OS call offloaded to spawn_blocking).
             let front = tokio::task::spawn_blocking(query_frontmost_window_os)
@@ -446,16 +477,42 @@ pub fn spawn_remote_screen_worker(app: AppHandle, manager: Arc<RemoteScreenManag
                     if let Ok(body) = resp.json::<PollResponse>().await {
                         manager.update_from_poll(&body);
                         if let Some(cmd) = body.command {
-                            if cmd.command == "capture_screen" {
-                                handle_capture_command(
-                                    &app,
-                                    &client,
-                                    &manager,
-                                    &cfg.device_token,
-                                    cmd,
-                                    body.allow_remote_view.unwrap_or(true),
-                                )
-                                .await;
+                            match cmd.command.as_str() {
+                                "capture_screen" => {
+                                    handle_capture_command(
+                                        &app,
+                                        &client,
+                                        &manager,
+                                        &cfg.device_token,
+                                        cmd,
+                                        body.allow_remote_view.unwrap_or(true),
+                                    )
+                                    .await;
+                                }
+                                "codex_run" => {
+                                    spawn_codex_run(
+                                        app.clone(),
+                                        client.clone(),
+                                        Arc::clone(&codex),
+                                        cfg.device_token.clone(),
+                                        cmd,
+                                        body.allow_local_codex.unwrap_or(true),
+                                    );
+                                }
+                                "codex_cancel" => {
+                                    handle_codex_cancel(&app, &client, &codex, &cfg.device_token, cmd).await;
+                                }
+                                "codex_read_session" => {
+                                    handle_codex_read_session(
+                                        &client,
+                                        &codex,
+                                        &cfg.device_token,
+                                        cmd,
+                                        body.allow_local_codex.unwrap_or(true),
+                                    )
+                                    .await;
+                                }
+                                _ => {}
                             }
                         }
                     }

@@ -13,5 +13,11 @@ commands.allow = [
   "reload_window",
   "get_remote_screen_status",
   "configure_remote_screen",
-  "set_remote_screen_enabled"
+  "set_remote_screen_enabled",
+  "get_local_codex_status",
+  "set_local_codex_enabled",
+  "set_local_codex_write_allowed",
+  "pick_local_codex_workspace",
+  "remove_local_codex_workspace",
+  "cancel_local_codex_job"
 ]

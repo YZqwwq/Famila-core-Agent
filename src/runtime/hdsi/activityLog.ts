@@ -32,7 +32,7 @@ const bjTime = (ms: number) => new Date(ms).toLocaleString('sv-SE', { timeZone: 
 
 export function redactText(text: string) {
   return text
-    .replace(/(?:sk-[\w-]{12,}|Bearer\s+[^\s"',}]+|AIza[\w-]{30,}|postgres(?:ql)?:\/\/[^\s"']+)/gi, '[redacted]')
+    .replace(/(?:sk-[\w-]{12,}|famdev_[a-f0-9]{24,}|Bearer\s+[^\s"',}]+|AIza[\w-]{30,}|postgres(?:ql)?:\/\/[^\s"']+)/gi, '[redacted]')
     .replace(/(["']?(?:[\w.-]*_)?(?:api[-_]?key|password|passwd|secret|token|accessToken|refreshToken|clientSecret|authorization|密钥|密码)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"?|'[^']*'?|[^\s,;，}]+)/gi, '$1[redacted]')
 }
 

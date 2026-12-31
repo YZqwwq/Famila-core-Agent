@@ -37,6 +37,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     devices: [],
     privacy: { enabled: true, apps: [], titleKeywords: [] },
     logs: [],
+    codexJobs: [],
     editingDeviceId: null,
     renameDraft: '',
     privacyExpanded: false,
@@ -75,6 +76,23 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     }
   }
 
+  const fmtCodexStatus = (st) => {
+    switch (st) {
+      case 'queued':
+        return { label: '排队中', cls: 'fm-sub' }
+      case 'dispatched':
+      case 'running':
+        return { label: '执行中', cls: 'fm-amber' }
+      case 'completed':
+        return { label: '已完成', cls: 'fm-green' }
+      case 'cancelling':
+      case 'cancelled':
+        return { label: '已停止', cls: 'fm-sub' }
+      default:
+        return { label: st || '失败', cls: 'fm-red' }
+    }
+  }
+
   const parseListText = (text) =>
     String(text || '')
       .split(/[\n,，、;；]+/)
@@ -91,6 +109,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       state.devices = Array.isArray(data?.devices) ? data.devices : []
       state.privacy = data?.privacy || { enabled: true, apps: [], titleKeywords: [] }
       state.logs = Array.isArray(data?.logs) ? data.logs : []
+      state.codexJobs = Array.isArray(data?.codexJobs) ? data.codexJobs : []
       if (!state.privacyExpanded) {
         state.appsDraft = (state.privacy.apps || []).join('\n')
         state.keywordsDraft = (state.privacy.titleKeywords || []).join('\n')
@@ -128,11 +147,19 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
             const nameBlock = isRenaming
               ? `<div class="fm-pair"><input type="text" maxlength="40" class="dev-rename-input" data-id="${esc(d.id)}" value="${esc(state.renameDraft)}" aria-label="设备名称"><button type="button" class="fm-btn" data-dev-act="rename-save" data-id="${esc(d.id)}">保存</button><button type="button" class="fm-btn" data-dev-act="rename-cancel">取消</button></div>`
               : `<div class="fm-pair"><strong>${esc(d.name)}</strong><span class="${dotCls}">● ${onlineText}</span></div>`
+            const wsList = Array.isArray(d.codexWorkspaces) && d.codexWorkspaces.length
+              ? d.codexWorkspaces.map((w) => w.alias).join('、')
+              : '未登记项目'
+            const codexLine = d.codexAvailable
+              ? `本地 Codex：${d.effectiveCodexEnabled ? `已就绪（${d.localCodexMode === 'workspace-write' ? '允许改代码' : '仅只读'}）` : (!d.allowLocalCodex ? '云端已暂停' : '本机托盘未开启')} · 项目：${wsList}${d.codexRunningJobId ? ' · 执行中' : ''}`
+              : '本地 Codex：未检测到 codex 程序（升级桌面端至 v0.1.6+ 并配置托盘菜单）'
             return `<div class="fm-rule">
               ${nameBlock}
               <p class="fm-sub">${esc(fmtPlatform(d.platform))}${verLine} · ${esc(fmtSeen(d.lastSeenAt))}${appLine}${esc(localNote)}</p>
+              <p class="fm-sub">${esc(codexLine)}</p>
               <div class="fm-actions-row">
                 <button type="button" class="fm-btn" data-dev-act="toggle" data-id="${esc(d.id)}" data-next="${d.allowRemoteView ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteView ? '暂停远端看屏' : '恢复远端看屏'}</button>
+                <button type="button" class="fm-btn" data-dev-act="toggle-codex" data-id="${esc(d.id)}" data-next="${d.allowLocalCodex ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowLocalCodex ? '暂停本地 Codex' : '恢复本地 Codex'}</button>
                 <button type="button" class="fm-btn" data-dev-act="rename-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>改名</button>
                 <button type="button" class="fm-btn fm-danger-btn" data-dev-act="revoke" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>移除授权</button>
               </div>
@@ -165,6 +192,23 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
           <button type="button" class="fm-btn" data-dev-act="privacy-open">编辑名单</button>
         </div>`
 
+    const codexJobRows = (state.codexJobs || []).length
+      ? state.codexJobs
+          .slice(0, 12)
+          .map((j) => {
+            const st = fmtCodexStatus(j.status)
+            const timeText = j.updatedAt ? `${formatDayKey(j.updatedAt).slice(5)} ${formatClock(j.updatedAt)}` : ''
+            const modeLabel = j.mode === 'workspace-write' ? '改代码' : '只读'
+            const wsLabel = j.workspaceAlias ? ` · ${j.workspaceAlias}` : ''
+            const detail = j.resultSummary || j.progress || j.prompt || ''
+            return `<div class="fm-rule">
+              <div class="fm-pair"><span>${esc(j.deviceName || '桌面设备')}${esc(wsLabel)} · ${esc(modeLabel)}</span><span class="${st.cls}">${esc(st.label)}</span></div>
+              <p class="fm-sub">${esc(timeText)}${detail ? ` · ${esc(detail.slice(0, 140))}` : ''}</p>
+            </div>`
+          })
+          .join('')
+      : '<div class="fm-rule"><p class="fm-sub">暂无本地 Codex 委派记录</p></div>'
+
     const logRows = state.logs.length
       ? state.logs
           .map((l) => {
@@ -183,11 +227,13 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       <h2 class="fm-group">我的设备（在线 ${onlineCount} / ${state.devices.length}）</h2>
       <div class="fm-sect">
         <div class="fm-rule fm-pair">
-          <span class="fm-sub">仅支持按需只读看屏，阅后即焚不落盘；不含任何键鼠远控能力。</span>
+          <span class="fm-sub">支持按需只读看屏（阅后即焚不落盘）与白名单本地 Codex 委派；不含任何键鼠远控能力。</span>
           <button type="button" class="fm-btn" data-dev-act="refresh"${state.busy ? ' disabled' : ''}>刷新</button>
         </div>
         ${deviceRows}
       </div>
+      <h2 class="fm-group">近期本地 Codex 任务</h2>
+      <div class="fm-sect">${codexJobRows}</div>
       <h2 class="fm-group">隐私保护黑名单</h2>
       <div class="fm-sect">
         <div class="fm-rule fm-pair">
@@ -261,6 +307,26 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
           body: JSON.stringify({ allowRemoteView })
         })
         state.notice = allowRemoteView ? '已恢复该设备的远端只读看屏' : '已暂停该设备的远端只读看屏'
+        await load(true)
+      } catch (err) {
+        state.error = err?.message || '更新失败'
+      } finally {
+        state.busy = false
+        render()
+      }
+      return
+    }
+    if (act === 'toggle-codex') {
+      const id = btn.dataset.id
+      const allowLocalCodex = btn.dataset.next === '1'
+      state.busy = true
+      render()
+      try {
+        await api('/api/devices/' + encodeURIComponent(id), {
+          method: 'POST',
+          body: JSON.stringify({ allowLocalCodex })
+        })
+        state.notice = allowLocalCodex ? '已恢复该设备的远端本地 Codex 权限' : '已暂停该设备的远端本地 Codex 权限'
         await load(true)
       } catch (err) {
         state.error = err?.message || '更新失败'

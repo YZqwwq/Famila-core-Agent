@@ -2539,6 +2539,11 @@ if (byId('compose')) (() => {
         const on = Boolean(event?.payload?.allowRemoteView)
         showToast(on ? '远端只读看屏：已开启' : '远端只读看屏：已暂停', 2600)
       })
+      void listen('famila-local-codex-changed', event => {
+        const p = event?.payload || {}
+        const modeText = p.writeAllowed ? '允许改代码' : '仅只读'
+        showToast(p.enabled ? `本地 Codex：已开启（${modeText}）` : '本地 Codex：已暂停', 2600)
+      })
       void listen('famila-remote-screen-revoked', () => {
         showToast('该设备的远端看屏授权已移除', 3500)
       })

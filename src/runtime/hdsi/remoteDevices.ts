@@ -1,7 +1,40 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { HdsiDatabase } from './hdsiDatabase'
+import type { TaskCoordinator } from '../tasks/taskCoordinator'
+import { redactText, type ActivityLog } from './activityLog'
 
 export type DevicePlatform = 'macos' | 'windows' | 'linux' | 'android' | 'unknown'
+export type LocalCodexMode = 'read-only' | 'workspace-write'
+export type LocalCodexJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface LocalCodexWorkspaceInfo {
+  alias: string
+  name: string
+}
+
+export interface LocalCodexSessionInfo {
+  id: string
+  title: string
+  updatedAt: string
+}
+
+export interface LocalCodexJobRecord {
+  id: string
+  deviceId: string
+  deviceName: string
+  workspaceAlias: string
+  sessionId: string
+  mode: LocalCodexMode
+  prompt: string
+  status: LocalCodexJobStatus
+  progress: string
+  resultSummary: string
+  codexSessionId: string
+  requestId: string
+  taskId: string
+  createdAt: number
+  updatedAt: number
+}
 
 export interface PrivacyBlacklistConfig {
   enabled: boolean
@@ -18,6 +51,13 @@ export interface RemoteDeviceRecord {
   appVersion: string
   allowRemoteView: boolean
   localViewEnabled: boolean
+  allowLocalCodex: boolean
+  localCodexEnabled: boolean
+  localCodexMode: LocalCodexMode
+  codexAvailable: boolean
+  codexWorkspaces: LocalCodexWorkspaceInfo[]
+  codexSessions: LocalCodexSessionInfo[]
+  codexRunningJobId: string
   activeApp: string
   activeWindowTitle: string
   lastSeenAt: number
@@ -25,6 +65,7 @@ export interface RemoteDeviceRecord {
   updatedAt: number
   online: boolean
   effectiveViewEnabled: boolean
+  effectiveCodexEnabled: boolean
 }
 
 export interface DeviceViewLogEntry {
@@ -46,20 +87,81 @@ export interface DeviceRegisterInput {
   localViewEnabled?: boolean
 }
 
-export interface DevicePollCommand {
-  command: 'capture_screen'
-  requestId: string
-  reason: string
-  createdAt: number
-}
+export type DevicePollCommand =
+  | {
+      command: 'capture_screen'
+      requestId: string
+      reason: string
+      createdAt: number
+    }
+  | {
+      command: 'codex_run'
+      requestId: string
+      jobId: string
+      workspaceAlias: string
+      sessionId: string
+      mode: LocalCodexMode
+      prompt: string
+      createdAt: number
+    }
+  | {
+      command: 'codex_cancel'
+      requestId: string
+      jobId: string
+      createdAt: number
+    }
+  | {
+      command: 'codex_read_session'
+      requestId: string
+      sessionId: string
+      maxMessages: number
+      createdAt: number
+    }
 
 export interface DevicePollResponse {
   ok: true
   deviceId: string
   deviceName: string
   allowRemoteView: boolean
+  allowLocalCodex: boolean
   privacy: PrivacyBlacklistConfig
   command: DevicePollCommand | null
+}
+
+export interface DeviceCodexSyncInput {
+  codexAvailable?: boolean
+  localCodexEnabled?: boolean
+  localCodexMode?: string
+  workspaces?: Array<{ alias?: string; name?: string }>
+  sessions?: Array<{ id?: string; title?: string; updatedAt?: string }>
+  runningJobId?: string
+}
+
+export interface DeviceCodexEventSubmission {
+  jobId: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  progress?: string
+  resultSummary?: string
+  codexSessionId?: string
+}
+
+export interface DeviceCodexSessionSubmission {
+  requestId: string
+  ok: boolean
+  sessionId?: string
+  title?: string
+  transcript?: string
+  message?: string
+}
+
+export interface LocalCodexSessionReadResult {
+  ok: boolean
+  deviceId?: string
+  deviceName?: string
+  sessionId?: string
+  title?: string
+  transcript?: string
+  message: string
 }
 
 export interface DeviceCaptureSubmission {
@@ -138,14 +240,58 @@ export const DEFAULT_PRIVACY_TITLE_KEYWORDS: readonly string[] = [
 const DEVICE_ID_RE = /^dev_[a-f0-9]{16}$/
 const DEVICE_KEY_RE = /^[a-zA-Z0-9._:-]{6,96}$/
 const DEVICE_TOKEN_RE = /^famdev_[a-f0-9]{48}$/
+const CODEX_JOB_ID_RE = /^lcodex_[a-f0-9]{16}$/
+const CODEX_SESSION_ID_RE = /^[a-zA-Z0-9_-]{6,80}$/
+const CODEX_ALIAS_RE = /^[a-zA-Z0-9._\u4e00-\u9fa5-]{1,40}$/
 const ONLINE_WINDOW_MS = 45_000
 const MAX_DEVICES = 12
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 const CAPTURE_WAIT_TIMEOUT_MS = 18_000
+const SESSION_READ_TIMEOUT_MS = 15_000
 const POLL_HOLD_MAX_MS = 25_000
 
 const hashToken = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex')
 const clip = (s: unknown, max: number) => (typeof s === 'string' ? s.trim().slice(0, max) : '')
+
+function normalizeCodexMode(raw: unknown): LocalCodexMode {
+  const s = String(raw ?? '').trim().toLowerCase()
+  return s === 'workspace-write' || s === 'write' ? 'workspace-write' : 'read-only'
+}
+
+function normalizeWorkspaces(raw: unknown): LocalCodexWorkspaceInfo[] {
+  if (!Array.isArray(raw)) return []
+  const out: LocalCodexWorkspaceInfo[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const alias = clip((item as any).alias, 40)
+    const name = clip((item as any).name, 80) || alias
+    if (!alias || !CODEX_ALIAS_RE.test(alias)) continue
+    const k = alias.toLowerCase()
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push({ alias, name })
+    if (out.length >= 24) break
+  }
+  return out
+}
+
+function normalizeSessions(raw: unknown): LocalCodexSessionInfo[] {
+  if (!Array.isArray(raw)) return []
+  const out: LocalCodexSessionInfo[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const id = clip((item as any).id, 80)
+    const title = clip(redactText(String((item as any).title ?? '')), 120)
+    const updatedAt = clip((item as any).updatedAt, 40)
+    if (!id || !CODEX_SESSION_ID_RE.test(id) || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, title: title || id, updatedAt })
+    if (out.length >= 15) break
+  }
+  return out
+}
 
 function normalizePlatform(raw: unknown): DevicePlatform {
   const s = String(raw ?? '').trim().toLowerCase()
@@ -222,6 +368,15 @@ interface PendingCapture {
   timer: ReturnType<typeof setTimeout>
 }
 
+interface PendingSessionRead {
+  requestId: string
+  deviceId: string
+  deviceName: string
+  sessionId: string
+  resolve: (result: LocalCodexSessionReadResult) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
 interface PollWaiter {
   wake: (cmd: DevicePollCommand | null) => void
   timer: ReturnType<typeof setTimeout>
@@ -230,18 +385,39 @@ interface PollWaiter {
 export class RemoteDeviceHub {
   readonly owner: boolean
   private readonly postgres: boolean
+  private readonly tasks?: TaskCoordinator
+  private readonly activity?: ActivityLog
   private readonly pendingByDevice = new Map<string, PendingCapture>()
   private readonly pendingByRequest = new Map<string, PendingCapture>()
+  private readonly pendingSessionReads = new Map<string, PendingSessionRead>()
+  private readonly queuedCommands = new Map<string, DevicePollCommand[]>()
   private readonly pollWaiters = new Map<string, PollWaiter>()
   private readonly activePollIds = new Set<string>()
   private closed = false
 
   constructor(
     private readonly db: HdsiDatabase,
-    options?: { owner?: boolean; postgres?: boolean }
+    options?: { owner?: boolean; postgres?: boolean; tasks?: TaskCoordinator; activity?: ActivityLog }
   ) {
     this.owner = options?.owner !== false
-    this.postgres = Boolean(options?.postgres)
+    this.postgres = options?.postgres ?? Boolean(db.isPostgres)
+    this.tasks = options?.tasks
+    this.activity = options?.activity
+  }
+
+  private enqueueCommand(deviceId: string, cmd: DevicePollCommand): boolean {
+    const waiter = this.pollWaiters.get(deviceId)
+    if (waiter) {
+      clearTimeout(waiter.timer)
+      this.pollWaiters.delete(deviceId)
+      waiter.wake(cmd)
+      return true
+    }
+    const queue = this.queuedCommands.get(deviceId) ?? []
+    if (queue.length >= 16) queue.shift()
+    queue.push(cmd)
+    this.queuedCommands.set(deviceId, queue)
+    return false
   }
 
   async initialize() {
@@ -254,9 +430,52 @@ export class RemoteDeviceHub {
       token_hash TEXT NOT NULL,
       allow_remote_view INTEGER NOT NULL DEFAULT 1,
       local_view_enabled INTEGER NOT NULL DEFAULT 1,
+      allow_local_codex INTEGER NOT NULL DEFAULT 1,
+      local_codex_enabled INTEGER NOT NULL DEFAULT 0,
+      local_codex_mode TEXT NOT NULL DEFAULT 'read-only',
+      codex_available INTEGER NOT NULL DEFAULT 0,
+      codex_workspaces_json TEXT NOT NULL DEFAULT '[]',
+      codex_sessions_json TEXT NOT NULL DEFAULT '[]',
+      codex_running_job_id TEXT NOT NULL DEFAULT '',
       active_app TEXT NOT NULL DEFAULT '',
       active_window_title TEXT NOT NULL DEFAULT '',
       last_seen_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+      created_at DOUBLE PRECISION NOT NULL,
+      updated_at DOUBLE PRECISION NOT NULL
+    )`)
+    const cols = await this.db.all(
+      this.postgres
+        ? "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='famila_remote_devices'"
+        : 'PRAGMA table_info(famila_remote_devices)'
+    )
+    const colNames = new Set(cols.map((c: any) => String(c.name)))
+    for (const [col, def] of Object.entries({
+      allow_local_codex: 'INTEGER NOT NULL DEFAULT 1',
+      local_codex_enabled: 'INTEGER NOT NULL DEFAULT 0',
+      local_codex_mode: "TEXT NOT NULL DEFAULT 'read-only'",
+      codex_available: 'INTEGER NOT NULL DEFAULT 0',
+      codex_workspaces_json: "TEXT NOT NULL DEFAULT '[]'",
+      codex_sessions_json: "TEXT NOT NULL DEFAULT '[]'",
+      codex_running_job_id: "TEXT NOT NULL DEFAULT ''"
+    })) {
+      if (!colNames.has(col)) {
+        await this.db.run(`ALTER TABLE famila_remote_devices ADD COLUMN ${col} ${def}`)
+      }
+    }
+    await this.db.run(`CREATE TABLE IF NOT EXISTS famila_remote_codex_jobs (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      workspace_alias TEXT NOT NULL DEFAULT '',
+      session_id TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      status TEXT NOT NULL,
+      progress TEXT NOT NULL DEFAULT '',
+      result_summary TEXT NOT NULL DEFAULT '',
+      codex_session_id TEXT NOT NULL DEFAULT '',
+      request_id TEXT NOT NULL DEFAULT '',
+      task_id TEXT NOT NULL DEFAULT '',
       created_at DOUBLE PRECISION NOT NULL,
       updated_at DOUBLE PRECISION NOT NULL
     )`)
@@ -323,6 +542,18 @@ export class RemoteDeviceHub {
     }
     this.pendingByRequest.clear()
     this.pendingByDevice.clear()
+    for (const pending of this.pendingSessionReads.values()) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        ok: false,
+        deviceId: pending.deviceId,
+        deviceName: pending.deviceName,
+        sessionId: pending.sessionId,
+        message: '服务正在关闭，已取消读取本地 Codex 会话。'
+      })
+    }
+    this.pendingSessionReads.clear()
+    this.queuedCommands.clear()
   }
 
   private isOnline(row: { id: string; last_seen_at: number }, now = Date.now()): boolean {
@@ -335,6 +566,19 @@ export class RemoteDeviceHub {
     const online = this.isOnline(row, now)
     const allowRemoteView = Number(row.allow_remote_view ?? 1) !== 0
     const localViewEnabled = Number(row.local_view_enabled ?? 1) !== 0
+    const allowLocalCodex = Number(row.allow_local_codex ?? 1) !== 0
+    const localCodexEnabled = Number(row.local_codex_enabled ?? 0) !== 0
+    const localCodexMode = normalizeCodexMode(row.local_codex_mode)
+    const codexAvailable = Number(row.codex_available ?? 0) !== 0
+    let codexWorkspaces: LocalCodexWorkspaceInfo[] = []
+    let codexSessions: LocalCodexSessionInfo[] = []
+    try {
+      codexWorkspaces = normalizeWorkspaces(JSON.parse(String(row.codex_workspaces_json ?? '[]')))
+    } catch {}
+    try {
+      codexSessions = normalizeSessions(JSON.parse(String(row.codex_sessions_json ?? '[]')))
+    } catch {}
+    const codexRunningJobId = clip(row.codex_running_job_id, 64)
     const rawApp = clip(row.active_app, 80)
     const rawTitle = clip(row.active_window_title, 120)
     const blocked = matchesBlacklist(rawApp, rawTitle, privacy)
@@ -346,13 +590,21 @@ export class RemoteDeviceHub {
       appVersion: String(row.app_version ?? ''),
       allowRemoteView,
       localViewEnabled,
+      allowLocalCodex,
+      localCodexEnabled,
+      localCodexMode,
+      codexAvailable,
+      codexWorkspaces,
+      codexSessions,
+      codexRunningJobId,
       activeApp: blocked ? '隐私保护中' : rawApp,
       activeWindowTitle: blocked ? '' : rawTitle,
       lastSeenAt: Number(row.last_seen_at ?? 0),
       createdAt: Number(row.created_at ?? 0),
       updatedAt: Number(row.updated_at ?? 0),
       online,
-      effectiveViewEnabled: allowRemoteView && localViewEnabled
+      effectiveViewEnabled: allowRemoteView && localViewEnabled,
+      effectiveCodexEnabled: allowLocalCodex && localCodexEnabled && codexAvailable
     }
   }
 
@@ -494,7 +746,7 @@ export class RemoteDeviceHub {
 
   async updateDevice(
     deviceId: string,
-    patch: { name?: string; allowRemoteView?: boolean }
+    patch: { name?: string; allowRemoteView?: boolean; allowLocalCodex?: boolean }
   ): Promise<RemoteDeviceRecord> {
     if (!DEVICE_ID_RE.test(deviceId)) throw Object.assign(new Error('设备编号无效'), { statusCode: 400 })
     const [row] = await this.db.all('SELECT * FROM famila_remote_devices WHERE id=?', deviceId)
@@ -503,11 +755,14 @@ export class RemoteDeviceHub {
     if (!nextName) throw Object.assign(new Error('设备名称不能为空'), { statusCode: 400 })
     const nextAllow =
       typeof patch.allowRemoteView === 'boolean' ? (patch.allowRemoteView ? 1 : 0) : Number(row.allow_remote_view ?? 1)
+    const nextAllowCodex =
+      typeof patch.allowLocalCodex === 'boolean' ? (patch.allowLocalCodex ? 1 : 0) : Number(row.allow_local_codex ?? 1)
     const now = Date.now()
     await this.db.run(
-      'UPDATE famila_remote_devices SET name=?, allow_remote_view=?, updated_at=? WHERE id=?',
+      'UPDATE famila_remote_devices SET name=?, allow_remote_view=?, allow_local_codex=?, updated_at=? WHERE id=?',
       nextName,
       nextAllow,
+      nextAllowCodex,
       now,
       deviceId
     )
@@ -567,12 +822,13 @@ export class RemoteDeviceHub {
   }
 
   async overview() {
-    const [devices, privacy, logs] = await Promise.all([
+    const [devices, privacy, logs, codexJobs] = await Promise.all([
       this.listDevices(),
       this.getPrivacyConfig(),
-      this.listViewLogs(20)
+      this.listViewLogs(20),
+      this.listLocalCodexJobs(15)
     ])
-    return { devices, privacy, logs }
+    return { devices, privacy, logs, codexJobs }
   }
 
   private async logView(entry: Omit<DeviceViewLogEntry, 'id' | 'createdAt'>) {
@@ -640,29 +896,31 @@ export class RemoteDeviceHub {
 
     const privacy = await this.getPrivacyConfig()
     const allowRemoteView = Number(row.allow_remote_view ?? 1) !== 0
+    const allowLocalCodex = Number(row.allow_local_codex ?? 1) !== 0
 
-    // Immediately deliver any queued pending command for this device.
-    const existingPending = this.pendingByDevice.get(deviceId)
-    if (existingPending && !existingPending.dispatched) {
-      existingPending.dispatched = true
+    // Immediately deliver any queued command (capture_screen, codex_run, codex_cancel, codex_read_session).
+    const queue = this.queuedCommands.get(deviceId)
+    if (queue && queue.length > 0) {
+      const nextCmd = queue.shift()!
+      if (!queue.length) this.queuedCommands.delete(deviceId)
+      if (nextCmd.command === 'capture_screen') {
+        const pending = this.pendingByRequest.get(nextCmd.requestId)
+        if (pending) pending.dispatched = true
+      }
       return {
         ok: true,
         deviceId,
         deviceName: String(row.name),
         allowRemoteView,
+        allowLocalCodex,
         privacy,
-        command: {
-          command: 'capture_screen',
-          requestId: existingPending.requestId,
-          reason: existingPending.reason,
-          createdAt: existingPending.createdAt
-        }
+        command: nextCmd
       }
     }
 
     const holdMs = Math.max(0, Math.min(POLL_HOLD_MAX_MS, Number(meta.waitMs ?? POLL_HOLD_MAX_MS)))
     if (holdMs <= 0 || this.closed || signal?.aborted) {
-      return { ok: true, deviceId, deviceName: String(row.name), allowRemoteView, privacy, command: null }
+      return { ok: true, deviceId, deviceName: String(row.name), allowRemoteView, allowLocalCodex, privacy, command: null }
     }
 
     // Replace any stale waiter for the same device.
@@ -695,12 +953,13 @@ export class RemoteDeviceHub {
     }
     await this.db.run('UPDATE famila_remote_devices SET last_seen_at=? WHERE id=?', Date.now(), deviceId).catch(() => {})
     const latestPrivacy = await this.getPrivacyConfig()
-    const [latestRow] = await this.db.all('SELECT name, allow_remote_view FROM famila_remote_devices WHERE id=?', deviceId)
+    const [latestRow] = await this.db.all('SELECT name, allow_remote_view, allow_local_codex FROM famila_remote_devices WHERE id=?', deviceId)
     return {
       ok: true,
       deviceId,
       deviceName: String(latestRow?.name ?? row.name),
       allowRemoteView: latestRow ? Number(latestRow.allow_remote_view ?? 1) !== 0 : allowRemoteView,
+      allowLocalCodex: latestRow ? Number(latestRow.allow_local_codex ?? 1) !== 0 : allowLocalCodex,
       privacy: latestPrivacy,
       command: cmd
     }
@@ -977,18 +1236,411 @@ export class RemoteDeviceHub {
       this.pendingByRequest.set(requestId, pending)
       signal?.addEventListener('abort', onAbort, { once: true })
 
-      const waiter = this.pollWaiters.get(dev.id)
-      if (waiter) {
-        pending.dispatched = true
-        clearTimeout(waiter.timer)
-        this.pollWaiters.delete(dev.id)
-        waiter.wake({
-          command: 'capture_screen',
-          requestId,
-          reason: cleanReason,
-          createdAt
-        })
-      }
+      const dispatched = this.enqueueCommand(dev.id, {
+        command: 'capture_screen',
+        requestId,
+        reason: cleanReason,
+        createdAt
+      })
+      if (dispatched) pending.dispatched = true
     })
+  }
+
+  private toCodexJob(row: any): LocalCodexJobRecord {
+    return {
+      id: String(row.id),
+      deviceId: String(row.device_id ?? ''),
+      deviceName: String(row.device_name ?? ''),
+      workspaceAlias: String(row.workspace_alias ?? ''),
+      sessionId: String(row.session_id ?? ''),
+      mode: normalizeCodexMode(row.mode),
+      prompt: String(row.prompt ?? ''),
+      status: String(row.status ?? 'queued') as LocalCodexJobStatus,
+      progress: String(row.progress ?? ''),
+      resultSummary: String(row.result_summary ?? ''),
+      codexSessionId: String(row.codex_session_id ?? ''),
+      requestId: String(row.request_id ?? ''),
+      taskId: String(row.task_id ?? ''),
+      createdAt: Number(row.created_at ?? 0),
+      updatedAt: Number(row.updated_at ?? 0)
+    }
+  }
+
+  async listLocalCodexJobs(limit = 15): Promise<LocalCodexJobRecord[]> {
+    const n = Math.max(1, Math.min(50, Math.floor(limit)))
+    const rows = await this.db.all('SELECT * FROM famila_remote_codex_jobs ORDER BY created_at DESC LIMIT ?', n)
+    return rows.map((r: any) => this.toCodexJob(r))
+  }
+
+  async getLocalCodexJob(jobId: string): Promise<LocalCodexJobRecord | undefined> {
+    if (!CODEX_JOB_ID_RE.test(jobId)) return undefined
+    const [row] = await this.db.all('SELECT * FROM famila_remote_codex_jobs WHERE id=?', jobId)
+    return row ? this.toCodexJob(row) : undefined
+  }
+
+  async submitCodexSync(authHeader: unknown, sync: DeviceCodexSyncInput): Promise<{ ok: true; allowLocalCodex: boolean }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const now = Date.now()
+    const codexAvailable = sync.codexAvailable !== undefined ? (sync.codexAvailable ? 1 : 0) : Number(row.codex_available ?? 0)
+    const localCodexEnabled = sync.localCodexEnabled !== undefined ? (sync.localCodexEnabled ? 1 : 0) : Number(row.local_codex_enabled ?? 0)
+    const localCodexMode = sync.localCodexMode !== undefined ? normalizeCodexMode(sync.localCodexMode) : normalizeCodexMode(row.local_codex_mode)
+    const workspacesJson = sync.workspaces !== undefined ? JSON.stringify(normalizeWorkspaces(sync.workspaces)) : String(row.codex_workspaces_json ?? '[]')
+    const sessionsJson = sync.sessions !== undefined ? JSON.stringify(normalizeSessions(sync.sessions)) : String(row.codex_sessions_json ?? '[]')
+    const runningJobId = sync.runningJobId !== undefined ? clip(sync.runningJobId, 64) : String(row.codex_running_job_id ?? '')
+
+    await this.db.run(
+      `UPDATE famila_remote_devices
+       SET codex_available=?, local_codex_enabled=?, local_codex_mode=?, codex_workspaces_json=?, codex_sessions_json=?, codex_running_job_id=?, last_seen_at=?, updated_at=?
+       WHERE id=?`,
+      codexAvailable,
+      localCodexEnabled,
+      localCodexMode,
+      workspacesJson,
+      sessionsJson,
+      runningJobId,
+      now,
+      now,
+      deviceId
+    )
+    return { ok: true, allowLocalCodex: Number(row.allow_local_codex ?? 1) !== 0 }
+  }
+
+  async startLocalCodexJob(input: {
+    deviceQuery?: string
+    workspaceAlias?: string
+    sessionId?: string
+    mode?: string
+    prompt: string
+    requestId?: string
+  }): Promise<{ ok: true; job: LocalCodexJobRecord } | { ok: false; message: string }> {
+    if (!this.owner) return { ok: false, message: '本地 Codex 远端控制仅对主人开放。' }
+    const prompt = clip(input.prompt, 4000)
+    if (!prompt) return { ok: false, message: '任务指令不能为空。' }
+
+    const devices = await this.listDevices()
+    const resolved = this.resolveTargetDevice(devices, input.deviceQuery)
+    if ('error' in resolved) return { ok: false, message: resolved.error }
+    const dev = resolved
+    if (!dev.online) return { ok: false, message: `设备「${dev.name}」当前离线，无法派发本地 Codex 任务。` }
+    if (!dev.allowLocalCodex) return { ok: false, message: `设备「${dev.name}」已在仪表盘中暂停本地 Codex 权限。` }
+    if (!dev.localCodexEnabled) return { ok: false, message: `设备「${dev.name}」本机托盘尚未开启「远端本地 Codex」，请先在桌面端托盘打开。` }
+    if (!dev.codexAvailable) return { ok: false, message: `设备「${dev.name}」未检测到本地 codex 可执行程序。` }
+    if (dev.codexRunningJobId) {
+      const active = await this.getLocalCodexJob(dev.codexRunningJobId)
+      if (active && (active.status === 'queued' || active.status === 'running')) {
+        return { ok: false, message: `设备「${dev.name}」正在执行本地 Codex 任务（${active.id}），请等待完成或先取消该任务。` }
+      }
+    }
+
+    const sessionId = clip(input.sessionId, 80)
+    if (sessionId && !CODEX_SESSION_ID_RE.test(sessionId)) {
+      return { ok: false, message: '无效的本地 Codex 会话编号。' }
+    }
+
+    let workspaceAlias = clip(input.workspaceAlias, 40)
+    if (workspaceAlias) {
+      const matched = dev.codexWorkspaces.find(
+        w => w.alias.toLowerCase() === workspaceAlias.toLowerCase() || w.name.toLowerCase() === workspaceAlias.toLowerCase()
+      )
+      if (!matched) {
+        const list = dev.codexWorkspaces.map(w => w.alias).join('、') || '（暂无）'
+        return { ok: false, message: `设备「${dev.name}」未登记名为“${workspaceAlias}”的白名单项目。当前可用项目：${list}` }
+      }
+      workspaceAlias = matched.alias
+    } else if (!sessionId) {
+      if (dev.codexWorkspaces.length === 1) {
+        workspaceAlias = dev.codexWorkspaces[0].alias
+      } else if (dev.codexWorkspaces.length === 0) {
+        return { ok: false, message: `设备「${dev.name}」尚未添加白名单项目目录，请先在桌面端托盘「本地 Codex → 添加白名单项目目录」中选择项目文件夹。` }
+      } else {
+        const list = dev.codexWorkspaces.map(w => `${w.alias}（${w.name}）`).join('、')
+        return { ok: false, message: `设备「${dev.name}」有多个白名单项目（${list}），请指明要在哪个项目里执行。` }
+      }
+    }
+
+    const requestedMode: LocalCodexMode = input.mode ? normalizeCodexMode(input.mode) : dev.localCodexMode
+    if (requestedMode === 'workspace-write' && dev.localCodexMode !== 'workspace-write') {
+      return {
+        ok: false,
+        message: `设备「${dev.name}」本机托盘当前处于「仅只读分析（read-only）」模式，禁止改写代码。如需修改文件，请先在桌面端托盘切换为「允许改代码（workspace-write）」。`
+      }
+    }
+
+    const jobId = `lcodex_${randomBytes(8).toString('hex')}`
+    const requestId = clip(input.requestId, 80) || `req_${randomBytes(6).toString('hex')}`
+    const taskId = `localcodex-${jobId.slice(7)}`
+    const now = Date.now()
+    const safePrompt = redactText(prompt).slice(0, 4000)
+
+    await this.db.run(
+      `INSERT INTO famila_remote_codex_jobs
+        (id, device_id, device_name, workspace_alias, session_id, mode, prompt, status, progress, result_summary, codex_session_id, request_id, task_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '已下发至桌面端，等待本地 Codex 启动…', '', ?, ?, ?, ?, ?)`,
+      jobId,
+      dev.id,
+      dev.name,
+      workspaceAlias,
+      sessionId,
+      requestedMode,
+      safePrompt,
+      sessionId,
+      requestId,
+      taskId,
+      now,
+      now
+    )
+    await this.db.run(
+      'UPDATE famila_remote_devices SET codex_running_job_id=?, updated_at=? WHERE id=?',
+      jobId,
+      now,
+      dev.id
+    )
+
+    if (this.tasks) {
+      const targetLabel = workspaceAlias || `会话 ${sessionId.slice(0, 8)}`
+      await this.tasks.create({
+        id: taskId,
+        requestId,
+        instruction: `本地 Codex（${dev.name} / ${targetLabel} / ${requestedMode}）：${safePrompt.slice(0, 120)}`
+      })
+      await this.tasks.update(
+        taskId,
+        { revision: 0, status: 'running', summary: `正在设备「${dev.name}」执行本地 Codex 任务…` },
+        undefined,
+        { emitEvent: false }
+      )
+    }
+
+    await this.logView({
+      deviceId: dev.id,
+      deviceName: dev.name,
+      reason: `本地 Codex（${workspaceAlias || 'resume'} · ${requestedMode}）`,
+      status: 'codex_queued',
+      activeApp: 'Codex',
+      message: safePrompt.slice(0, 140)
+    })
+
+    this.enqueueCommand(dev.id, {
+      command: 'codex_run',
+      requestId: `cmd_${randomBytes(8).toString('hex')}`,
+      jobId,
+      workspaceAlias,
+      sessionId,
+      mode: requestedMode,
+      prompt,
+      createdAt: now
+    })
+
+    const job = (await this.getLocalCodexJob(jobId))!
+    return { ok: true, job }
+  }
+
+  async cancelLocalCodexJob(jobId: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.owner) return { ok: false, message: '本地 Codex 远端控制仅对主人开放。' }
+    const job = await this.getLocalCodexJob(clip(jobId, 64))
+    if (!job) return { ok: false, message: `未找到本地 Codex 任务「${jobId}」。` }
+    if (!['queued', 'running'].includes(job.status)) {
+      return { ok: false, message: `任务「${job.id}」已处于结束状态（${job.status}）。` }
+    }
+    const now = Date.now()
+    await this.db.run(
+      'UPDATE famila_remote_codex_jobs SET progress=?, updated_at=? WHERE id=?',
+      '已发出停止指令，等待桌面端终止本地 Codex 进程…',
+      now,
+      job.id
+    )
+    this.enqueueCommand(job.deviceId, {
+      command: 'codex_cancel',
+      requestId: `cmd_${randomBytes(8).toString('hex')}`,
+      jobId: job.id,
+      createdAt: now
+    })
+    return { ok: true, message: `已向设备「${job.deviceName}」发送停止请求（${job.id}），等待桌面端确认退出。` }
+  }
+
+  async submitCodexEvent(authHeader: unknown, ev: DeviceCodexEventSubmission): Promise<{ ok: true; accepted: boolean }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const jobId = clip(ev?.jobId, 64)
+    const job = await this.getLocalCodexJob(jobId)
+    if (!job || job.deviceId !== deviceId) return { ok: true, accepted: false }
+
+    const status: LocalCodexJobStatus = ['running', 'completed', 'failed', 'cancelled'].includes(ev.status)
+      ? ev.status
+      : 'running'
+    const progress = ev.progress !== undefined ? clip(redactText(ev.progress), 400) : job.progress
+    const resultSummary = ev.resultSummary !== undefined ? clip(redactText(ev.resultSummary), 8000) : job.resultSummary
+    const codexSessionId = ev.codexSessionId && CODEX_SESSION_ID_RE.test(ev.codexSessionId.trim())
+      ? ev.codexSessionId.trim()
+      : job.codexSessionId
+    const now = Date.now()
+    const terminal = status === 'completed' || status === 'failed' || status === 'cancelled'
+
+    await this.db.run(
+      `UPDATE famila_remote_codex_jobs
+       SET status=?, progress=?, result_summary=?, codex_session_id=?, updated_at=?
+       WHERE id=?`,
+      status,
+      progress,
+      resultSummary,
+      codexSessionId,
+      now,
+      jobId
+    )
+    await this.db.run(
+      `UPDATE famila_remote_devices
+       SET codex_running_job_id=?, last_seen_at=?, updated_at=?
+       WHERE id=?`,
+      terminal ? '' : jobId,
+      now,
+      now,
+      deviceId
+    )
+
+    if (terminal) {
+      await this.logView({
+        deviceId,
+        deviceName: job.deviceName,
+        reason: `本地 Codex（${job.workspaceAlias || 'resume'} · ${job.mode}）`,
+        status: `codex_${status}`,
+        activeApp: 'Codex',
+        message: (resultSummary || progress || status).slice(0, 180)
+      })
+      await this.activity?.record({
+        kind: 'tool_action',
+        summary: `本地 Codex 任务${status === 'completed' ? '完成' : status === 'cancelled' ? '已取消' : '失败'}（${job.deviceName} · ${job.workspaceAlias || 'resume'}）`,
+        detail: {
+          jobId,
+          deviceId,
+          workspaceAlias: job.workspaceAlias,
+          mode: job.mode,
+          status,
+          codexSessionId,
+          summary: resultSummary.slice(0, 400)
+        },
+        requestId: job.requestId || undefined
+      }).catch(() => {})
+    }
+
+    if (this.tasks && job.taskId) {
+      const existingTask = await this.tasks.get(job.taskId).catch(() => undefined)
+      const currentRev = existingTask ? Number(existingTask.revision ?? 0) : 0
+      if (terminal) {
+        await this.tasks.update(job.taskId, {
+          revision: currentRev,
+          status,
+          summary: JSON.stringify({
+            localCodexJob: {
+              jobId,
+              deviceName: job.deviceName,
+              workspaceAlias: job.workspaceAlias,
+              mode: job.mode,
+              status,
+              codexSessionId,
+              resultSummary: resultSummary.slice(0, 3000)
+            },
+            summary: `设备「${job.deviceName}」本地 Codex 任务（${job.workspaceAlias || 'resume'}）${status === 'completed' ? '已完成' : status === 'cancelled' ? '已取消' : '失败'}：${(resultSummary || progress).slice(0, 600)}`
+          })
+        }).catch(() => {})
+      } else {
+        await this.tasks.update(
+          job.taskId,
+          { revision: currentRev, status: 'running', summary: progress || '本地 Codex 正在执行…' },
+          undefined,
+          { emitEvent: false }
+        ).catch(() => {})
+      }
+    }
+
+    return { ok: true, accepted: true }
+  }
+
+  async requestCodexSessionRead(
+    deviceQuery: string | undefined,
+    sessionId: string,
+    maxMessages = 12,
+    signal?: AbortSignal
+  ): Promise<LocalCodexSessionReadResult> {
+    if (!this.owner) return { ok: false, message: '本地 Codex 远端控制仅对主人开放。' }
+    const cleanSession = clip(sessionId, 80)
+    if (!CODEX_SESSION_ID_RE.test(cleanSession)) {
+      return { ok: false, message: '会话编号格式无效。' }
+    }
+    const devices = await this.listDevices()
+    const resolved = this.resolveTargetDevice(devices, deviceQuery)
+    if ('error' in resolved) return { ok: false, message: resolved.error }
+    const dev = resolved
+    if (!dev.online) return { ok: false, deviceId: dev.id, deviceName: dev.name, message: `设备「${dev.name}」当前离线。` }
+    if (!dev.allowLocalCodex || !dev.localCodexEnabled) {
+      return { ok: false, deviceId: dev.id, deviceName: dev.name, message: `设备「${dev.name}」未开启远端本地 Codex 访问。` }
+    }
+
+    const requestId = `cses_${randomBytes(10).toString('hex')}`
+    const safeMax = Math.max(2, Math.min(30, Math.floor(maxMessages || 12)))
+
+    return await new Promise<LocalCodexSessionReadResult>((resolve) => {
+      let settled = false
+      const finish = (res: LocalCodexSessionReadResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        this.pendingSessionReads.delete(requestId)
+        resolve(res)
+      }
+      const onAbort = () => finish({ ok: false, deviceId: dev.id, deviceName: dev.name, sessionId: cleanSession, message: '读取会话已取消。' })
+      const timer = setTimeout(
+        () => finish({ ok: false, deviceId: dev.id, deviceName: dev.name, sessionId: cleanSession, message: `等待设备「${dev.name}」回传本地 Codex 会话超时。` }),
+        SESSION_READ_TIMEOUT_MS
+      )
+      this.pendingSessionReads.set(requestId, {
+        requestId,
+        deviceId: dev.id,
+        deviceName: dev.name,
+        sessionId: cleanSession,
+        resolve: finish,
+        timer
+      })
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.enqueueCommand(dev.id, {
+        command: 'codex_read_session',
+        requestId,
+        sessionId: cleanSession,
+        maxMessages: safeMax,
+        createdAt: Date.now()
+      })
+    })
+  }
+
+  async submitCodexSessionResult(authHeader: unknown, submission: DeviceCodexSessionSubmission): Promise<{ ok: true; accepted: boolean }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const requestId = clip(submission?.requestId, 64)
+    const pending = this.pendingSessionReads.get(requestId)
+    if (!pending || pending.deviceId !== deviceId) return { ok: true, accepted: false }
+
+    clearTimeout(pending.timer)
+    this.pendingSessionReads.delete(requestId)
+    if (!submission.ok) {
+      pending.resolve({
+        ok: false,
+        deviceId,
+        deviceName: pending.deviceName,
+        sessionId: pending.sessionId,
+        message: clip(redactText(submission.message ?? ''), 200) || '未能读取本地 Codex 会话记录。'
+      })
+      return { ok: true, accepted: true }
+    }
+    pending.resolve({
+      ok: true,
+      deviceId,
+      deviceName: pending.deviceName,
+      sessionId: pending.sessionId,
+      title: clip(redactText(submission.title ?? ''), 120),
+      transcript: clip(redactText(submission.transcript ?? ''), 8000),
+      message: '已读取本地 Codex 会话摘要。'
+    })
+    return { ok: true, accepted: true }
   }
 }

@@ -746,18 +746,28 @@ export class DirectChatEngine {
         this.deps.imageGen &&
         (readyImages.length > 0 || (await this.deps.imageGen.store.recent()).length > 0)
       )
-      const hasRemoteDevices = !!(
+      const registeredDevices =
+        this.deps.isOwner && !isSelfAwakening && this.deps.remoteDevices
+          ? await this.deps.remoteDevices.listDevices()
+          : []
+      const hasRemoteDevices = registeredDevices.length > 0
+      const hasLocalCodexFocus = /codex|本地(?:项目|代码|仓库|会话)|windows|电脑|改代码|跑测试/i.test(focusText)
+      const hasLocalCodexTools =
         this.deps.isOwner &&
         !isSelfAwakening &&
-        this.deps.remoteDevices &&
-        (await this.deps.remoteDevices.hasRegisteredDevices())
-      )
+        !!this.deps.remoteDevices &&
+        (registeredDevices.some((d) => d.effectiveCodexEnabled || d.localCodexEnabled || d.codexAvailable) ||
+          hasLocalCodexFocus)
       if (hasRemoteDevices && typeof messages[0]?.content === 'string') {
+        const codexHint = hasLocalCodexTools
+          ? '\n【本机 Codex 委派】当 YZ 让你操作或查看他电脑上的本地 Codex 时，可用 list_local_codex 查看白名单项目与最近会话，用 read_local_codex 读取会话/任务进展，用 dispatch_local_codex 在白名单项目里后台发起或续跑任务（受设备托盘「只读/允许改代码」权限与总开关约束），用 cancel_local_codex 随时中止。'
+          : ''
         messages[0] = {
           role: 'system',
           content:
             messages[0].content +
-            '\n\n【远端设备只读看屏】YZ 绑定了桌面设备；当 YZ 让你帮忙看某台电脑屏幕上正在显示什么时，可调用 list_my_devices / view_device_screen 按需查看（仅在 YZ 明确需要时调用，阅后即焚，若命中隐私黑名单或离线请如实说明）。'
+            '\n\n【远端设备只读看屏】YZ 绑定了桌面设备；当 YZ 让你帮忙看某台电脑屏幕上正在显示什么时，可调用 list_my_devices / view_device_screen 按需查看（仅在 YZ 明确需要时调用，阅后即焚，若命中隐私黑名单或离线请如实说明）。' +
+            codexHint
         }
       }
       const canReadDocs = !!(this.deps.documents && (await this.deps.documents.hasDelivered()))
@@ -1020,7 +1030,7 @@ export class DirectChatEngine {
               type: 'function',
               function: {
                 name: 'list_my_devices',
-                description: '列出 YZ 已绑定的桌面设备及在线/前台状态。',
+                description: '列出 YZ 已绑定的桌面设备及在线/前台/本地 Codex 状态。',
                 parameters: { type: 'object', properties: {}, additionalProperties: false }
               }
             },
@@ -1041,6 +1051,69 @@ export class DirectChatEngine {
               }
             }
           )
+          if (hasLocalCodexTools) {
+            tools.push(
+              {
+                type: 'function',
+                function: {
+                  name: 'list_local_codex',
+                  description: '查看在线设备的本地 Codex 白名单项目、最近本地会话与后台任务。',
+                  parameters: { type: 'object', properties: {}, additionalProperties: false }
+                }
+              },
+              {
+                type: 'function',
+                function: {
+                  name: 'read_local_codex',
+                  description: '读取指定本地 Codex 任务进度结果（jobId）或读取本机 Codex 历史会话摘要（sessionId）。',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      jobId: { type: 'string', description: '本地 Codex 任务编号（lcodex_...）' },
+                      sessionId: { type: 'string', description: '本机 Codex 会话编号' },
+                      device: { type: 'string', description: '可选：目标设备名或 Windows/Mac' },
+                      maxMessages: { type: 'integer', minimum: 2, maximum: 30 }
+                    },
+                    additionalProperties: false
+                  }
+                }
+              },
+              {
+                type: 'function',
+                function: {
+                  name: 'dispatch_local_codex',
+                  description: '在 YZ 授权的本地设备白名单项目中后台运行本地 Codex（支持新建或传 sessionId 续跑，不阻塞聊天）。',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      prompt: { type: 'string', description: '交给本地 Codex 执行的清晰任务说明' },
+                      workspace: { type: 'string', description: '白名单项目别名（可先用 list_local_codex 查询）' },
+                      sessionId: { type: 'string', description: '可选：续跑的本地 Codex 会话编号' },
+                      mode: { type: 'string', enum: ['read-only', 'workspace-write'], description: '权限模式：read-only 只读分析；workspace-write 改代码（需托盘已开启写权限）' },
+                      device: { type: 'string', description: '可选：设备名或 Windows/Mac' }
+                    },
+                    required: ['prompt'],
+                    additionalProperties: false
+                  }
+                }
+              },
+              {
+                type: 'function',
+                function: {
+                  name: 'cancel_local_codex',
+                  description: '中途停止正在运行的本地 Codex 后台任务。',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      jobId: { type: 'string', description: '本地 Codex 任务编号（lcodex_...）' }
+                    },
+                    required: ['jobId'],
+                    additionalProperties: false
+                  }
+                }
+              }
+            )
+          }
         }
         if (creativeOpen && this.deps.imageGen && !isSelfAwakening && !startedImageJob) {
           tools.push(generateImageTool())
@@ -1462,9 +1535,104 @@ export class DirectChatEngine {
                   platform: d.platform,
                   online: d.online,
                   viewEnabled: d.effectiveViewEnabled,
-                  activeApp: d.online ? d.activeApp || '未知' : ''
+                  activeApp: d.online ? d.activeApp || '未知' : '',
+                  codexAvailable: d.codexAvailable,
+                  localCodexEnabled: d.effectiveCodexEnabled,
+                  localCodexMode: d.localCodexMode,
+                  workspaces: d.codexWorkspaces.map((w) => w.alias),
+                  runningCodexJobId: d.codexRunningJobId || undefined
                 }))
               }
+            } else if (name === 'list_local_codex') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('本地 Codex 能力仅对主人开放')
+              const [devices, jobs] = await Promise.all([
+                this.deps.remoteDevices.listDevices(),
+                this.deps.remoteDevices.listLocalCodexJobs(10)
+              ])
+              result = {
+                ok: true,
+                devices: devices.map((d) => ({
+                  name: d.name,
+                  platform: d.platform,
+                  online: d.online,
+                  codexAvailable: d.codexAvailable,
+                  enabled: d.effectiveCodexEnabled,
+                  trayEnabled: d.localCodexEnabled,
+                  serverAllowed: d.allowLocalCodex,
+                  mode: d.localCodexMode,
+                  workspaces: d.codexWorkspaces,
+                  recentSessions: d.codexSessions.slice(0, 8),
+                  runningJobId: d.codexRunningJobId || undefined
+                })),
+                recentJobs: jobs.map((j) => ({
+                  jobId: j.id,
+                  deviceName: j.deviceName,
+                  workspace: j.workspaceAlias || undefined,
+                  codexSessionId: j.codexSessionId || undefined,
+                  mode: j.mode,
+                  status: j.status,
+                  progress: j.progress,
+                  resultPreview: j.resultSummary.slice(0, 240)
+                }))
+              }
+            } else if (name === 'read_local_codex') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('本地 Codex 能力仅对主人开放')
+              const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : ''
+              const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
+              if (jobId) {
+                const job = await this.deps.remoteDevices.getLocalCodexJob(jobId)
+                if (!job) {
+                  failed = true
+                  result = { ok: false, message: `未找到本地 Codex 任务「${jobId}」。` }
+                } else {
+                  result = { ok: true, job }
+                }
+              } else if (sessionId) {
+                const res = await this.deps.remoteDevices.requestCodexSessionRead(
+                  typeof args.device === 'string' ? args.device : undefined,
+                  sessionId,
+                  typeof args.maxMessages === 'number' ? args.maxMessages : 12,
+                  controller.signal
+                )
+                if (!res.ok) failed = true
+                result = res
+              } else {
+                failed = true
+                result = { ok: false, message: '请提供 jobId 或 sessionId。' }
+              }
+            } else if (name === 'dispatch_local_codex') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('本地 Codex 能力仅对主人开放')
+              const res = await this.deps.remoteDevices.startLocalCodexJob({
+                deviceQuery: typeof args.device === 'string' ? args.device : undefined,
+                workspaceAlias: typeof args.workspace === 'string' ? args.workspace : undefined,
+                sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
+                mode: typeof args.mode === 'string' ? args.mode : undefined,
+                prompt: typeof args.prompt === 'string' ? args.prompt : '',
+                requestId
+              })
+              if (!res.ok) {
+                failed = true
+                result = res
+              } else {
+                result = {
+                  ok: true,
+                  accepted: true,
+                  jobId: res.job.id,
+                  deviceName: res.job.deviceName,
+                  workspace: res.job.workspaceAlias || undefined,
+                  sessionId: res.job.sessionId || undefined,
+                  mode: res.job.mode,
+                  status: res.job.status,
+                  note: '已派发到本地桌面端后台执行，不阻塞聊天；完成后会自动收到回执。'
+                }
+              }
+            } else if (name === 'cancel_local_codex') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('本地 Codex 能力仅对主人开放')
+              const res = await this.deps.remoteDevices.cancelLocalCodexJob(
+                typeof args.jobId === 'string' ? args.jobId : ''
+              )
+              if (!res.ok) failed = true
+              result = res
             } else if (name === 'view_device_screen') {
               if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端看屏能力仅对主人开放')
               const res = await this.deps.remoteDevices.requestScreenCapture(

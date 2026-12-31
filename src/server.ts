@@ -233,7 +233,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).updatePrivacyConfig(req.body ?? {})
   })
-  app.patch<{ Params: { id: string }; Body: { name?: string; allowRemoteView?: boolean } }>('/api/devices/:id', async (req, res) => {
+  app.patch<{ Params: { id: string }; Body: { name?: string; allowRemoteView?: boolean; allowLocalCodex?: boolean } }>('/api/devices/:id', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).updateDevice(req.params.id, req.body ?? {})
   })
@@ -262,6 +262,21 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     const hub = await remoteDevicesFor(req)
     return hub.submitCaptureResult(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCodexSyncInput }>('/api/devices/codex-sync', { bodyLimit: 256 * 1024 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitCodexSync(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? {})
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCodexEventSubmission }>('/api/devices/codex-event', { bodyLimit: 512 * 1024 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitCodexEvent(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCodexSessionSubmission }>('/api/devices/codex-session-result', { bodyLimit: 512 * 1024 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitCodexSessionResult(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
   })
   app.post('/media/upload',{bodyLimit:12*1024**2},async(req,reply)=>{
     if(!hasIdentityHeaders(req.headers)) return reply.code(400).send({error:'Explicit identity required'})

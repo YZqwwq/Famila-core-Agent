@@ -33,5 +33,12 @@
     "capabilityKey": "remote_screen",
     "ownerOnly": true,
     "summary": "YZ 为你开放了跨设备只读屏幕感知能力：当 YZ 在聊天里让你帮忙看他的 Mac 或 Windows 设备当前屏幕状态时，你可以先调用 list_my_devices 确认在线设备，再调用 view_device_screen 临时查看一次画面（仅只读、阅后即焚，受设备端总开关与隐私黑名单保护）。"
+  },
+  {
+    "id": "2027-01-01-local-codex-bridge",
+    "date": "2027-01-01",
+    "capabilityKey": "local_codex",
+    "ownerOnly": true,
+    "summary": "YZ 在桌面端托盘为你接入了本机 Codex 桥接能力：当 YZ 让你查看或操作他电脑上的本地 Codex 时，你可以用 list_local_codex 查看白名单项目与最近本地会话，用 read_local_codex 读取会话进展，用 dispatch_local_codex 在白名单项目里后台启动或续跑任务（严格受托盘总开关与只读/改代码权限约束），并可随时用 cancel_local_codex 停止。"
   }
 ]
