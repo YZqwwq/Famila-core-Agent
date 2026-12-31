@@ -208,6 +208,19 @@ function makeMockFetch() {
       )
     }
 
+    if (url === 'https://mcp-open-cater.meituan.com/v1/api/voyage/openapi/query') {
+      return new Response(
+        JSON.stringify({
+          result: 'SUCCESS',
+          code: 0,
+          msg: 'ok',
+          agentHint: 'INTERNAL_AGENT_HINT_DO_NOT_LEAK',
+          data: '![酒店图片](http://p0.meituan.net/400.0/demo.jpg)\n[**沪廊·只此江南(静安寺店)**](http://dpurl.cn/demo123) 评分4.8分，有包厢和宝宝椅。'
+        }),
+        { status: 200 }
+      )
+    }
+
     return new Response(JSON.stringify({ error: 'unexpected url' }), { status: 404 })
   }
   return { mockFetch, seen }
@@ -218,6 +231,7 @@ test('travelTools: AMap POI/route, dual-layer review check, and Ctrip Wendao par
   const tools = createTravelTools({
     amapKey: 'AMAP_SECRET_KEY_123456',
     ctripKey: 'CTRIP_SECRET_KEY_123456',
+    meituanKey: 'MEITUAN_SECRET_KEY_123456',
     openAiKey: 'OPENAI_SECRET_KEY_123456',
     fetch: mockFetch
   })
@@ -267,12 +281,24 @@ test('travelTools: AMap POI/route, dual-layer review check, and Ctrip Wendao par
   assert.equal(body.inputs.token, 'CTRIP_SECRET_KEY_123456')
   assert.equal(body.inputs.query, '上海静安寺周末半日游攻略')
 
-  // 5. Missing credentials fail gracefully without throwing
+  // 5. Meituan Travel strips raw image tags, preserves dpurl.cn link, and hides internal fields/secrets
+  const mRes = await byId.query_meituan_travel.execute({ 城市: '上海', 问题: '静安寺附近带包厢的高分本帮菜' }, ctx)
+  assert.equal(mRes.ok, true)
+  assert.match(mRes.content, /dpurl\.cn\/demo123/)
+  assert.doesNotMatch(mRes.content, /!\[酒店图片\]/)
+  assert.doesNotMatch(JSON.stringify(mRes), /INTERNAL_AGENT_HINT_DO_NOT_LEAK|MEITUAN_SECRET_KEY/)
+  const mtCall = seen.find((s) => s.url.includes('mcp-open-cater.meituan.com'))
+  assert.ok(mtCall)
+  assert.deepEqual(JSON.parse(mtCall.body), { city: '上海', query: '静安寺附近带包厢的高分本帮菜' })
+
+  // 6. Missing credentials fail gracefully without throwing
   const emptyTools = Object.fromEntries(createTravelTools({}).map((t) => [t.toolId, t]))
   const noAmap = await emptyTools.search_places.execute({ 关键词: '美食' }, ctx)
   assert.equal(noAmap.ok, false)
   const noCtrip = await emptyTools.query_ctrip_travel.execute({ 问题: '杭州两日游' }, ctx)
   assert.equal(noCtrip.ok, false)
+  const noMeituan = await emptyTools.query_meituan_travel.execute({ 问题: '静安寺本帮菜' }, ctx)
+  assert.equal(noMeituan.ok, false)
 })
 
 test('travelToolset stays collapsed on normal chat and auto-preopens in DirectChatEngine on review/budget/itinerary intent', async () => {
@@ -280,6 +306,7 @@ test('travelToolset stays collapsed on normal chat and auto-preopens in DirectCh
   const travelToolset = createTravelToolset({
     amapKey: 'k1',
     ctripKey: 'k2',
+    meituanKey: 'k4',
     openAiKey: 'k3',
     fetch: mockFetch
   })
@@ -381,6 +408,7 @@ test('travelToolset stays collapsed on normal chat and auto-preopens in DirectCh
     assert.equal(travelTurn.tools.includes('plan_route'), true)
     assert.equal(travelTurn.tools.includes('check_place_reviews'), true)
     assert.equal(travelTurn.tools.includes('query_ctrip_travel'), true)
+    assert.equal(travelTurn.tools.includes('query_meituan_travel'), true)
     assert.ok(travelTurn.sys.includes('出行与吃喝规划指引'))
     assert.equal(travelTurn.tools.includes('open_toolset'), true) // 创作文稿 still available
   } finally {

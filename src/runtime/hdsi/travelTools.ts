@@ -3,14 +3,15 @@ import { isNativeDashScopeSearchKey } from './livingTools'
 
 export const TRAVEL_TOOLSET_NAME = '出行规划'
 export const TRAVEL_TOOLSET_KEYWORDS =
-  /探店|美食|好吃|好玩|餐厅|餐馆|饭店|小馆|火锅|烧烤|日料|本帮菜|粤菜|川菜|湘菜|咖啡馆|下午茶|夜市|口碑|评价|避雷|踩雷|排队|预约|人均|消费安排|预算.{0,8}(?:吃|玩|住|行|游|旅|逛)|行程|路线|一日游|两日游|三日游|周末游|自驾游|自由行|旅游|旅行|攻略|景点|景区|门票|酒店|民宿|机票|航班|高铁|火车票|动车|怎么去|打车|地铁|换乘|顺路|携程|问道|高德|附近.{0,8}(?:吃|玩|逛|喝|店|馆|景|去)/i
+  /探店|美食|好吃|好玩|餐厅|餐馆|饭店|小馆|火锅|烧烤|日料|本帮菜|粤菜|川菜|湘菜|咖啡馆|下午茶|夜市|口碑|评价|避雷|踩雷|排队|预约|人均|包厢|比价|消费安排|预算.{0,8}(?:吃|玩|住|行|游|旅|逛)|行程|路线|一日游|两日游|三日游|周末游|自驾游|自由行|旅游|旅行|攻略|景点|景区|门票|酒店|民宿|机票|航班|高铁|火车票|动车|怎么去|打车|地铁|换乘|顺路|携程|问道|高德|美团|点评|大众点评|附近.{0,8}(?:吃|玩|逛|喝|店|馆|景|去)/i
 
 export const TRAVEL_TOOLSET_PROMPT =
-  '【出行与吃喝规划指引】当前已展开「出行规划」工具集：查真实门店、营业时间、距离与人均用 search_places；排顺路时间轴和算真实打车/地铁费用用 plan_route；查食客真实评价、必点菜、排队与避雷用 check_place_reviews；查多日旅行攻略、景点门票或酒店价位参考用 query_ctrip_travel（必要时顺手查天气）。消费安排请明确区分「实查价格」与「预估区间」并预留 10%~15% 余量；行程安排须核对营业/午休时段防扑空并附高德导航链接；单顿或轻逛在聊天里简洁给 1~2 个稳妥方案，完整一日/多日行程或详细预算表可调 author_document 输出结构化文档。'
+  '【出行与吃喝规划指引】当前已展开「出行规划」工具集：查真实门店、营业时间、距离与人均用 search_places；排顺路时间轴和算真实打车/地铁费用用 plan_route；查食客真实评价、必点菜、排队与避雷用 check_place_reviews；查多日旅行攻略、景点门票或酒店价位参考用 query_ctrip_travel；需要大众点评直达链接、美团真实评分/聚餐包厢细节、或与携程做酒店/门票比价时按需调 query_meituan_travel（该接口约需30秒，简单快问不必调用）。消费安排请明确区分「实查价格」与「预估区间」并预留 10%~15% 余量；行程安排须核对营业/午休时段防扑空并附高德/点评链接；单顿或轻逛在聊天里简洁给 1~2 个稳妥方案，完整一日/多日行程或详细预算表可调 author_document 输出结构化文档。'
 
 export interface TravelToolsOptions {
   amapKey?: string
   ctripKey?: string
+  meituanKey?: string
   openAiKey?: string
   openAiReviewModel?: string
   dashscopeKey?: string
@@ -24,6 +25,7 @@ const AMAP_WALKING_URL = 'https://restapi.amap.com/v5/direction/walking'
 const AMAP_DRIVING_URL = 'https://restapi.amap.com/v5/direction/driving'
 const AMAP_TRANSIT_URL = 'https://restapi.amap.com/v5/direction/transit/integrated'
 const CTRIP_WENDAO_URL = 'https://externalcallback.ctrip.com/skills/api/crew/workbuddy/searchInfo'
+const MEITUAN_TRAVEL_URL = 'https://mcp-open-cater.meituan.com/v1/api/voyage/openapi/query'
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 const DASHSCOPE_SEARCH_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation'
 
@@ -164,6 +166,7 @@ export function travelToolOptions(model?: { baseURL?: string; modelKey?: string 
   return {
     amapKey: process.env.FAMILA_AMAP_API_KEY?.trim() || undefined,
     ctripKey: process.env.FAMILA_CTRIP_WENDAO_KEY?.trim() || process.env.WENDAO_API_KEY?.trim() || undefined,
+    meituanKey: process.env.FAMILA_MEITUAN_TRAVEL_KEY?.trim() || process.env.MEITUAN_TRAVEL_KEY?.trim() || undefined,
     openAiKey: process.env.FAMILA_OPENAI_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim() || undefined,
     openAiReviewModel: process.env.FAMILA_REVIEW_SEARCH_MODEL?.trim() || 'gpt-5.4-mini',
     dashscopeKey,
@@ -172,7 +175,7 @@ export function travelToolOptions(model?: { baseURL?: string; modelKey?: string 
 }
 
 export function hasAnyTravelCredential(options: TravelToolsOptions): boolean {
-  return Boolean(options.amapKey || options.ctripKey || options.openAiKey || options.dashscopeKey)
+  return Boolean(options.amapKey || options.ctripKey || options.meituanKey || options.openAiKey || options.dashscopeKey)
 }
 
 export function createTravelTools(options: TravelToolsOptions = {}): SceneTool[] {
@@ -705,13 +708,70 @@ export function createTravelTools(options: TravelToolsOptions = {}): SceneTool[]
     }
   }
 
-  return [searchPlaces, planRoute, checkPlaceReviews, queryCtripTravel]
+  const queryMeituanTravel: SceneTool = {
+    name: '问美团点评与酒旅',
+    toolId: 'query_meituan_travel',
+    brief: '美团查点评链接、酒店实价与聚餐细节',
+    readOnly: true,
+    description:
+      '调用美团旅行助手接口，获取美团/大众点评真实评分、大众点评直达链接（dpurl.cn）、餐厅聚餐场景细节（包厢/卡座/宝宝椅/订座电话）、酒店当日起步价与装修年份、住客评价摘录及景区门票价格。适合需要点评链接、聚餐细挑或与携程做酒店/门票比价时按需调用（响应约 30 秒，简单查距离和营业时间优先用 search_places / plan_route）。',
+    fields: ['问题'],
+    optionalFields: ['城市'],
+    async execute(fields, { signal }) {
+      const query = clip(fields['问题'], 400)
+      const city = clip(fields['城市'], 40) || '上海'
+      if (!query) return failed('请提供要查询的餐厅、酒店、门票或行程问题。')
+      if (!options.meituanKey) {
+        return failed('未配置美团旅行凭据（FAMILA_MEITUAN_TRAVEL_KEY），无法调用美团接口。')
+      }
+      try {
+        const data = await fetchJson(
+          MEITUAN_TRAVEL_URL,
+          signal,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: options.meituanKey
+            },
+            body: JSON.stringify({ city, query })
+          },
+          60000
+        )
+        const rawText = typeof data?.data === 'string' ? data.data : ''
+        if (data?.result !== 'SUCCESS' || !rawText.trim()) {
+          return failed('美团旅行助手未返回有效结果，可改用高德地图或携程问道查询。')
+        }
+        // Strip inline remote image markdown tags while preserving useful dpurl.cn links, ratings, and prices.
+        const cleaned = clip(
+          rawText
+            .replace(/!\[[^\]]*\]\(https?:\/\/[^)]+\)\s*/g, '')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim(),
+          4500
+        )
+        return {
+          ok: true,
+          provider: '美团旅行与点评助手',
+          accessedAt: new Date().toISOString(),
+          city,
+          query,
+          content: cleaned,
+          note: '包含美团/大众点评真实评分、直达链接与当日参考起步价；精确通勤时间与今日午休/打烊时段请以高德工具为准。'
+        }
+      } catch {
+        return failed('美团旅行助手暂时不可用或超时，未取得本次结果；可继续使用高德、携程与口碑检索完成规划。')
+      }
+    }
+  }
+
+  return [searchPlaces, planRoute, checkPlaceReviews, queryCtripTravel, queryMeituanTravel]
 }
 
 export function createTravelToolset(options: TravelToolsOptions = {}): SceneToolset {
   return {
     name: TRAVEL_TOOLSET_NAME,
-    brief: '高德地图查周边/路线/交通费、全网查口碑避雷、携程问道查行程酒店攻略',
+    brief: '高德查周边路线交通费、全网查口碑避雷、携程与美团点评比价攻略',
     keywords: TRAVEL_TOOLSET_KEYWORDS,
     tools: createTravelTools(options)
   }
