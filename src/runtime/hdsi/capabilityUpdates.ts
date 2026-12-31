@@ -24,7 +24,8 @@ export const KNOWN_CAPABILITY_KEYS = new Set([
   'exploration',
   'self_awakening',
   'self_persona',
-  'background_work'
+  'background_work',
+  'travel_planning'
 ])
 
 export const DEFAULT_CAPABILITY_UPDATES_PATH = resolve(__dirname, '../../../resources/capability-updates.json')

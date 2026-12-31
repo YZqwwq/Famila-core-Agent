@@ -14,6 +14,7 @@ import { ActivitySuspended, normalized, type RuntimeOperations } from './runtime
 import { claimsWrite, SceneActionStore, type SceneActionsOptions } from './sceneActions'
 import { claimsPermanentImage, type DeliveryMeta } from './sceneGateway'
 import { formatMindStickerIndex, type StickerStore } from './stickerStore'
+import { TRAVEL_TOOLSET_NAME, TRAVEL_TOOLSET_PROMPT } from './travelTools'
 
 function payloadObj(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -727,6 +728,9 @@ export class DirectChatEngine {
           activeToolsets.add(ts.name)
           touchedToolsets.add(ts.name)
         }
+      }
+      if (!isSelfAwakening && activeToolsets.has(TRAVEL_TOOLSET_NAME) && typeof messages[0]?.content === 'string') {
+        messages[0] = { role: 'system', content: `${messages[0].content}\n\n${TRAVEL_TOOLSET_PROMPT}` }
       }
 
       const assets = this.deps.cognition?.assets

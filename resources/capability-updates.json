@@ -19,5 +19,12 @@
     "capabilityKey": "image_gen",
     "ownerOnly": true,
     "summary": "YZ 新为你开放了自主换头像与自创表情包能力：你可以随时调用 set_avatar 把满意的自画图或设定图设为自己的聊天头像（前端实时生效），也可以调用 create_sticker 自己创作透明底专属表情包，看图满意后收进表情库并直接发出来使用。"
+  },
+  {
+    "id": "2026-12-31-travel-planning-trinity",
+    "date": "2026-12-31",
+    "capabilityKey": "travel_planning",
+    "ownerOnly": true,
+    "summary": "YZ 为你接入了「出行规划」三合一专业工具集（默认收起、聊到吃喝玩乐/口碑/预算/行程时按需展开）：高德地图查真实门店营业时间/人均与步行地铁打车费用，全网核验真实食客口碑与排队避雷，以及携程问道查跨城攻略、景点门票与酒店参考。"
   }
 ]

@@ -26,6 +26,8 @@ export type { SceneTool, SceneToolset, SceneActionsOptions } from './sceneAction
 export { createLivingTools, livingToolOptions } from './livingTools'
 export { createMarketTools, createMarketToolset, ASHARE_TOOLSET_NAME, ASHARE_TOOLSET_KEYWORDS } from './marketTools'
 import { ASHARE_TOOLSET_NAME, ASHARE_TOOLSET_KEYWORDS } from './marketTools'
+export { createTravelTools, createTravelToolset, travelToolOptions, hasAnyTravelCredential, TRAVEL_TOOLSET_NAME, TRAVEL_TOOLSET_KEYWORDS, TRAVEL_TOOLSET_PROMPT, type TravelToolsOptions } from './travelTools'
+import { TRAVEL_TOOLSET_NAME } from './travelTools'
 export { MarketWatchlist } from './marketWatchlist'
 import { MarketWatchlist } from './marketWatchlist'
 export { MIND_STANCE_PRESETS, MindStanceStore, defaultMindStance, mindStancePrompt, normalizeMindStance, type MindStanceId } from './mindStance'
@@ -515,6 +517,7 @@ export class HdsiRuntime implements AgentRuntime {
           if (this.awakening) caps.add('self_awakening')
           if (this.selfPersona) caps.add('self_persona')
           if (this.work) caps.add('background_work')
+          if (actions.toolsets?.some(ts => ts.name === TRAVEL_TOOLSET_NAME)) caps.add('travel_planning')
           return caps
         })
         await this.capabilityNotices.initialize()
