@@ -944,29 +944,34 @@ pub fn spawn_codex_run(
         };
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-        {
+        let already_busy = {
             let Ok(mut active_guard) = codex.active_job.lock() else {
                 return;
             };
             if active_guard.is_some() {
-                post_codex_event(
-                    &client,
-                    &token,
-                    &CodexEventPayload {
-                        job_id,
-                        status: "failed".to_string(),
-                        progress: None,
-                        result_summary: Some("本机已有正在运行的本地 Codex 任务，请等待结束或先取消。".to_string()),
-                        codex_session_id: None,
-                    },
-                )
-                .await;
-                return;
+                true
+            } else {
+                *active_guard = Some(ActiveJobControl {
+                    job_id: job_id.clone(),
+                    cancel_tx: Some(cancel_tx),
+                });
+                false
             }
-            *active_guard = Some(ActiveJobControl {
-                job_id: job_id.clone(),
-                cancel_tx: Some(cancel_tx),
-            });
+        };
+        if already_busy {
+            post_codex_event(
+                &client,
+                &token,
+                &CodexEventPayload {
+                    job_id,
+                    status: "failed".to_string(),
+                    progress: None,
+                    result_summary: Some("本机已有正在运行的本地 Codex 任务，请等待结束或先取消。".to_string()),
+                    codex_session_id: None,
+                },
+            )
+            .await;
+            return;
         }
         let _ = app.emit("famila-local-codex-changed", codex.status());
 
