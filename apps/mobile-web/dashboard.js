@@ -384,10 +384,18 @@
   function render(reset = false) {
     if (!reset && (page === 'memory' || page === 'attendance' || page === 'persona' || page === 'devices' || acting || budgetEditing || document.querySelector('dialog[open]'))) return
     const homePage = page === 'home'
+    const devicesPage = page === 'devices'
+    board.dataset.page = page
+    document.body.dataset.page = page
     const scenes = Array.from(screen.querySelectorAll('[data-scene-id]')).map((el) => [el.dataset.sceneId, el.open])
     const focused = screen.contains(document.activeElement) ? document.activeElement : null
     const scroll = document.body.scrollTop
-    const nav = `<nav class="fm-nav" aria-label="页面导航"><a href="${homePage ? '/' : '#home'}">${arrow}${homePage ? '对话' : '概览'}</a><b>${homePage ? '仪表盘' : ''}</b>${homePage ? '<a href="#settings">设置</a>' : '<span></span>'}</nav>`
+    const navRight = homePage
+      ? '<a href="#settings">设置</a>'
+      : devicesPage
+        ? '<button type="button" id="dv-nav-refresh" class="dv-nav-ico" aria-label="刷新设备"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>'
+        : '<span></span>'
+    const nav = `<nav class="fm-nav" aria-label="页面导航"><a href="${homePage ? '/' : '#home'}">${arrow}${homePage ? '对话' : '概览'}</a><b>${homePage ? '仪表盘' : devicesPage ? titles[page] : ''}</b>${navRight}</nav>`
     const pages = {
       home,
       tasks,
@@ -401,7 +409,7 @@
     }
     const body = Object.hasOwn(metricNames, page) ? stats(page) : pages[page]()
     screen.innerHTML =
-      nav + '<div class="fm-panel">' + (homePage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`) + body + '</div>'
+      nav + '<div class="fm-panel">' + (homePage || devicesPage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`) + body + '</div>'
     if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
     if (page === 'attendance' && owner) void mountAttendance(byId('attendance-page'), headers)
     if (page === 'persona' && owner) void mountPersona(byId('persona-page'), headers)
