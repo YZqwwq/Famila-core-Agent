@@ -390,12 +390,9 @@
     const scenes = Array.from(screen.querySelectorAll('[data-scene-id]')).map((el) => [el.dataset.sceneId, el.open])
     const focused = screen.contains(document.activeElement) ? document.activeElement : null
     const scroll = document.body.scrollTop
-    const navRight = homePage
-      ? '<a href="#settings">设置</a>'
-      : devicesPage
-        ? '<button type="button" id="dv-nav-refresh" class="dv-nav-ico" aria-label="刷新设备"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>'
-        : '<span></span>'
-    const nav = `<nav class="fm-nav" aria-label="页面导航"><a href="${homePage ? '/' : '#home'}">${arrow}${homePage ? '对话' : '概览'}</a><b>${homePage ? '仪表盘' : devicesPage ? titles[page] : ''}</b>${navRight}</nav>`
+    const nav = devicesPage
+      ? `<nav class="fm-nav dv-float-nav" aria-label="页面导航"><a href="#home" class="dv-glass-pill dv-nav-back">${arrow}<span>概览</span></a><div id="dv-nav-pill" class="dv-glass-pill dv-nav-status"><span class="dv-dot-live"></span><span>远端设备</span></div><button type="button" id="dv-nav-refresh" class="dv-glass-orb dv-nav-ico" aria-label="刷新设备"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button></nav>`
+      : `<nav class="fm-nav" aria-label="页面导航"><a href="${homePage ? '/' : '#home'}">${arrow}${homePage ? '对话' : '概览'}</a><b>${homePage ? '仪表盘' : ''}</b>${homePage ? '<a href="#settings">设置</a>' : '<span></span>'}</nav>`
     const pages = {
       home,
       tasks,

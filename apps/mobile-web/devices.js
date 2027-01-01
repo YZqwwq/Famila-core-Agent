@@ -35,10 +35,10 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
     refresh:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
-    edit:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
     trash:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+    chat:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.1A8.5 8.5 0 1 1 21 12Z"/></svg>'
   }
 
   function escapeHtml(value) {
@@ -113,16 +113,19 @@
 
   function jumpToChatWithPrompt(promptText) {
     const text = String(promptText || '').trim()
-    if (!text) return
-    try {
-      sessionStorage.setItem('famila_pending_prompt', text)
-    } catch {}
+    if (text) {
+      try {
+        sessionStorage.setItem('famila_pending_prompt', text)
+      } catch {}
+    }
     const chatNav = document.querySelector('[data-nav="chat"], a[href="/"]')
     if (chatNav) {
       chatNav.click()
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('famila-fill-prompt', { detail: { text } }))
-      }, 120)
+      if (text) {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('famila-fill-prompt', { detail: { text } }))
+        }, 120)
+      }
     } else {
       window.location.href = '/'
     }
@@ -131,7 +134,6 @@
   window.mountDevices = async function mountDevices(container, headers = {}) {
     if (!container) return
 
-    // Clean up any previous mount's live preview / listeners
     if (typeof container.__dvCleanup === 'function') {
       try { container.__dvCleanup() } catch {}
     }
@@ -148,11 +150,9 @@
       selectedDeviceId: '',
       previewPaused: false,
       localStatus: null,
-      localDeviceId: '',
-      busy: false
+      localDeviceId: ''
     }
 
-    // Mini preview session state (lives outside re-renders!)
     const preview = {
       deviceId: '',
       sessionId: '',
@@ -208,6 +208,34 @@
       }
     }
 
+    const getSelectedDevice = () => {
+      if (!state.devices.length) return null
+      const found = state.devices.find((d) => d.id === state.selectedDeviceId)
+      if (found) return found
+      return state.devices.find((d) => d.online) || state.devices[0]
+    }
+
+    const syncTopNavPill = () => {
+      const pill = document.getElementById('dv-nav-pill')
+      if (!pill) return
+      const dev = getSelectedDevice()
+      if (!dev) {
+        pill.innerHTML = '<span class="dv-dot-off"></span><span>远端设备</span>'
+        return
+      }
+      if (!dev.online) {
+        pill.innerHTML = '<span class="dv-dot-off"></span><span>设备离线</span>'
+        return
+      }
+      const appName = humanAppName(preview.activeApp || dev.activeApp)
+      const label = preview.active && preview.loaded
+        ? `LIVE · ${appName}`
+        : preview.starting
+          ? '连接画面…'
+          : `在线 · ${appName}`
+      pill.innerHTML = `<span class="dv-dot-live"></span><span>${escapeHtml(label)}</span>`
+    }
+
     const stopMiniPreview = async (silent = false) => {
       if (preview.statusTimer) {
         clearInterval(preview.statusTimer)
@@ -223,7 +251,7 @@
       preview.blockedReason = ''
       preview.starting = false
       preview.streamUrl = ''
-      const img = container.querySelector('.dv-stage-img')
+      const img = container.querySelector('.dv-bleed-img')
       if (img) {
         img.removeAttribute('src')
         img.classList.remove('is-ready')
@@ -242,12 +270,11 @@
     }
 
     const syncPreviewDom = () => {
-      const stage = container.querySelector('.dv-stage')
+      syncTopNavPill()
+      const stage = container.querySelector('.dv-bleed-stage')
       if (!stage) return
-      const img = stage.querySelector('.dv-stage-img')
-      const badge = stage.querySelector('.dv-hud-status')
-      const appPill = stage.querySelector('.dv-hud-app')
-      const mask = stage.querySelector('.dv-stage-privacy')
+      const img = stage.querySelector('.dv-bleed-img')
+      const mask = stage.querySelector('.dv-bleed-privacy')
       const toggleBtn = stage.querySelector('[data-action="toggle-preview"]')
       const dev = getSelectedDevice()
       if (!dev) return
@@ -259,6 +286,7 @@
           preview.loaded = true
           img.classList.add('is-ready')
           stage.classList.add('has-frame')
+          syncTopNavPill()
         }
         img.src = preview.streamUrl
       } else if (img && !preview.active) {
@@ -266,28 +294,6 @@
         delete img.dataset.streamUrl
         img.classList.remove('is-ready')
         stage.classList.remove('has-frame')
-      }
-
-      if (badge) {
-        if (!dev.online) {
-          badge.className = 'dv-hud-pill dv-hud-status is-off'
-          badge.innerHTML = '<span class="dv-dot-off"></span>离线'
-        } else if (preview.active && preview.loaded) {
-          badge.className = 'dv-hud-pill dv-hud-status is-live'
-          badge.innerHTML = '<span class="dv-dot-live"></span>LIVE'
-        } else if (preview.starting) {
-          badge.className = 'dv-hud-pill dv-hud-status is-live'
-          badge.innerHTML = '<span class="dv-dot-live"></span>连接中'
-        } else {
-          badge.className = 'dv-hud-pill dv-hud-status is-online'
-          badge.innerHTML = '<span class="dv-dot-live"></span>在线'
-        }
-      }
-
-      if (appPill) {
-        const appName = humanAppName(preview.activeApp || dev.activeApp)
-        appPill.textContent = appName
-        appPill.hidden = !dev.online || !appName
       }
 
       if (mask) {
@@ -323,8 +329,8 @@
       try {
         const info = await api(`/api/devices/${encodeURIComponent(dev.id)}/live/start`, 'POST', {
           fps: 1,
-          maxDim: 720,
-          quality: 52
+          maxDim: 760,
+          quality: 56
         })
         if (destroyed || state.previewPaused || getSelectedDevice()?.id !== dev.id) {
           preview.starting = false
@@ -362,13 +368,6 @@
       }
     }
 
-    const getSelectedDevice = () => {
-      if (!state.devices.length) return null
-      const found = state.devices.find((d) => d.id === state.selectedDeviceId)
-      if (found) return found
-      return state.devices.find((d) => d.online) || state.devices[0]
-    }
-
     const loadLocal = async () => {
       if (!isDesktopShell()) return
       try {
@@ -390,7 +389,6 @@
       try {
         const [data] = await Promise.all([api('/api/devices'), loadLocal()])
         state.devices = Array.isArray(data.devices) ? data.devices : []
-        // Sort online devices first
         state.devices.sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)))
         if (!state.selectedDeviceId || !state.devices.some((d) => d.id === state.selectedDeviceId)) {
           state.selectedDeviceId = state.devices[0]?.id || ''
@@ -719,7 +717,7 @@
       await startStream()
     }
 
-    // ─── Native iOS Bottom Sheets ───
+    // ─── Light Crystal Bottom Sheets ───
     const openDeviceMenuSheet = (dev) => {
       let confirmDelete = false
       openSheet({
@@ -730,7 +728,7 @@
             <label class="dv-sheet-label" for="dv-sheet-rename-input">设备名称</label>
             <div class="dv-sheet-input-row">
               <input id="dv-sheet-rename-input" type="text" class="dv-sheet-input" maxlength="48" value="${escapeHtml(dev.name)}" placeholder="输入易记的设备名称" />
-              <button type="button" class="dv-sheet-btn-dark" data-sheet="save-rename">保存</button>
+              <button type="button" class="dv-sheet-btn-primary" data-sheet="save-rename">保存</button>
             </div>
           </div>
           <div class="dv-sheet-actions">
@@ -742,7 +740,7 @@
               </button>
               <button type="button" class="dv-sheet-row" data-sheet="refresh-preview">
                 <span class="dv-sheet-row-ico is-emerald">${ICONS.refresh}</span>
-                <span class="dv-sheet-row-text">重新连接缩略预览</span>
+                <span class="dv-sheet-row-text">重新连接实时预览</span>
                 <span class="dv-sheet-chev">${ICONS.chevron}</span>
               </button>
             ` : ''}
@@ -775,7 +773,7 @@
             state.previewPaused = false
             await stopMiniPreview(true)
             void maybeStartMiniPreview()
-            showToast('已刷新预览画面')
+            showToast('已刷新实时画面')
           })
           const delBtn = sheet.querySelector('[data-sheet="delete-dev"]')
           const delLabel = sheet.querySelector('[data-del-label]')
@@ -813,7 +811,7 @@
             <strong>${dev.effectiveViewEnabled ? '已开启实时看屏' : '当前已暂停看屏'}</strong>
             <p>${dev.effectiveViewEnabled
               ? '你可以在手机上预览或全屏查看这台电脑，也可以直接问 Famila「帮我看看电脑现在在干嘛」。切到微信、网银等敏感窗口时会自动遮蔽。'
-              : '为了保护你的隐私，看屏开关只能在电脑本机打开：在电脑的 Famila 左侧点「远端设备」→ 打开「允许看屏」。'}</p>
+              : '为了保护隐私，看屏开关只能在电脑本机打开：在电脑的 Famila 左侧点「远端设备」→ 打开「允许看屏」。'}</p>
           </div>
         `
       } else if (isCtrl) {
@@ -827,7 +825,7 @@
           ${!dev.effectiveControlEnabled ? `
           <ol class="dv-sheet-steps">
             <li><span>1</span><div>在电脑上打开 Famila 桌面端，点击左侧 <strong>「远端设备」</strong></div></li>
-            <li><span>2</span><div>打开 <strong>「允许操作电脑」</strong> 开关即可（随时可按 <code>Ctrl+Alt+Shift+Esc</code> 紧急停止）</div></li>
+            <li><span>2</span><div>打开 <strong>「允许远程操控」</strong> 开关即可（随时可按 <code>Ctrl+Alt+Shift+Esc</code> 紧急停止）</div></li>
           </ol>` : `
           <div class="dv-sheet-tip">紧急停止快捷键：电脑端随时按 <code>Ctrl+Alt+Shift+Esc</code> 一键收回控制权</div>`}
         `
@@ -875,7 +873,7 @@
             </div>
             <div class="dv-sheet-input-row">
               <input type="text" class="dv-sheet-input" data-ps="input" placeholder="输入应用名，如 微信 / Telegram / 1Password" />
-              <button type="button" class="dv-sheet-btn-dark" data-ps="add">添加</button>
+              <button type="button" class="dv-sheet-btn-primary" data-ps="add">添加</button>
             </div>
           </div>
           <div class="dv-sheet-foot">
@@ -983,7 +981,6 @@
       })
     }
 
-    // ─── Desktop-only local controls card ───
     const renderSelfCard = () => {
       const ls = state.localStatus
       if (!isDesktopShell() || !ls) return ''
@@ -994,7 +991,7 @@
       const folders = Array.isArray(ls.codexWorkspaces) ? ls.codexWorkspaces : []
       return `
         <div class="dv-sec-label">本机权限开关</div>
-        <section class="dv-card dv-self-card">
+        <section class="dv-glass-card dv-self-card">
           <div class="dv-sw-row">
             <div class="dv-sw-copy">
               <strong>允许看屏</strong>
@@ -1056,197 +1053,243 @@
       `).join('')
     }
 
-    const renderHeroCard = (dev) => {
+    // ─── Flighty Top Full-Bleed Live Viewport ───
+    const renderBleedStage = (dev) => {
       if (!dev) {
         return `
-          <section class="dv-hero-card dv-empty-card">
-            <div class="dv-empty-ico">${ICONS.monitor}</div>
-            <h3>还没有绑定电脑</h3>
-            <p>在 Windows 或 Mac 上安装并登录 Famila 桌面端，这里会自动显示你的电脑画面。</p>
-          </section>
+          <div class="dv-bleed-stage is-empty">
+            <div class="dv-bleed-placeholder">
+              <div class="dv-bleed-orb-ico">${ICONS.monitor}</div>
+              <strong>尚未绑定任何电脑</strong>
+              <span>在 Windows 或 Mac 登录 Famila 桌面端即可自动上线</span>
+            </div>
+          </div>
         `
       }
 
       const online = Boolean(dev.online)
       const viewOn = Boolean(dev.effectiveViewEnabled)
       const ctrlOn = Boolean(dev.effectiveControlEnabled)
-      const codexOn = Boolean(dev.effectiveCodexEnabled)
       const isSelf = Boolean(state.localDeviceId && dev.id === state.localDeviceId)
-      const devWs = state.codexWorkspaces.filter((w) => w.deviceId === dev.id)
-      const appName = humanAppName(preview.activeApp || dev.activeApp)
       const canLive = online && viewOn
 
-      const subParts = [
-        platformLabel(dev.platform),
-        dev.appVersion ? `v${dev.appVersion}` : '',
-        devWs.length ? `项目 ${devWs.map((w) => w.alias).slice(0, 2).join('·')}` : (online ? formatAgo(dev.lastSeenAt) : `上次 ${formatStamp(dev.lastSeenAt)}`)
-      ].filter(Boolean)
-
-      const stageFallbackHtml = !online
-        ? `<div class="dv-stage-placeholder">
-             <div class="dv-stage-device-ico">${deviceIcon(dev.platform)}</div>
+      const placeholderHtml = !online
+        ? `<div class="dv-bleed-placeholder">
+             <div class="dv-bleed-orb-ico">${deviceIcon(dev.platform)}</div>
              <strong>设备已休眠或离线</strong>
-             <span>打开电脑上的 Famila 桌面端即可自动连线</span>
+             <span>打开电脑端 Famila 后会自动连线 · 上次 ${escapeHtml(formatStamp(dev.lastSeenAt))}</span>
            </div>`
         : !viewOn
-          ? `<div class="dv-stage-placeholder">
-               <div class="dv-stage-device-ico">${ICONS.lock}</div>
-               <strong>已在电脑端暂停看屏</strong>
-               <span>在电脑的 Famila → 远端设备里开启即可预览</span>
+          ? `<div class="dv-bleed-placeholder">
+               <div class="dv-bleed-orb-ico">${ICONS.lock}</div>
+               <strong>电脑端已暂停看屏</strong>
+               <span>在电脑的 Famila → 远端设备里打开「允许看屏」</span>
              </div>`
           : isSelf
-            ? `<div class="dv-stage-placeholder">
-                 <div class="dv-stage-device-ico is-glow">${deviceIcon(dev.platform)}</div>
+            ? `<div class="dv-bleed-placeholder">
+                 <div class="dv-bleed-orb-ico is-glow">${deviceIcon(dev.platform)}</div>
                  <strong>你正在使用这台电脑</strong>
-                 <span>已就绪 · 可从手机端随时实时观看${ctrlOn ? '与操控' : ''}</span>
+                 <span>已就绪 · 随时可用手机实时观看${ctrlOn ? '与接管' : ''}</span>
                </div>`
-            : `<div class="dv-stage-placeholder">
-                 <div class="dv-stage-orb-wrap">
-                   <span class="dv-stage-play-orb">${ICONS.play}</span>
-                 </div>
-                 <span>${state.previewPaused ? '缩略预览已暂停 · 轻点进入全屏' : '正在连接实时桌面预览…'}</span>
+            : `<div class="dv-bleed-placeholder">
+                 <div class="dv-bleed-orb-ico is-glow">${ICONS.play}</div>
+                 <strong>${state.previewPaused ? '缩略预览已暂停' : '正在连接实时桌面…'}</strong>
+                 <span>${state.previewPaused ? '轻点此处或下方按钮进入全屏画面' : '1 秒轻量预览 · 保护流量与隐私'}</span>
                </div>`
 
       return `
-        <section class="dv-hero-card ${online ? 'is-online' : 'is-offline'}">
-          <div class="dv-stage ${canLive ? 'is-clickable' : ''}" ${canLive ? `data-action="open-live"` : ''}>
-            <img class="dv-stage-img" alt="${escapeHtml(dev.name)} 实时画面" draggable="false" />
-            ${stageFallbackHtml}
-            <div class="dv-stage-scrim"></div>
-            <div class="dv-stage-top">
-              <span class="dv-hud-pill dv-hud-status ${online ? 'is-online' : 'is-off'}">
-                <span class="${online ? 'dv-dot-live' : 'dv-dot-off'}"></span>${online ? '在线' : '离线'}
-              </span>
-              <span class="dv-hud-pill dv-hud-app" ${!online || !appName ? 'hidden' : ''}>${escapeHtml(appName)}</span>
+        <div class="dv-bleed-stage ${canLive ? 'is-clickable' : ''}" ${canLive ? 'data-action="open-live"' : ''}>
+          <img class="dv-bleed-img" alt="${escapeHtml(dev.name)} 实时桌面" draggable="false" />
+          ${placeholderHtml}
+          <div class="dv-bleed-fade"></div>
+          ${canLive && !isSelf ? `
+            <div class="dv-bleed-center-orb" aria-hidden="true">${ICONS.expand}</div>
+            <div class="dv-bleed-hud-bottom">
+              <span class="dv-glass-chip-xs">${ctrlOn ? '轻点画面 · 全屏接管' : '轻点画面 · 放大观看'}</span>
+              <button type="button" class="dv-glass-orb-sm" data-action="toggle-preview" aria-label="${state.previewPaused ? '开启缩略预览' : '暂停缩略预览'}">${state.previewPaused ? ICONS.play : ICONS.pause}</button>
             </div>
-            ${canLive && !isSelf ? `
-              <div class="dv-stage-center-orb" aria-hidden="true">${ICONS.expand}</div>
-              <div class="dv-stage-bottom">
-                <span class="dv-stage-hint">${ctrlOn ? '轻点画面 · 全屏接管操控' : '轻点画面 · 全屏实时观看'}</span>
-                <button type="button" class="dv-hud-ico-btn" data-action="toggle-preview" aria-label="${state.previewPaused ? '开启缩略预览' : '暂停缩略预览'}">${state.previewPaused ? ICONS.play : ICONS.pause}</button>
-              </div>
-            ` : ''}
-            <div class="dv-stage-privacy" hidden>
-              <div class="dv-stage-privacy-ico">${ICONS.shield}</div>
-              <span>检测到敏感应用，已自动隐私遮蔽</span>
-            </div>
+          ` : ''}
+          <div class="dv-bleed-privacy" hidden>
+            <div class="dv-bleed-privacy-ico">${ICONS.shield}</div>
+            <span>检测到敏感应用，已自动隐私遮蔽</span>
           </div>
-
-          <div class="dv-hero-body">
-            <div class="dv-hero-head">
-              <div class="dv-hero-titles">
-                <h2 class="dv-hero-name">${escapeHtml(dev.name)}</h2>
-                <p class="dv-hero-sub">${escapeHtml(subParts.join(' · '))}</p>
-              </div>
-              <button type="button" class="dv-more-btn" data-action="device-menu" aria-label="设备设置与更多操作">${ICONS.more}</button>
-            </div>
-
-            <div class="dv-cap-strip">
-              <button type="button" class="dv-cap-pill ${viewOn ? 'is-ok' : 'is-muted'}" data-cap="view">
-                <span class="dv-cap-svg">${ICONS.eye}</span>
-                <span>${viewOn ? '看屏已开' : '看屏未开'}</span>
-              </button>
-              <button type="button" class="dv-cap-pill ${ctrlOn ? 'is-ok' : (online ? 'is-warn' : 'is-muted')}" data-cap="control">
-                <span class="dv-cap-svg">${ctrlOn ? ICONS.cursor : ICONS.lock}</span>
-                <span>${ctrlOn ? '操控已开' : '操控未开'}</span>
-              </button>
-              <button type="button" class="dv-cap-pill ${codexOn ? 'is-indigo' : 'is-muted'}" data-cap="codex">
-                <span class="dv-cap-svg">${ICONS.code}</span>
-                <span>${!codexOn ? '编程未开' : dev.codexMode === 'read_write' ? '编程可写' : '编程只读'}</span>
-              </button>
-            </div>
-
-            ${canLive ? `
-              <button type="button" class="dv-cta ${ctrlOn ? 'is-control' : 'is-view'}" data-action="open-live">
-                <span class="dv-cta-svg">${ICONS.expand}</span>
-                <span>${ctrlOn ? '全屏接管并操控电脑' : '全屏观看实时画面'}</span>
-              </button>
-            ` : `
-              <button type="button" class="dv-cta is-disabled" disabled>
-                <span>${!online ? '设备离线 · 无法连接' : '需在电脑端开启看屏'}</span>
-              </button>
-            `}
-          </div>
-        </section>
+        </div>
       `
     }
 
     const render = () => {
       if (state.loading) {
-        container.innerHTML = `<div class="dv-app"><div class="dv-skeleton-card"></div><div class="dv-skeleton-row"><span></span><span></span></div></div>`
+        container.innerHTML = `
+          <div class="dv-flighty">
+            <div class="dv-bleed-stage is-loading"></div>
+            <div class="dv-pull-sheet">
+              <div class="dv-pull-grab"><span></span></div>
+              <div class="dv-skel-bar"></div>
+              <div class="dv-skel-grid"><span></span><span></span></div>
+            </div>
+          </div>
+        `
         return
       }
 
       const selected = getSelectedDevice()
+      const online = Boolean(selected?.online)
+      const viewOn = Boolean(selected?.effectiveViewEnabled)
+      const ctrlOn = Boolean(selected?.effectiveControlEnabled)
+      const codexOn = Boolean(selected?.effectiveCodexEnabled)
+      const canLive = online && viewOn
+      const devWs = selected ? state.codexWorkspaces.filter((w) => w.deviceId === selected.id) : []
       const privacyOn = state.privacy?.enabled !== false
       const privacyCount = Array.isArray(state.privacy?.apps) ? state.privacy.apps.length : 0
 
+      const metaLine = selected
+        ? [
+            platformLabel(selected.platform),
+            selected.appVersion ? `v${selected.appVersion}` : '',
+            online ? formatAgo(selected.lastSeenAt) : `离线 · ${formatStamp(selected.lastSeenAt)}`,
+            devWs.length ? `项目 ${devWs.map((w) => w.alias).slice(0, 2).join('·')}` : ''
+          ].filter(Boolean).join(' · ')
+        : ''
+
       container.innerHTML = `
-        <div class="dv-app">
-          <div class="dv-toast-slot"></div>
-          ${renderRunningJobBanner()}
+        <div class="dv-flighty">
+          <!-- Top Full-Bleed Live Viewport (Flighty #3) -->
+          ${renderBleedStage(selected)}
 
-          ${state.devices.length > 1 ? `
-            <div class="dv-switcher" role="tablist" aria-label="选择设备">
-              ${state.devices.map((d) => {
-                const active = selected && d.id === selected.id
-                return `
-                  <button type="button" role="tab" aria-selected="${active ? 'true' : 'false'}"
-                    class="dv-sw-pill ${active ? 'is-active' : ''} ${d.online ? 'is-online' : 'is-offline'}"
-                    data-select-dev="${escapeHtml(d.id)}">
-                    <span class="dv-sw-dot"></span>
-                    <span>${escapeHtml(shortDeviceName(d.name))}</span>
-                  </button>
-                `
-              }).join('')}
-            </div>
-          ` : ''}
+          <!-- Pull-Up Light Luminous Glass Sheet (Flighty #3 + Opal Light Glass #2) -->
+          <main class="dv-pull-sheet">
+            <div class="dv-pull-grab" aria-hidden="true"><span></span></div>
+            <div class="dv-toast-slot"></div>
+            ${renderRunningJobBanner()}
 
-          ${renderHeroCard(selected)}
+            ${selected ? `
+              <!-- Flighty Precision Title Header -->
+              <header class="dv-sheet-hero-head">
+                <div class="dv-sheet-hero-titles">
+                  <h1>${escapeHtml(selected.name)}</h1>
+                  <p>${escapeHtml(metaLine)}</p>
+                </div>
+                <button type="button" class="dv-glass-orb-soft" data-action="device-menu" aria-label="设备更多设置">${ICONS.more}</button>
+              </header>
 
-          ${renderSelfCard()}
+              <!-- Translucent Device Switcher Pills -->
+              ${state.devices.length > 1 ? `
+                <div class="dv-switcher" role="tablist" aria-label="切换设备">
+                  ${state.devices.map((d) => {
+                    const active = d.id === selected.id
+                    return `
+                      <button type="button" role="tab" aria-selected="${active ? 'true' : 'false'}"
+                        class="dv-sw-pill ${active ? 'is-active' : ''} ${d.online ? 'is-online' : 'is-offline'}"
+                        data-select-dev="${escapeHtml(d.id)}">
+                        <span class="dv-sw-dot"></span>
+                        <span>${escapeHtml(shortDeviceName(d.name))}</span>
+                      </button>
+                    `
+                  }).join('')}
+                </div>
+              ` : ''}
 
-          <div class="dv-sec-label">快捷让 Famila 帮我</div>
-          <section class="dv-bento-grid">
-            <button type="button" class="dv-bento-tile" data-prompt="帮我看看电脑现在在干嘛">
-              <span class="dv-orb is-sky">${ICONS.eye}</span>
-              <strong>看看电脑在干嘛</strong>
-              <span>实时截屏汇报当前画面</span>
-            </button>
-            <button type="button" class="dv-bento-tile" data-prompt="帮我看看电脑上接了哪些项目和最近会话">
-              <span class="dv-orb is-indigo">${ICONS.code}</span>
-              <strong>查本地编程项目</strong>
-              <span>列出项目与最近会话</span>
-            </button>
-            <button type="button" class="dv-bento-wide" data-prompt="帮我总结一下电脑屏幕上现在打开的内容">
-              <span class="dv-orb is-amber">${ICONS.spark}</span>
-              <div class="dv-bento-wide-copy">
-                <strong>总结当前屏幕内容</strong>
-                <span>读取页面重点并给出建议</span>
-              </div>
-              <span class="dv-bento-chev">${ICONS.chevron}</span>
-            </button>
-          </section>
+              <!-- Flighty 3-Col Crystal Telemetry Spec Bar -->
+              <section class="dv-glass-card dv-telemetry-bar" aria-label="设备能力状态">
+                <button type="button" class="dv-tel-col" data-cap="view">
+                  <span class="dv-tel-label">实时看屏</span>
+                  <span class="dv-tel-val ${viewOn ? 'is-ok' : 'is-muted'}">
+                    <i class="dv-tel-dot"></i>${viewOn ? '已开启' : '未开启'}
+                  </span>
+                </button>
+                <button type="button" class="dv-tel-col" data-cap="control">
+                  <span class="dv-tel-label">远程操控</span>
+                  <span class="dv-tel-val ${ctrlOn ? 'is-ok' : (online ? 'is-warn' : 'is-muted')}">
+                    <i class="dv-tel-dot"></i>${ctrlOn ? '已开启' : '需解锁'}
+                  </span>
+                </button>
+                <button type="button" class="dv-tel-col" data-cap="codex">
+                  <span class="dv-tel-label">编程助手</span>
+                  <span class="dv-tel-val ${codexOn ? 'is-indigo' : 'is-muted'}">
+                    <i class="dv-tel-dot"></i>${!codexOn ? '未开启' : selected.codexMode === 'read_write' ? '可改写' : '仅只读'}
+                  </span>
+                </button>
+              </section>
 
-          <div class="dv-sec-label">安全与透明</div>
-          <section class="dv-util-grid">
-            <button type="button" class="dv-util-tile" data-action="open-privacy">
-              <div class="dv-util-top">
-                <span class="dv-orb ${privacyOn ? 'is-emerald' : 'is-gray'}">${ICONS.shield}</span>
-                <span class="dv-util-pill ${privacyOn ? 'is-ok' : 'is-muted'}">${privacyOn ? '保护中' : '已关闭'}</span>
-              </div>
-              <strong>隐私防窥</strong>
-              <span>${privacyCount} 个敏感应用自动遮蔽</span>
+              <!-- Radiant Light-Glass Primary CTA -->
+              ${canLive ? `
+                <button type="button" class="dv-crystal-cta ${ctrlOn ? 'is-control' : 'is-view'}" data-action="open-live">
+                  <span class="dv-cta-svg">${ICONS.expand}</span>
+                  <span>${ctrlOn ? '全屏接管并操控电脑' : '全屏观看实时画面'}</span>
+                </button>
+              ` : `
+                <button type="button" class="dv-crystal-cta is-disabled" disabled>
+                  <span>${!online ? '设备离线 · 打开电脑端后自动连线' : '需在电脑本机开启「允许看屏」'}</span>
+                </button>
+              `}
+            ` : ''}
+
+            ${renderSelfCard()}
+
+            <!-- Frosted Glass Bento Quick Actions -->
+            <div class="dv-sec-label">快捷让 Famila 帮我</div>
+            <section class="dv-bento-grid">
+              <button type="button" class="dv-glass-card dv-bento-tile" data-prompt="帮我看看电脑现在在干嘛">
+                <span class="dv-gem is-sky">${ICONS.eye}</span>
+                <strong>看看电脑在干嘛</strong>
+                <span>实时截屏汇报当前画面</span>
+              </button>
+              <button type="button" class="dv-glass-card dv-bento-tile" data-prompt="帮我看看电脑上接了哪些项目和最近会话">
+                <span class="dv-gem is-indigo">${ICONS.code}</span>
+                <strong>查本地编程项目</strong>
+                <span>列出项目与最近会话</span>
+              </button>
+              <button type="button" class="dv-glass-card dv-bento-wide" data-prompt="帮我总结一下电脑屏幕上现在打开的内容">
+                <span class="dv-gem is-amber">${ICONS.spark}</span>
+                <div class="dv-bento-wide-copy">
+                  <strong>总结当前屏幕内容</strong>
+                  <span>读取页面重点并给出建议</span>
+                </div>
+                <span class="dv-bento-chev">${ICONS.chevron}</span>
+              </button>
+            </section>
+
+            <!-- Frosted Glass Utility Cards -->
+            <div class="dv-sec-label">安全与透明</div>
+            <section class="dv-util-grid">
+              <button type="button" class="dv-glass-card dv-util-tile" data-action="open-privacy">
+                <div class="dv-util-top">
+                  <span class="dv-gem ${privacyOn ? 'is-emerald' : 'is-gray'}">${ICONS.shield}</span>
+                  <span class="dv-util-pill ${privacyOn ? 'is-ok' : 'is-muted'}">${privacyOn ? '保护中' : '已关闭'}</span>
+                </div>
+                <strong>隐私防窥</strong>
+                <span>${privacyCount} 个敏感应用自动遮蔽</span>
+              </button>
+              <button type="button" class="dv-glass-card dv-util-tile" data-action="open-logs">
+                <div class="dv-util-top">
+                  <span class="dv-gem is-indigo">${ICONS.clock}</span>
+                  <span class="dv-util-pill is-indigo">${state.logs.length} 条</span>
+                </div>
+                <strong>操作记录</strong>
+                <span>每次看屏与操作透明可查</span>
+              </button>
+            </section>
+          </main>
+
+          <!-- Floating Liquid Glass Native Bottom Dock -->
+          <nav class="dv-float-dock" aria-label="快捷导航">
+            <button type="button" class="dv-dock-item is-active" data-dock="devices">
+              <span class="dv-dock-ico">${ICONS.monitor}</span>
+              <span>设备</span>
             </button>
-            <button type="button" class="dv-util-tile" data-action="open-logs">
-              <div class="dv-util-top">
-                <span class="dv-orb is-indigo">${ICONS.clock}</span>
-                <span class="dv-util-pill is-neutral">${state.logs.length} 条</span>
-              </div>
-              <strong>操作记录</strong>
-              <span>每次看屏与操作可查</span>
+            <button type="button" class="dv-dock-item" data-dock="chat">
+              <span class="dv-dock-ico">${ICONS.chat}</span>
+              <span>对话</span>
             </button>
-          </section>
+            <button type="button" class="dv-dock-item" data-dock="privacy">
+              <span class="dv-dock-ico">${ICONS.shield}</span>
+              <span>防窥</span>
+            </button>
+            <button type="button" class="dv-dock-item" data-dock="logs">
+              <span class="dv-dock-ico">${ICONS.clock}</span>
+              <span>记录</span>
+            </button>
+          </nav>
         </div>
       `
 
@@ -1305,6 +1348,14 @@
       container.querySelector('[data-action="open-privacy"]')?.addEventListener('click', openPrivacySheet)
       container.querySelector('[data-action="open-logs"]')?.addEventListener('click', openLogsSheet)
 
+      container.querySelector('[data-dock="devices"]')?.addEventListener('click', () => {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        document.body.scrollTo?.({ top: 0, behavior: 'smooth' })
+      })
+      container.querySelector('[data-dock="chat"]')?.addEventListener('click', () => jumpToChatWithPrompt(''))
+      container.querySelector('[data-dock="privacy"]')?.addEventListener('click', openPrivacySheet)
+      container.querySelector('[data-dock="logs"]')?.addEventListener('click', openLogsSheet)
+
       container.querySelectorAll('[data-action="cancel-job"]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const jobId = btn.dataset.job
@@ -1321,7 +1372,7 @@
         })
       })
 
-      // Local desktop switches
+      // Desktop self controls
       container.querySelector('[data-local="toggle-view"]')?.addEventListener('click', async () => {
         const next = !state.localStatus?.allowRemoteView
         try {
@@ -1395,7 +1446,6 @@
       })
     }
 
-    // Wire top nav bar circular refresh icon
     const navRefresh = document.getElementById('dv-nav-refresh')
     const onNavRefresh = () => void load(true)
     navRefresh?.addEventListener('click', onNavRefresh)
