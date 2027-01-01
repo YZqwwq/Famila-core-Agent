@@ -225,6 +225,20 @@ fn write_config_secure(path: &PathBuf, cfg: &StoredLocalCodexConfig) {
     }
 }
 
+fn clean_display_path(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{stripped}");
+        }
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return stripped.to_string();
+        }
+    }
+    s
+}
+
 fn sanitize_alias(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.trim().chars() {
@@ -475,7 +489,18 @@ impl LocalCodexManager {
             .map(|d| d.join("local-codex.json"));
         if let Some(p) = path {
             if let Ok(raw) = fs::read_to_string(&p) {
-                if let Ok(parsed) = serde_json::from_str::<StoredLocalCodexConfig>(&raw) {
+                if let Ok(mut parsed) = serde_json::from_str::<StoredLocalCodexConfig>(&raw) {
+                    let mut normalized = false;
+                    for w in &mut parsed.workspaces {
+                        let cleaned = clean_display_path(Path::new(&w.path));
+                        if cleaned != w.path {
+                            w.path = cleaned;
+                            normalized = true;
+                        }
+                    }
+                    if normalized {
+                        write_config_secure(&p, &parsed);
+                    }
                     if let Ok(mut guard) = self.config.lock() {
                         *guard = parsed;
                     }
@@ -571,7 +596,7 @@ impl LocalCodexManager {
             return Err("所选路径不是有效文件夹".to_string());
         }
         let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let path_str = canonical.to_string_lossy().to_string();
+        let path_str = clean_display_path(&canonical);
         let base_name = canonical
             .file_name()
             .and_then(|n| n.to_str())
@@ -905,7 +930,7 @@ pub fn spawn_codex_run(
                 .iter()
                 .find(|w| w.alias.eq_ignore_ascii_case(cmd.workspace_alias.trim()));
             match found {
-                Some(w) if Path::new(&w.path).is_dir() => Some(PathBuf::from(&w.path)),
+                Some(w) if Path::new(&w.path).is_dir() => Some(PathBuf::from(clean_display_path(Path::new(&w.path)))),
                 _ => {
                     post_codex_event(
                         &client,
@@ -925,7 +950,7 @@ pub fn spawn_codex_run(
         } else if !cmd.session_id.trim().is_empty() {
             cfg.workspaces
                 .first()
-                .map(|w| PathBuf::from(&w.path))
+                .map(|w| PathBuf::from(clean_display_path(Path::new(&w.path))))
                 .filter(|p| p.is_dir())
         } else {
             post_codex_event(

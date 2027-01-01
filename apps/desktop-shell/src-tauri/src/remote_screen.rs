@@ -397,6 +397,26 @@ impl RemoteScreenManager {
     }
 }
 
+fn append_worker_log(app: &AppHandle, msg: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let log_path = dir.join("remote-worker.log");
+        if let Ok(meta) = fs::metadata(&log_path) {
+            if meta.len() > 256 * 1024 {
+                let _ = fs::write(&log_path, "");
+            }
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+            use std::io::Write;
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+}
+
 pub fn spawn_remote_screen_worker(
     app: AppHandle,
     manager: Arc<RemoteScreenManager>,
@@ -408,8 +428,12 @@ pub fn spawn_remote_screen_worker(
             .build()
         {
             Ok(c) => c,
-            Err(_) => return,
+            Err(err) => {
+                append_worker_log(&app, &format!("reqwest client build failed: {err}"));
+                return;
+            }
         };
+        append_worker_log(&app, &format!("remote worker started v{}", env!("CARGO_PKG_VERSION")));
 
         let mut backoff_secs: u64 = 2;
         let mut poll_cycles: u64 = 0;
@@ -517,7 +541,19 @@ pub fn spawn_remote_screen_worker(
                         }
                     }
                 }
-                _ => {
+                Ok(resp) => {
+                    append_worker_log(&app, &format!("poll non-2xx HTTP {}", resp.status().as_u16()));
+                    let woke = tokio::time::timeout(Duration::from_secs(backoff_secs), manager.wake.notified())
+                        .await
+                        .is_ok();
+                    if woke {
+                        backoff_secs = 2;
+                    } else {
+                        backoff_secs = (backoff_secs * 2).min(30);
+                    }
+                }
+                Err(err) => {
+                    append_worker_log(&app, &format!("poll error: {err}"));
                     let woke = tokio::time::timeout(Duration::from_secs(backoff_secs), manager.wake.notified())
                         .await
                         .is_ok();
