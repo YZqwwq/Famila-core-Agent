@@ -27,6 +27,7 @@ export const KNOWN_CAPABILITY_KEYS = new Set([
   'background_work',
   'travel_planning',
   'remote_screen',
+  'remote_desktop_control',
   'local_codex'
 ])
 

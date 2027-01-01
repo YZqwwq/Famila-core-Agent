@@ -306,6 +306,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     throw Error('Configure identitiesFile, identities, or a mobile passphrase of at least 16 characters')
   }
   const app = Fastify({ https: tls, bodyLimit: 96 * 1024 })
+  app.addContentTypeParser('image/jpeg', { parseAs: 'buffer' }, (_req, body, done) => done(null, body))
   const allowedOrigins = new Set([origin])
   if (previousOrigin) allowedOrigins.add(previousOrigin)
 
@@ -393,7 +394,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     const routeEarly = req.routeOptions.url
     const deviceBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+famdev_[a-f0-9]{48}$/i.test(req.headers.authorization.trim())
-    const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && ['/api/devices/result', '/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result'].includes(routeEarly)))
+    const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && ['/api/devices/result', '/api/devices/control-result', '/api/devices/live-frame', '/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result'].includes(routeEarly)))
     if (!isDeviceDaemon && ['POST','DELETE'].includes(req.method) && !allowedOrigins.has(req.headers.origin)) {
       console.warn(`[mobile] rejected ${req.method} ${req.url} origin=${String(req.headers.origin || '(none)')}`)
       return res.code(403).send()
@@ -825,6 +826,27 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
         const r = await upstream('/api/devices/' + id, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, req.identity)
         return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
       }
+      if (route === '/api/devices/:id/control' && req.method === 'POST') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const r = await upstream('/api/devices/' + id + '/control', { method: 'POST', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(22000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/:id/live/start' && req.method === 'POST') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const r = await upstream('/api/devices/' + id + '/live/start', { method: 'POST', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/:id/live/stop' && req.method === 'POST') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const r = await upstream('/api/devices/' + id + '/live/stop', { method: 'POST', body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
+      if (route === '/api/devices/:id/live/status' && req.method === 'GET') {
+        const id = encodeURIComponent(String(req.params.id || ''))
+        const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+        const r = await upstream('/api/devices/' + id + '/live/status' + qs, { signal: AbortSignal.timeout(6000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
       return res.code(404).send({ error: 'Not found' })
     } catch {
       return res.code(503).send({ error: '远端设备服务暂不可用' })
@@ -835,6 +857,32 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.post('/api/devices/privacy', devicesProxy)
   app.post('/api/devices/:id', devicesProxy)
   app.delete('/api/devices/:id', devicesProxy)
+  app.post('/api/devices/:id/control', devicesProxy)
+  app.post('/api/devices/:id/live/start', devicesProxy)
+  app.post('/api/devices/:id/live/stop', devicesProxy)
+  app.get('/api/devices/:id/live/status', devicesProxy)
+  app.get('/api/devices/:id/live/stream', async (req, res) => {
+    if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const id = encodeURIComponent(String(req.params.id || ''))
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+    const ctrl = new AbortController()
+    req.raw.once('close', () => ctrl.abort())
+    try {
+      const r = await upstream('/api/devices/' + id + '/live/stream' + qs, { signal: ctrl.signal }, req.identity)
+      if (!r.ok || !r.body) {
+        await r.body?.cancel()
+        return res.code(r.status || 503).send()
+      }
+      return res
+        .header('Content-Type', r.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=familaframe')
+        .header('Cache-Control', 'private, no-cache, no-store, no-transform')
+        .header('X-Accel-Buffering', 'no')
+        .send(Readable.fromWeb(r.body))
+    } catch {
+      return res.code(503).send()
+    }
+  })
   app.get('/api/devices/poll', async (req, res) => {
     const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
     if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
@@ -860,6 +908,40 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
     } catch {
       return res.code(503).send({ error: 'Device result upload failed' })
+    }
+  })
+  app.post('/api/devices/control-result', { bodyLimit: 8 * 1024 ** 2 }, async (req, res) => {
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const ownerId = { userId: 'yz', role: 'owner' }
+    try {
+      const r = await upstream('/api/devices/control-result', { method: 'POST', headers: { 'x-famila-device-token': auth }, body: JSON.stringify(req.body || {}), signal: AbortSignal.timeout(15000) }, ownerId)
+      return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+    } catch {
+      return res.code(503).send({ error: 'Device control result failed' })
+    }
+  })
+  app.post('/api/devices/live-frame', { bodyLimit: 4 * 1024 ** 2 }, async (req, res) => {
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return res.code(401).send({ error: 'Invalid device token' })
+    if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })
+    const ownerId = { userId: 'yz', role: 'owner' }
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+    const isBuf = Buffer.isBuffer(req.body)
+    try {
+      const r = await upstream('/api/devices/live-frame' + qs, {
+        method: 'POST',
+        headers: {
+          'x-famila-device-token': auth,
+          'content-type': isBuf ? (req.headers['content-type'] || 'image/jpeg') : 'application/octet-stream'
+        },
+        body: isBuf ? req.body : Buffer.alloc(0),
+        signal: AbortSignal.timeout(8000)
+      }, ownerId)
+      return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+    } catch {
+      return res.code(503).send({ error: 'Live frame relay failed' })
     }
   })
   for (const codexPath of ['/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result']) {

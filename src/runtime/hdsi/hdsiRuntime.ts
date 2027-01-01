@@ -532,6 +532,7 @@ export class HdsiRuntime implements AgentRuntime {
           if (actions.toolsets?.some(ts => ts.name === TRAVEL_TOOLSET_NAME)) caps.add('travel_planning')
           if (this.remoteDevices) {
             caps.add('remote_screen')
+            caps.add('remote_desktop_control')
             caps.add('local_codex')
           }
           return caps

@@ -51,6 +51,8 @@ export interface RemoteDeviceRecord {
   appVersion: string
   allowRemoteView: boolean
   localViewEnabled: boolean
+  allowRemoteControl: boolean
+  localControlEnabled: boolean
   allowLocalCodex: boolean
   localCodexEnabled: boolean
   localCodexMode: LocalCodexMode
@@ -65,7 +67,71 @@ export interface RemoteDeviceRecord {
   updatedAt: number
   online: boolean
   effectiveViewEnabled: boolean
+  effectiveControlEnabled: boolean
   effectiveCodexEnabled: boolean
+}
+
+export interface DesktopControlAction {
+  type: 'move' | 'click' | 'double_click' | 'right_click' | 'drag' | 'scroll' | 'type_text' | 'hotkey' | 'wait'
+  x?: number
+  y?: number
+  toX?: number
+  toY?: number
+  button?: 'left' | 'right' | 'middle'
+  double?: boolean
+  deltaX?: number
+  deltaY?: number
+  text?: string
+  keys?: string[]
+  ms?: number
+}
+
+export interface DeviceControlSubmission {
+  requestId: string
+  ok: boolean
+  status: string
+  executed?: number
+  mime?: string
+  base64?: string
+  activeApp?: string
+  activeWindowTitle?: string
+  message?: string
+}
+
+export interface RemoteDesktopControlResult {
+  ok: boolean
+  status: string
+  executed?: number
+  deviceId?: string
+  deviceName?: string
+  platform?: DevicePlatform
+  activeApp?: string
+  activeWindowTitle?: string
+  mime?: string
+  buffer?: Buffer
+  message: string
+}
+
+export interface LiveSessionInfo {
+  sessionId: string
+  deviceId: string
+  deviceName: string
+  platform: DevicePlatform
+  allowRemoteControl: boolean
+  effectiveControlEnabled: boolean
+  fps: number
+  maxDim: number
+}
+
+export interface LiveFrameEvent {
+  seq: number
+  blocked: boolean
+  buffer: Buffer | null
+  width: number
+  height: number
+  activeApp: string
+  activeWindowTitle: string
+  updatedAt: number
 }
 
 export interface DeviceViewLogEntry {
@@ -117,12 +183,36 @@ export type DevicePollCommand =
       maxMessages: number
       createdAt: number
     }
+  | {
+      command: 'desktop_control'
+      requestId: string
+      reason: string
+      actions: DesktopControlAction[]
+      captureAfter: boolean
+      createdAt: number
+    }
+  | {
+      command: 'live_start'
+      requestId: string
+      sessionId: string
+      fps: number
+      maxDim: number
+      quality: number
+      createdAt: number
+    }
+  | {
+      command: 'live_stop'
+      requestId: string
+      sessionId: string
+      createdAt: number
+    }
 
 export interface DevicePollResponse {
   ok: true
   deviceId: string
   deviceName: string
   allowRemoteView: boolean
+  allowRemoteControl: boolean
   allowLocalCodex: boolean
   privacy: PrivacyBlacklistConfig
   command: DevicePollCommand | null
@@ -377,9 +467,66 @@ interface PendingSessionRead {
   timer: ReturnType<typeof setTimeout>
 }
 
+interface PendingControl {
+  requestId: string
+  deviceId: string
+  deviceName: string
+  platform: DevicePlatform
+  reason: string
+  resolve: (result: RemoteDesktopControlResult) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface ActiveLiveSession {
+  sessionId: string
+  deviceId: string
+  deviceName: string
+  platform: DevicePlatform
+  createdAt: number
+  lastViewerAt: number
+  lastFrame: LiveFrameEvent | null
+  seq: number
+  subscribers: Set<(frame: LiveFrameEvent | null) => void>
+  idleTimer?: ReturnType<typeof setTimeout>
+}
+
 interface PollWaiter {
   wake: (cmd: DevicePollCommand | null) => void
   timer: ReturnType<typeof setTimeout>
+}
+
+const LIVE_SESSION_IDLE_MS = 22_000
+const LIVE_SESSION_MAX_MS = 10 * 60_000
+const CONTROL_WAIT_TIMEOUT_MS = 18_000
+
+function sanitizeControlActions(raw: unknown): DesktopControlAction[] {
+  if (!Array.isArray(raw)) return []
+  const allowed = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'type_text', 'hotkey', 'wait'])
+  const out: DesktopControlAction[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const a = item as Record<string, unknown>
+    const type = String(a.type ?? '').trim().toLowerCase()
+    if (!allowed.has(type)) continue
+    const clean: DesktopControlAction = { type: type as DesktopControlAction['type'] }
+    if (typeof a.x === 'number' && Number.isFinite(a.x)) clean.x = Math.max(0, Math.min(1, a.x))
+    if (typeof a.y === 'number' && Number.isFinite(a.y)) clean.y = Math.max(0, Math.min(1, a.y))
+    if (typeof a.toX === 'number' && Number.isFinite(a.toX)) clean.toX = Math.max(0, Math.min(1, a.toX))
+    if (typeof a.toY === 'number' && Number.isFinite(a.toY)) clean.toY = Math.max(0, Math.min(1, a.toY))
+    if (a.button === 'left' || a.button === 'right' || a.button === 'middle') clean.button = a.button
+    if (typeof a.double === 'boolean') clean.double = a.double
+    if (typeof a.deltaX === 'number' && Number.isFinite(a.deltaX)) clean.deltaX = Math.max(-10, Math.min(10, Math.round(a.deltaX)))
+    if (typeof a.deltaY === 'number' && Number.isFinite(a.deltaY)) clean.deltaY = Math.max(-10, Math.min(10, Math.round(a.deltaY)))
+    if (typeof a.text === 'string' && a.text.length > 0) clean.text = a.text.slice(0, 1000)
+    if (Array.isArray(a.keys)) {
+      const ks = a.keys.map((k) => clip(k, 24)).filter(Boolean).slice(0, 6)
+      if (ks.length) clean.keys = ks
+    }
+    if (typeof a.ms === 'number' && Number.isFinite(a.ms)) clean.ms = Math.max(50, Math.min(3000, Math.round(a.ms)))
+    out.push(clean)
+    if (out.length >= 12) break
+  }
+  return out
 }
 
 export class RemoteDeviceHub {
@@ -390,6 +537,9 @@ export class RemoteDeviceHub {
   private readonly pendingByDevice = new Map<string, PendingCapture>()
   private readonly pendingByRequest = new Map<string, PendingCapture>()
   private readonly pendingSessionReads = new Map<string, PendingSessionRead>()
+  private readonly pendingControls = new Map<string, PendingControl>()
+  private readonly liveSessions = new Map<string, ActiveLiveSession>()
+  private readonly liveSessionByDevice = new Map<string, string>()
   private readonly queuedCommands = new Map<string, DevicePollCommand[]>()
   private readonly pollWaiters = new Map<string, PollWaiter>()
   private readonly activePollIds = new Set<string>()
@@ -450,6 +600,8 @@ export class RemoteDeviceHub {
     )
     const colNames = new Set(cols.map((c: any) => String(c.name)))
     for (const [col, def] of Object.entries({
+      allow_remote_control: 'INTEGER NOT NULL DEFAULT 1',
+      local_control_enabled: 'INTEGER NOT NULL DEFAULT 0',
       allow_local_codex: 'INTEGER NOT NULL DEFAULT 1',
       local_codex_enabled: 'INTEGER NOT NULL DEFAULT 0',
       local_codex_mode: "TEXT NOT NULL DEFAULT 'read-only'",
@@ -553,6 +705,25 @@ export class RemoteDeviceHub {
       })
     }
     this.pendingSessionReads.clear()
+    for (const pending of this.pendingControls.values()) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        ok: false,
+        status: 'offline',
+        deviceId: pending.deviceId,
+        deviceName: pending.deviceName,
+        platform: pending.platform,
+        message: '服务正在关闭，已取消远端桌面操作。'
+      })
+    }
+    this.pendingControls.clear()
+    for (const sess of this.liveSessions.values()) {
+      if (sess.idleTimer) clearTimeout(sess.idleTimer)
+      for (const sub of sess.subscribers) sub(null)
+      sess.subscribers.clear()
+    }
+    this.liveSessions.clear()
+    this.liveSessionByDevice.clear()
     this.queuedCommands.clear()
   }
 
@@ -566,6 +737,8 @@ export class RemoteDeviceHub {
     const online = this.isOnline(row, now)
     const allowRemoteView = Number(row.allow_remote_view ?? 1) !== 0
     const localViewEnabled = Number(row.local_view_enabled ?? 1) !== 0
+    const allowRemoteControl = Number(row.allow_remote_control ?? 1) !== 0
+    const localControlEnabled = Number(row.local_control_enabled ?? 0) !== 0
     const allowLocalCodex = Number(row.allow_local_codex ?? 1) !== 0
     const localCodexEnabled = Number(row.local_codex_enabled ?? 0) !== 0
     const localCodexMode = normalizeCodexMode(row.local_codex_mode)
@@ -590,6 +763,8 @@ export class RemoteDeviceHub {
       appVersion: String(row.app_version ?? ''),
       allowRemoteView,
       localViewEnabled,
+      allowRemoteControl,
+      localControlEnabled,
       allowLocalCodex,
       localCodexEnabled,
       localCodexMode,
@@ -604,6 +779,7 @@ export class RemoteDeviceHub {
       updatedAt: Number(row.updated_at ?? 0),
       online,
       effectiveViewEnabled: allowRemoteView && localViewEnabled,
+      effectiveControlEnabled: allowRemoteView && localViewEnabled && allowRemoteControl && localControlEnabled,
       effectiveCodexEnabled: allowLocalCodex && localCodexEnabled && codexAvailable
     }
   }
@@ -746,7 +922,7 @@ export class RemoteDeviceHub {
 
   async updateDevice(
     deviceId: string,
-    patch: { name?: string; allowRemoteView?: boolean; allowLocalCodex?: boolean }
+    patch: { name?: string; allowRemoteView?: boolean; allowRemoteControl?: boolean; allowLocalCodex?: boolean }
   ): Promise<RemoteDeviceRecord> {
     if (!DEVICE_ID_RE.test(deviceId)) throw Object.assign(new Error('设备编号无效'), { statusCode: 400 })
     const [row] = await this.db.all('SELECT * FROM famila_remote_devices WHERE id=?', deviceId)
@@ -755,17 +931,24 @@ export class RemoteDeviceHub {
     if (!nextName) throw Object.assign(new Error('设备名称不能为空'), { statusCode: 400 })
     const nextAllow =
       typeof patch.allowRemoteView === 'boolean' ? (patch.allowRemoteView ? 1 : 0) : Number(row.allow_remote_view ?? 1)
+    const nextAllowControl =
+      typeof patch.allowRemoteControl === 'boolean' ? (patch.allowRemoteControl ? 1 : 0) : Number(row.allow_remote_control ?? 1)
     const nextAllowCodex =
       typeof patch.allowLocalCodex === 'boolean' ? (patch.allowLocalCodex ? 1 : 0) : Number(row.allow_local_codex ?? 1)
     const now = Date.now()
     await this.db.run(
-      'UPDATE famila_remote_devices SET name=?, allow_remote_view=?, allow_local_codex=?, updated_at=? WHERE id=?',
+      'UPDATE famila_remote_devices SET name=?, allow_remote_view=?, allow_remote_control=?, allow_local_codex=?, updated_at=? WHERE id=?',
       nextName,
       nextAllow,
+      nextAllowControl,
       nextAllowCodex,
       now,
       deviceId
     )
+    if (nextAllow === 0) {
+      const activeLive = this.liveSessionByDevice.get(deviceId)
+      if (activeLive) this.stopLiveSession(deviceId, activeLive)
+    }
     const waiter = this.pollWaiters.get(deviceId)
     if (waiter) {
       clearTimeout(waiter.timer)
@@ -869,6 +1052,7 @@ export class RemoteDeviceHub {
     authHeader: unknown,
     meta: {
       localViewEnabled?: boolean
+      localControlEnabled?: boolean
       activeApp?: string
       activeWindowTitle?: string
       appVersion?: string
@@ -880,13 +1064,15 @@ export class RemoteDeviceHub {
     const deviceId = String(row.id)
     const now = Date.now()
     const localView = meta.localViewEnabled !== undefined ? (meta.localViewEnabled ? 1 : 0) : Number(row.local_view_enabled ?? 1)
+    const localControl = meta.localControlEnabled !== undefined ? (meta.localControlEnabled ? 1 : 0) : Number(row.local_control_enabled ?? 0)
     const activeApp = meta.activeApp !== undefined ? clip(meta.activeApp, 80) : String(row.active_app ?? '')
     const activeTitle = meta.activeWindowTitle !== undefined ? clip(meta.activeWindowTitle, 120) : String(row.active_window_title ?? '')
     const appVer = meta.appVersion !== undefined ? clip(meta.appVersion, 24) : String(row.app_version ?? '')
 
     await this.db.run(
-      'UPDATE famila_remote_devices SET local_view_enabled=?, active_app=?, active_window_title=?, app_version=?, last_seen_at=? WHERE id=?',
+      'UPDATE famila_remote_devices SET local_view_enabled=?, local_control_enabled=?, active_app=?, active_window_title=?, app_version=?, last_seen_at=? WHERE id=?',
       localView,
+      localControl,
       activeApp,
       activeTitle,
       appVer,
@@ -896,9 +1082,10 @@ export class RemoteDeviceHub {
 
     const privacy = await this.getPrivacyConfig()
     const allowRemoteView = Number(row.allow_remote_view ?? 1) !== 0
+    const allowRemoteControl = Number(row.allow_remote_control ?? 1) !== 0
     const allowLocalCodex = Number(row.allow_local_codex ?? 1) !== 0
 
-    // Immediately deliver any queued command (capture_screen, codex_run, codex_cancel, codex_read_session).
+    // Immediately deliver any queued command.
     const queue = this.queuedCommands.get(deviceId)
     if (queue && queue.length > 0) {
       const nextCmd = queue.shift()!
@@ -912,6 +1099,7 @@ export class RemoteDeviceHub {
         deviceId,
         deviceName: String(row.name),
         allowRemoteView,
+        allowRemoteControl,
         allowLocalCodex,
         privacy,
         command: nextCmd
@@ -920,7 +1108,7 @@ export class RemoteDeviceHub {
 
     const holdMs = Math.max(0, Math.min(POLL_HOLD_MAX_MS, Number(meta.waitMs ?? POLL_HOLD_MAX_MS)))
     if (holdMs <= 0 || this.closed || signal?.aborted) {
-      return { ok: true, deviceId, deviceName: String(row.name), allowRemoteView, allowLocalCodex, privacy, command: null }
+      return { ok: true, deviceId, deviceName: String(row.name), allowRemoteView, allowRemoteControl, allowLocalCodex, privacy, command: null }
     }
 
     // Replace any stale waiter for the same device.
@@ -953,12 +1141,13 @@ export class RemoteDeviceHub {
     }
     await this.db.run('UPDATE famila_remote_devices SET last_seen_at=? WHERE id=?', Date.now(), deviceId).catch(() => {})
     const latestPrivacy = await this.getPrivacyConfig()
-    const [latestRow] = await this.db.all('SELECT name, allow_remote_view, allow_local_codex FROM famila_remote_devices WHERE id=?', deviceId)
+    const [latestRow] = await this.db.all('SELECT name, allow_remote_view, allow_remote_control, allow_local_codex FROM famila_remote_devices WHERE id=?', deviceId)
     return {
       ok: true,
       deviceId,
       deviceName: String(latestRow?.name ?? row.name),
       allowRemoteView: latestRow ? Number(latestRow.allow_remote_view ?? 1) !== 0 : allowRemoteView,
+      allowRemoteControl: latestRow ? Number(latestRow.allow_remote_control ?? 1) !== 0 : allowRemoteControl,
       allowLocalCodex: latestRow ? Number(latestRow.allow_local_codex ?? 1) !== 0 : allowLocalCodex,
       privacy: latestPrivacy,
       command: cmd
@@ -1642,5 +1831,401 @@ export class RemoteDeviceHub {
       message: '已读取本地 Codex 会话摘要。'
     })
     return { ok: true, accepted: true }
+  }
+
+  async requestDesktopControl(
+    deviceQuery: string | undefined,
+    rawActions: unknown,
+    options?: { reason?: string; captureAfter?: boolean; signal?: AbortSignal; auditLog?: boolean }
+  ): Promise<RemoteDesktopControlResult> {
+    if (!this.owner) {
+      return { ok: false, status: 'disabled', message: '远端桌面操控仅对主人开放。' }
+    }
+    const actions = sanitizeControlActions(rawActions)
+    if (!actions.length) {
+      return { ok: false, status: 'invalid', message: '缺少有效的键鼠操作指令。' }
+    }
+    const devices = await this.listDevices()
+    const resolved = this.resolveTargetDevice(devices, deviceQuery)
+    if ('error' in resolved) {
+      return { ok: false, status: 'offline', message: resolved.error }
+    }
+    const dev = resolved
+    const cleanReason = clip(options?.reason ?? '远端桌面操作', 120) || '远端桌面操作'
+    if (!dev.allowRemoteView || !dev.localViewEnabled) {
+      return { ok: false, status: 'disabled', deviceId: dev.id, deviceName: dev.name, platform: dev.platform, message: `设备「${dev.name}」已暂停远端看屏，无法执行桌面操作。` }
+    }
+    if (!dev.allowRemoteControl) {
+      return { ok: false, status: 'disabled', deviceId: dev.id, deviceName: dev.name, platform: dev.platform, message: `设备「${dev.name}」已在仪表盘中暂停远端桌面操控。` }
+    }
+    if (!dev.localControlEnabled) {
+      return { ok: false, status: 'disabled', deviceId: dev.id, deviceName: dev.name, platform: dev.platform, message: `设备「${dev.name}」本机托盘尚未开启「远端桌面操控」，请先在桌面端托盘打开。` }
+    }
+    if (!dev.online) {
+      return { ok: false, status: 'offline', deviceId: dev.id, deviceName: dev.name, platform: dev.platform, message: `设备「${dev.name}」当前离线，无法执行桌面操作。` }
+    }
+
+    const requestId = `ctl_${randomBytes(10).toString('hex')}`
+    const captureAfter = options?.captureAfter !== false
+    const auditLog = options?.auditLog !== false
+
+    return await new Promise<RemoteDesktopControlResult>((resolve) => {
+      let settled = false
+      const finish = (result: RemoteDesktopControlResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        options?.signal?.removeEventListener('abort', onAbort)
+        this.pendingControls.delete(requestId)
+        if (auditLog) {
+          void this.logView({
+            deviceId: dev.id,
+            deviceName: dev.name,
+            reason: `桌面操控：${cleanReason}`,
+            status: result.ok ? 'control_ok' : `control_${result.status || 'error'}`,
+            activeApp: result.activeApp || dev.activeApp || '',
+            message: result.message
+          })
+        }
+        resolve(result)
+      }
+      const onAbort = () =>
+        finish({
+          ok: false,
+          status: 'timeout',
+          deviceId: dev.id,
+          deviceName: dev.name,
+          platform: dev.platform,
+          message: '本次远端桌面操控已取消。'
+        })
+      const timer = setTimeout(
+        () =>
+          finish({
+            ok: false,
+            status: 'timeout',
+            deviceId: dev.id,
+            deviceName: dev.name,
+            platform: dev.platform,
+            message: `等待设备「${dev.name}」确认桌面操控超时。`
+          }),
+        CONTROL_WAIT_TIMEOUT_MS
+      )
+
+      this.pendingControls.set(requestId, {
+        requestId,
+        deviceId: dev.id,
+        deviceName: dev.name,
+        platform: dev.platform,
+        reason: cleanReason,
+        resolve: finish,
+        timer
+      })
+      options?.signal?.addEventListener('abort', onAbort, { once: true })
+
+      this.enqueueCommand(dev.id, {
+        command: 'desktop_control',
+        requestId,
+        reason: cleanReason,
+        actions,
+        captureAfter,
+        createdAt: Date.now()
+      })
+    })
+  }
+
+  async submitControlResult(authHeader: unknown, submission: DeviceControlSubmission): Promise<{ ok: true; accepted: boolean }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const requestId = clip(submission?.requestId, 64)
+    const pending = this.pendingControls.get(requestId)
+    if (!pending || pending.deviceId !== deviceId) return { ok: true, accepted: false }
+
+    clearTimeout(pending.timer)
+    this.pendingControls.delete(requestId)
+
+    const privacy = await this.getPrivacyConfig()
+    const rawApp = clip(submission.activeApp, 80)
+    const rawTitle = clip(submission.activeWindowTitle, 120)
+    const blocked = matchesBlacklist(rawApp, rawTitle, privacy)
+
+    if (!submission.ok) {
+      pending.resolve({
+        ok: false,
+        status: clip(submission.status, 40) || 'error',
+        executed: Number(submission.executed ?? 0),
+        deviceId,
+        deviceName: pending.deviceName,
+        platform: pending.platform,
+        activeApp: blocked ? '隐私保护中' : rawApp,
+        activeWindowTitle: blocked ? '' : rawTitle,
+        message: clip(redactText(submission.message ?? ''), 240) || '桌面操控执行失败。'
+      })
+      return { ok: true, accepted: true }
+    }
+
+    let buffer: Buffer | undefined
+    let mime: string | undefined
+    if (!blocked && typeof submission.base64 === 'string' && submission.base64.length > 0 && submission.base64.length <= MAX_SCREENSHOT_BYTES * 2) {
+      const candidate = Buffer.from(submission.base64, 'base64')
+      const detected = detectImageMime(candidate)
+      if (detected && candidate.length > 64 && candidate.length <= MAX_SCREENSHOT_BYTES) {
+        buffer = candidate
+        mime = detected
+      }
+    }
+
+    pending.resolve({
+      ok: true,
+      status: 'ok',
+      executed: Number(submission.executed ?? 0),
+      deviceId,
+      deviceName: pending.deviceName,
+      platform: pending.platform,
+      activeApp: blocked ? '隐私保护中' : rawApp,
+      activeWindowTitle: blocked ? '' : rawTitle,
+      mime,
+      buffer,
+      message: clip(redactText(submission.message ?? ''), 240) || '已完成桌面操控。'
+    })
+    return { ok: true, accepted: true }
+  }
+
+  private bumpLiveIdleTimer(sess: ActiveLiveSession) {
+    if (sess.idleTimer) clearTimeout(sess.idleTimer)
+    sess.lastViewerAt = Date.now()
+    sess.idleTimer = setTimeout(() => {
+      if (sess.subscribers.size === 0 || Date.now() - sess.createdAt >= LIVE_SESSION_MAX_MS) {
+        this.stopLiveSession(sess.deviceId, sess.sessionId)
+      } else {
+        this.bumpLiveIdleTimer(sess)
+      }
+    }, LIVE_SESSION_IDLE_MS)
+  }
+
+  async startLiveSession(
+    deviceId: string,
+    opts?: { fps?: number; maxDim?: number; quality?: number }
+  ): Promise<LiveSessionInfo> {
+    if (!this.owner) throw Object.assign(new Error('实时画面仅对主人开放'), { statusCode: 403 })
+    if (!DEVICE_ID_RE.test(deviceId)) throw Object.assign(new Error('设备编号无效'), { statusCode: 400 })
+    const devices = await this.listDevices()
+    const dev = devices.find((d) => d.id === deviceId)
+    if (!dev) throw Object.assign(new Error('设备不存在'), { statusCode: 404 })
+    if (!dev.online) throw Object.assign(new Error(`设备「${dev.name}」当前离线`), { statusCode: 409 })
+    if (!dev.effectiveViewEnabled) {
+      throw Object.assign(new Error(`设备「${dev.name}」已暂停远端看屏，请先开启`), { statusCode: 403 })
+    }
+
+    const prevId = this.liveSessionByDevice.get(dev.id)
+    if (prevId) this.stopLiveSession(dev.id, prevId)
+
+    const sessionId = `live_${randomBytes(10).toString('hex')}`
+    const fps = Math.max(1, Math.min(10, Math.round(Number(opts?.fps ?? 6))))
+    const maxDim = Math.max(640, Math.min(1600, Math.round(Number(opts?.maxDim ?? 1280))))
+    const quality = Math.max(45, Math.min(82, Math.round(Number(opts?.quality ?? 66))))
+    const now = Date.now()
+
+    const sess: ActiveLiveSession = {
+      sessionId,
+      deviceId: dev.id,
+      deviceName: dev.name,
+      platform: dev.platform,
+      createdAt: now,
+      lastViewerAt: now,
+      lastFrame: null,
+      seq: 0,
+      subscribers: new Set()
+    }
+    this.liveSessions.set(sessionId, sess)
+    this.liveSessionByDevice.set(dev.id, sessionId)
+    this.bumpLiveIdleTimer(sess)
+
+    await this.logView({
+      deviceId: dev.id,
+      deviceName: dev.name,
+      reason: '远端设备页实时画面',
+      status: 'live_start',
+      activeApp: dev.activeApp || '',
+      message: `开启实时画面（${fps}fps · ${maxDim}px）`
+    })
+
+    this.enqueueCommand(dev.id, {
+      command: 'live_start',
+      requestId: `cmd_${randomBytes(8).toString('hex')}`,
+      sessionId,
+      fps,
+      maxDim,
+      quality,
+      createdAt: now
+    })
+
+    return {
+      sessionId,
+      deviceId: dev.id,
+      deviceName: dev.name,
+      platform: dev.platform,
+      allowRemoteControl: dev.allowRemoteControl,
+      effectiveControlEnabled: dev.effectiveControlEnabled,
+      fps,
+      maxDim
+    }
+  }
+
+  stopLiveSession(deviceId: string, sessionId?: string): { ok: true; stopped: boolean } {
+    const targetId = sessionId || this.liveSessionByDevice.get(deviceId)
+    if (!targetId) return { ok: true, stopped: false }
+    const sess = this.liveSessions.get(targetId)
+    if (!sess || (deviceId && sess.deviceId !== deviceId)) return { ok: true, stopped: false }
+
+    if (sess.idleTimer) clearTimeout(sess.idleTimer)
+    this.liveSessions.delete(targetId)
+    if (this.liveSessionByDevice.get(sess.deviceId) === targetId) {
+      this.liveSessionByDevice.delete(sess.deviceId)
+    }
+    for (const sub of sess.subscribers) sub(null)
+    sess.subscribers.clear()
+
+    this.enqueueCommand(sess.deviceId, {
+      command: 'live_stop',
+      requestId: `cmd_${randomBytes(8).toString('hex')}`,
+      sessionId: targetId,
+      createdAt: Date.now()
+    })
+    return { ok: true, stopped: true }
+  }
+
+  async submitLiveFrame(
+    authHeader: unknown,
+    input: {
+      sessionId: string
+      buffer?: Buffer
+      blocked?: boolean
+      width?: number
+      height?: number
+      activeApp?: string
+      activeWindowTitle?: string
+    }
+  ): Promise<{ ok: true; active: boolean }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const sess = this.liveSessions.get(clip(input.sessionId, 64))
+    if (!sess || sess.deviceId !== deviceId) {
+      throw Object.assign(new Error('Live session ended'), { statusCode: 410 })
+    }
+    if (Date.now() - sess.createdAt >= LIVE_SESSION_MAX_MS) {
+      this.stopLiveSession(deviceId, sess.sessionId)
+      throw Object.assign(new Error('Live session expired'), { statusCode: 410 })
+    }
+    const privacy = await this.getPrivacyConfig()
+    const rawApp = clip(input.activeApp, 80)
+    const rawTitle = clip(input.activeWindowTitle, 120)
+    const blocked = Boolean(input.blocked) || Boolean(matchesBlacklist(rawApp, rawTitle, privacy))
+
+    let validBuf: Buffer | null = null
+    if (!blocked && input.buffer && input.buffer.length > 64 && input.buffer.length <= MAX_SCREENSHOT_BYTES) {
+      if (detectImageMime(input.buffer) === 'image/jpeg') {
+        validBuf = input.buffer
+      }
+    }
+
+    const frame: LiveFrameEvent = {
+      seq: ++sess.seq,
+      blocked,
+      buffer: validBuf,
+      width: Number(input.width ?? 0) || 0,
+      height: Number(input.height ?? 0) || 0,
+      activeApp: blocked ? '隐私保护中' : rawApp,
+      activeWindowTitle: blocked ? '' : rawTitle,
+      updatedAt: Date.now()
+    }
+    sess.lastFrame = frame
+    for (const sub of sess.subscribers) sub(frame)
+    return { ok: true, active: true }
+  }
+
+  async getLiveSessionStatus(deviceId: string, sessionId: string) {
+    const sess = this.liveSessions.get(clip(sessionId, 64))
+    if (!sess || sess.deviceId !== deviceId) {
+      return { active: false, seq: 0, blocked: false, activeApp: '', activeWindowTitle: '', width: 0, height: 0 }
+    }
+    this.bumpLiveIdleTimer(sess)
+    const devices = await this.listDevices()
+    const dev = devices.find((d) => d.id === deviceId)
+    return {
+      active: true,
+      seq: sess.seq,
+      blocked: Boolean(sess.lastFrame?.blocked),
+      activeApp: sess.lastFrame?.activeApp || dev?.activeApp || '',
+      activeWindowTitle: sess.lastFrame?.activeWindowTitle || '',
+      width: sess.lastFrame?.width || 0,
+      height: sess.lastFrame?.height || 0,
+      effectiveControlEnabled: Boolean(dev?.effectiveControlEnabled),
+      localControlEnabled: Boolean(dev?.localControlEnabled),
+      allowRemoteControl: Boolean(dev?.allowRemoteControl)
+    }
+  }
+
+  async *subscribeLiveFrames(deviceId: string, sessionId: string, signal?: AbortSignal): AsyncGenerator<LiveFrameEvent> {
+    const sess = this.liveSessions.get(clip(sessionId, 64))
+    if (!sess || sess.deviceId !== deviceId) return
+    this.bumpLiveIdleTimer(sess)
+    if (sess.lastFrame && sess.lastFrame.buffer && !sess.lastFrame.blocked) {
+      yield sess.lastFrame
+    }
+    let nextResolve: ((frame: LiveFrameEvent | null) => void) | null = null
+    let latestQueued: LiveFrameEvent | null = null
+    let ended = false
+
+    const push = (frame: LiveFrameEvent | null) => {
+      if (frame === null) {
+        ended = true
+        if (nextResolve) {
+          const r = nextResolve
+          nextResolve = null
+          r(null)
+        }
+        return
+      }
+      if (nextResolve) {
+        const r = nextResolve
+        nextResolve = null
+        r(frame)
+      } else {
+        latestQueued = frame
+      }
+    }
+    const onAbort = () => push(null)
+    sess.subscribers.add(push)
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      while (!ended && !signal?.aborted) {
+        let frame: LiveFrameEvent | null
+        if (latestQueued) {
+          frame = latestQueued
+          latestQueued = null
+        } else {
+          frame = await new Promise<LiveFrameEvent | null>((resolve) => {
+            nextResolve = resolve
+          })
+        }
+        if (!frame) break
+        this.bumpLiveIdleTimer(sess)
+        if (!frame.blocked && frame.buffer) {
+          yield frame
+        }
+      }
+    } finally {
+      sess.subscribers.delete(push)
+      signal?.removeEventListener('abort', onAbort)
+      if (sess.subscribers.size === 0) {
+        setTimeout(() => {
+          const cur = this.liveSessions.get(sessionId)
+          if (cur && cur.subscribers.size === 0 && Date.now() - cur.lastViewerAt >= 4000) {
+            this.stopLiveSession(deviceId, sessionId)
+          }
+        }, 4500)
+      }
+    }
   }
 }

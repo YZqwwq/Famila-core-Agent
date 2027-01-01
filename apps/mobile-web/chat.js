@@ -2539,6 +2539,10 @@ if (byId('compose')) (() => {
         const on = Boolean(event?.payload?.allowRemoteView)
         showToast(on ? '远端只读看屏：已开启' : '远端只读看屏：已暂停', 2600)
       })
+      void listen('famila-remote-control-changed', event => {
+        const on = Boolean(event?.payload?.allowRemoteControl)
+        showToast(on ? '远端桌面操控：已开启（Ctrl+Alt+Shift+Esc 急停）' : '远端桌面操控：已暂停', 3000)
+      })
       void listen('famila-local-codex-changed', event => {
         const p = event?.payload || {}
         const modeText = p.writeAllowed ? '允许改代码' : '仅只读'

@@ -676,3 +676,262 @@ test('RemoteDeviceHub: Local Codex Bridge sync, whitelist/mode enforcement, disp
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJPEG live takeover stream', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'famila-remote-ctrl-'))
+  const jpegBuf = await makeJpeg(24, 160, 120)
+  const observedModelBodies = []
+
+  const modelServer = http.createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    observedModelBodies.push(body)
+    const msgs = body.messages || []
+    const last = msgs[msgs.length - 1]
+    const lastText = typeof last?.content === 'string' ? last.content : ''
+
+    if (lastText.includes('帮我点一下 Windows 屏幕中间')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_operate_1',
+                    type: 'function',
+                    function: {
+                      name: 'operate_device_desktop',
+                      arguments: JSON.stringify({
+                        device: 'Windows',
+                        reason: '帮主人点击屏幕中央并输入文字',
+                        actions: [
+                          { type: 'click', x: 0.5, y: 0.5, button: 'left' },
+                          { type: 'type_text', text: '你好 Famila' }
+                        ]
+                      })
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        })
+      )
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已经帮你点完并输入好了，新画面我也核对过了。' } }]
+      })
+    )
+  })
+  await new Promise((r) => modelServer.listen(0, '127.0.0.1', r))
+  const modelPort = modelServer.address().port
+
+  const rt = await startHdsiRuntime(
+    {
+      dataDirectory: tmpDir,
+      model: { baseURL: `http://127.0.0.1:${modelPort}/v1`, modelKey: 'k', model: 'gemini-4-hydrogen', vendor: 'google' }
+    },
+    {
+      isolatedSqlite: true,
+      mode: 'direct',
+      eventBatchWindowMs: 20,
+      userPortrait: false,
+      selfPersona: false,
+      exploration: false,
+      selfAwakening: true
+    }
+  )
+
+  const app = createFamilaServer(rt, { token: 'core-secret-token' })
+  await app.listen({ host: '127.0.0.1', port: 0 })
+  const baseUrl = `http://127.0.0.1:${app.server.address().port}`
+  const ownerHeaders = {
+    authorization: 'Bearer core-secret-token',
+    'x-famila-user': 'yz',
+    'x-famila-role': 'owner',
+    'content-type': 'application/json'
+  }
+
+  try {
+    const regData = await (
+      await fetch(`${baseUrl}/api/devices/register`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ deviceKey: 'win-ctrl-001', name: '主力 Windows', platform: 'windows', appVersion: '0.2.0' })
+      })
+    ).json()
+    const devHeaders = { ...ownerHeaders, 'x-famila-device-token': `Bearer ${regData.deviceToken}` }
+
+    // 1. Default localControlEnabled=false blocks desktop control
+    const blockedCtrl = await rt.remoteDevices.requestDesktopControl('Windows', [{ type: 'click', x: 0.5, y: 0.5 }])
+    assert.equal(blockedCtrl.ok, false)
+    assert.equal(blockedCtrl.status, 'disabled')
+
+    // 2. Device enables control=1 in long-poll; DirectChatEngine runs operate_device_desktop and injects post-action screenshot
+    const pollPromise = fetch(`${baseUrl}/api/devices/poll?allow=1&control=1&app=Code&version=0.2.0&waitMs=5000`, {
+      headers: devHeaders
+    }).then((r) => r.json())
+    await new Promise((r) => setTimeout(r, 80))
+
+    const chatPromise = rt.directEngine.runBatch({
+      id: 'batch-remote-ctrl-1',
+      events: [
+        {
+          id: 'ev-remote-ctrl-1',
+          eventId: 'ev-remote-ctrl-1',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '帮我点一下 Windows 屏幕中间并输入你好' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-remote-ctrl-1'
+        }
+      ],
+      anchorId: 'ev-remote-ctrl-1',
+      recovering: false
+    })
+
+    const pollResp = await pollPromise
+    assert.equal(pollResp.ok, true)
+    assert.equal(pollResp.allowRemoteControl, true)
+    assert.equal(pollResp.command?.command, 'desktop_control')
+    assert.equal(pollResp.command?.actions?.length, 2)
+    assert.equal(pollResp.command?.captureAfter, true)
+
+    const ctrlSubmit = await fetch(`${baseUrl}/api/devices/control-result`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        requestId: pollResp.command.requestId,
+        ok: true,
+        status: 'ok',
+        executed: 2,
+        mime: 'image/jpeg',
+        base64: jpegBuf.toString('base64'),
+        activeApp: 'Code',
+        activeWindowTitle: 'main.ts',
+        message: '已执行 2 步桌面操作'
+      })
+    })
+    assert.equal(ctrlSubmit.status, 200)
+
+    const chatRes = await chatPromise
+    assert.match(chatRes.bubbles[0], /点完/)
+    const secondCall = observedModelBodies[observedModelBodies.length - 1]
+    const injected = secondCall.messages.find((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
+    assert.ok(injected, 'expected post-action screenshot injection for operate_device_desktop')
+
+    // 3. Live takeover stream lifecycle: start -> live_start -> binary JPEG frame -> MJPEG stream -> stop -> 410
+    const liveStartRes = await fetch(`${baseUrl}/api/devices/${regData.device.id}/live/start`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ fps: 6, maxDim: 1280, quality: 65 })
+    })
+    assert.equal(liveStartRes.status, 200)
+    const liveInfo = await liveStartRes.json()
+    assert.match(liveInfo.sessionId, /^live_[a-f0-9]{20}$/)
+    assert.equal(liveInfo.effectiveControlEnabled, true)
+
+    const livePoll = await (await fetch(`${baseUrl}/api/devices/poll?allow=1&control=1&waitMs=500`, { headers: devHeaders })).json()
+    assert.equal(livePoll.command?.command, 'live_start')
+    assert.equal(livePoll.command?.sessionId, liveInfo.sessionId)
+
+    const framePost = await fetch(
+      `${baseUrl}/api/devices/live-frame?sessionId=${encodeURIComponent(liveInfo.sessionId)}&w=32&h=24&app=Code`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: ownerHeaders.authorization,
+          'x-famila-user': 'yz',
+          'x-famila-role': 'owner',
+          'x-famila-device-token': `Bearer ${regData.deviceToken}`,
+          'content-type': 'image/jpeg'
+        },
+        body: jpegBuf
+      }
+    )
+    assert.equal(framePost.status, 200)
+
+    const liveStatus = await (
+      await fetch(`${baseUrl}/api/devices/${regData.device.id}/live/status?sessionId=${encodeURIComponent(liveInfo.sessionId)}`, {
+        headers: ownerHeaders
+      })
+    ).json()
+    assert.equal(liveStatus.active, true)
+    assert.equal(liveStatus.seq, 1)
+    assert.equal(liveStatus.activeApp, 'Code')
+
+    // Read first MJPEG chunk from /live/stream
+    const streamCtrl = new AbortController()
+    const streamRes = await fetch(
+      `${baseUrl}/api/devices/${regData.device.id}/live/stream?sessionId=${encodeURIComponent(liveInfo.sessionId)}`,
+      { headers: ownerHeaders, signal: streamCtrl.signal }
+    )
+    assert.equal(streamRes.status, 200)
+    assert.match(streamRes.headers.get('content-type') || '', /multipart\/x-mixed-replace/)
+    const reader = streamRes.body.getReader()
+    const { value: firstChunk } = await reader.read()
+    assert.ok(firstChunk && firstChunk.length > 0)
+    assert.match(Buffer.from(firstChunk).toString('latin1'), /--familaframe/)
+    streamCtrl.abort()
+
+    const stopRes = await fetch(`${baseUrl}/api/devices/${regData.device.id}/live/stop`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ sessionId: liveInfo.sessionId })
+    })
+    assert.equal(stopRes.status, 200)
+
+    const afterStopFrame = await fetch(
+      `${baseUrl}/api/devices/live-frame?sessionId=${encodeURIComponent(liveInfo.sessionId)}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: ownerHeaders.authorization,
+          'x-famila-user': 'yz',
+          'x-famila-role': 'owner',
+          'x-famila-device-token': `Bearer ${regData.deviceToken}`,
+          'content-type': 'image/jpeg'
+        },
+        body: jpegBuf
+      }
+    )
+    assert.equal(afterStopFrame.status, 410)
+
+    // 4. Self-awakening NEVER sees operate_device_desktop
+    observedModelBodies.length = 0
+    await rt.directEngine.runBatch({
+      id: 'batch-awake-no-ctrl',
+      events: [
+        {
+          id: 'ev-awake-no-ctrl',
+          eventId: 'ev-awake-no-ctrl',
+          type: 'user_message',
+          source: 'self_awakening',
+          payload: { seedTopic: '帮我点一下电脑窗口', canContact: false },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-awake-no-ctrl'
+        }
+      ],
+      anchorId: 'ev-awake-no-ctrl',
+      recovering: false
+    })
+    const awakeNames = (observedModelBodies[0]?.tools || []).map((t) => t.function?.name)
+    assert.equal(awakeNames.includes('operate_device_desktop'), false)
+  } finally {
+    await app.close()
+    await rt.close()
+    await new Promise((r) => modelServer.close(r))
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

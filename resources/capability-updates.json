@@ -40,5 +40,12 @@
     "capabilityKey": "local_codex",
     "ownerOnly": true,
     "summary": "YZ 在桌面端托盘为你接入了本机 Codex 桥接能力：当 YZ 让你查看或操作他电脑上的本地 Codex 时，你可以用 list_local_codex 查看白名单项目与最近本地会话，用 read_local_codex 读取会话进展，用 dispatch_local_codex 在白名单项目里后台启动或续跑任务（严格受托盘总开关与只读/改代码权限约束），并可随时用 cancel_local_codex 停止。"
+  },
+  {
+    "id": "2027-01-01-remote-desktop-control",
+    "date": "2027-01-01",
+    "capabilityKey": "remote_desktop_control",
+    "ownerOnly": true,
+    "summary": "YZ 在 Famila 桌面端为你新增了受控远端桌面键鼠操控能力：当 YZ 在电脑托盘打开「远端桌面操控」并明确让你帮忙点窗口、输入文字、滚屏或按快捷键时，你可以先用 view_device_screen 看清屏幕，再调用 operate_device_desktop 按归一化坐标（0~1）执行操作并自动回看操作后的画面（严格受隐私黑名单与急停热键保护）。"
   }
 ]

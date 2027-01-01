@@ -751,6 +751,12 @@ export class DirectChatEngine {
           ? await this.deps.remoteDevices.listDevices()
           : []
       const hasRemoteDevices = registeredDevices.length > 0
+      const hasRemoteControlFocus = /帮我点|操作(?:电脑|桌面|窗口|软件)|打开.*软件|输入|回车|快捷键|关掉.*窗口|切一下/i.test(focusText)
+      const hasRemoteControlTool =
+        this.deps.isOwner &&
+        !isSelfAwakening &&
+        !!this.deps.remoteDevices &&
+        (registeredDevices.some((d) => d.effectiveControlEnabled || d.localControlEnabled) || hasRemoteControlFocus)
       const hasLocalCodexFocus = /codex|本地(?:项目|代码|仓库|会话)|windows|电脑|改代码|跑测试/i.test(focusText)
       const hasLocalCodexTools =
         this.deps.isOwner &&
@@ -759,6 +765,9 @@ export class DirectChatEngine {
         (registeredDevices.some((d) => d.effectiveCodexEnabled || d.localCodexEnabled || d.codexAvailable) ||
           hasLocalCodexFocus)
       if (hasRemoteDevices && typeof messages[0]?.content === 'string') {
+        const ctrlHint = hasRemoteControlTool
+          ? '\n【远端桌面键鼠代操作】当 YZ 明确让你直接操作他电脑界面（点按钮、输入文字、滚屏、快捷键等）时，先用 view_device_screen 看清当前画面，再用 operate_device_desktop 按归一化坐标（x/y ∈ 0..1，左上角 0,0，右下角 1,1）执行操作；每次操作默认会自动回传操作后的截图供你确认结果（若托盘未开启「远端桌面操控」或命中隐私黑名单请如实告知，不可盲点）。'
+          : ''
         const codexHint = hasLocalCodexTools
           ? '\n【本机 Codex 委派】当 YZ 让你操作或查看他电脑上的本地 Codex 时，可用 list_local_codex 查看白名单项目与最近会话，用 read_local_codex 读取会话/任务进展，用 dispatch_local_codex 在白名单项目里后台发起或续跑任务（受设备托盘「只读/允许改代码」权限与总开关约束），用 cancel_local_codex 随时中止。'
           : ''
@@ -767,6 +776,7 @@ export class DirectChatEngine {
           content:
             messages[0].content +
             '\n\n【远端设备只读看屏】YZ 绑定了桌面设备；当 YZ 让你帮忙看某台电脑屏幕上正在显示什么时，可调用 list_my_devices / view_device_screen 按需查看（仅在 YZ 明确需要时调用，阅后即焚，若命中隐私黑名单或离线请如实说明）。' +
+            ctrlHint +
             codexHint
         }
       }
@@ -1051,6 +1061,51 @@ export class DirectChatEngine {
               }
             }
           )
+          if (hasRemoteControlTool) {
+            tools.push({
+              type: 'function',
+              function: {
+                name: 'operate_device_desktop',
+                description: '在 YZ 托盘开启「远端桌面操控」后，向其在线电脑发送键鼠动作（坐标均为 0..1 归一化比例），并默认自动回传操作后的最新屏幕截图。',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    device: { type: 'string', description: '可选：设备名或 Windows/Mac' },
+                    reason: { type: 'string', description: '简短操作说明（会提示并记入审计）' },
+                    captureAfter: { type: 'boolean', description: '操作后是否回传新截图核对结果，默认 true' },
+                    actions: {
+                      type: 'array',
+                      minItems: 1,
+                      maxItems: 8,
+                      items: {
+                        type: 'object',
+                        properties: {
+                          type: {
+                            type: 'string',
+                            enum: ['click', 'double_click', 'right_click', 'move', 'drag', 'scroll', 'type_text', 'hotkey', 'wait']
+                          },
+                          x: { type: 'number', minimum: 0, maximum: 1 },
+                          y: { type: 'number', minimum: 0, maximum: 1 },
+                          toX: { type: 'number', minimum: 0, maximum: 1 },
+                          toY: { type: 'number', minimum: 0, maximum: 1 },
+                          button: { type: 'string', enum: ['left', 'right', 'middle'] },
+                          deltaX: { type: 'integer', minimum: -10, maximum: 10 },
+                          deltaY: { type: 'integer', minimum: -10, maximum: 10 },
+                          text: { type: 'string', maxLength: 1000 },
+                          keys: { type: 'array', items: { type: 'string' }, maxItems: 6 },
+                          ms: { type: 'integer', minimum: 50, maximum: 3000 }
+                        },
+                        required: ['type'],
+                        additionalProperties: false
+                      }
+                    }
+                  },
+                  required: ['reason', 'actions'],
+                  additionalProperties: false
+                }
+              }
+            })
+          }
           if (hasLocalCodexTools) {
             tools.push(
               {
@@ -1535,6 +1590,8 @@ export class DirectChatEngine {
                   platform: d.platform,
                   online: d.online,
                   viewEnabled: d.effectiveViewEnabled,
+                  controlEnabled: d.effectiveControlEnabled,
+                  trayControlEnabled: d.localControlEnabled,
                   activeApp: d.online ? d.activeApp || '未知' : '',
                   codexAvailable: d.codexAvailable,
                   localCodexEnabled: d.effectiveCodexEnabled,
@@ -1654,6 +1711,44 @@ export class DirectChatEngine {
                   platform: res.platform,
                   activeApp: res.activeApp || '',
                   activeWindowTitle: res.activeWindowTitle || ''
+                }
+              } else {
+                failed = true
+                result = {
+                  ok: false,
+                  status: res.status,
+                  deviceName: res.deviceName,
+                  message: res.message
+                }
+              }
+            } else if (name === 'operate_device_desktop') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端桌面操控仅对主人开放')
+              const res = await this.deps.remoteDevices.requestDesktopControl(
+                typeof args.device === 'string' ? args.device : undefined,
+                args.actions,
+                {
+                  reason: typeof args.reason === 'string' ? args.reason : '主人指令执行桌面操作',
+                  captureAfter: args.captureAfter !== false,
+                  signal: controller.signal
+                }
+              )
+              if (res.ok) {
+                if (res.buffer) {
+                  const appTag = res.activeApp ? ` · 当前应用：${res.activeApp}` : ''
+                  injectedImages.push({
+                    label: `远端操作后屏幕（${res.deviceName || '桌面设备'}${appTag}）`,
+                    buffer: res.buffer,
+                    mime: res.mime || 'image/jpeg'
+                  })
+                }
+                result = {
+                  ok: true,
+                  executed: res.executed ?? 0,
+                  shownAfter: Boolean(res.buffer),
+                  deviceName: res.deviceName,
+                  activeApp: res.activeApp || '',
+                  activeWindowTitle: res.activeWindowTitle || '',
+                  message: res.message
                 }
               } else {
                 failed = true

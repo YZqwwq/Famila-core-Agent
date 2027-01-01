@@ -54,6 +54,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
   }
 
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
+  app.addContentTypeParser('image/jpeg',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
   async function stickerStore(req: Parameters<typeof runtimeFor>[0]) {
     if(req.headers['x-famila-user']!=='yz' || req.headers['x-famila-role']!=='owner')throw Object.assign(Error('Owner only'),{statusCode:403})
     const {target}=await runtimeFor(req)
@@ -233,7 +234,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).updatePrivacyConfig(req.body ?? {})
   })
-  app.patch<{ Params: { id: string }; Body: { name?: string; allowRemoteView?: boolean; allowLocalCodex?: boolean } }>('/api/devices/:id', async (req, res) => {
+  app.patch<{ Params: { id: string }; Body: { name?: string; allowRemoteView?: boolean; allowRemoteControl?: boolean; allowLocalCodex?: boolean } }>('/api/devices/:id', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).updateDevice(req.params.id, req.body ?? {})
   })
@@ -241,7 +242,49 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).revokeDevice(req.params.id)
   })
-  app.get<{ Querystring: { allow?: string; app?: string; title?: string; version?: string; waitMs?: string } }>('/api/devices/poll', async (req, res) => {
+  app.post<{ Params: { id: string }; Body: { actions?: unknown[]; reason?: string; captureAfter?: boolean } }>('/api/devices/:id/control', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.requestDesktopControl(req.params.id, req.body?.actions ?? [], {
+      reason: typeof req.body?.reason === 'string' ? req.body.reason : '远端设备页接管操作',
+      captureAfter: req.body?.captureAfter === true,
+      auditLog: req.body?.captureAfter === true
+    })
+  })
+  app.post<{ Params: { id: string }; Body?: { fps?: number; maxDim?: number; quality?: number } }>('/api/devices/:id/live/start', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).startLiveSession(req.params.id, req.body ?? {})
+  })
+  app.post<{ Params: { id: string }; Body?: { sessionId?: string } }>('/api/devices/:id/live/stop', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).stopLiveSession(req.params.id, req.body?.sessionId)
+  })
+  app.get<{ Params: { id: string }; Querystring: { sessionId?: string } }>('/api/devices/:id/live/status', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).getLiveSessionStatus(req.params.id, String(req.query?.sessionId ?? ''))
+  })
+  app.get<{ Params: { id: string }; Querystring: { sessionId?: string } }>('/api/devices/:id/live/stream', async (req, reply) => {
+    const hub = await remoteDevicesFor(req)
+    const sessionId = String(req.query?.sessionId ?? '')
+    const st = await hub.getLiveSessionStatus(req.params.id, sessionId)
+    if (!st.active) return reply.code(404).send({ error: '实时画面会话已结束' })
+    const controller = new AbortController()
+    reply.raw.once('close', () => controller.abort())
+    async function* frames() {
+      for await (const frame of hub.subscribeLiveFrames(req.params.id, sessionId, controller.signal)) {
+        if (!frame.buffer || frame.blocked) continue
+        yield Buffer.from(`--familaframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.buffer.length}\r\n\r\n`)
+        yield frame.buffer
+        yield Buffer.from('\r\n')
+      }
+    }
+    return reply
+      .header('Content-Type', 'multipart/x-mixed-replace; boundary=familaframe')
+      .header('Cache-Control', 'private, no-cache, no-store, no-transform')
+      .header('X-Accel-Buffering', 'no')
+      .send(Readable.from(frames()))
+  })
+  app.get<{ Querystring: { allow?: string; control?: string; app?: string; title?: string; version?: string; waitMs?: string } }>('/api/devices/poll', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     const hub = await remoteDevicesFor(req)
     const controller = new AbortController()
@@ -250,6 +293,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       req.headers['x-famila-device-token'] ?? req.headers.authorization,
       {
         localViewEnabled: req.query?.allow === undefined ? undefined : req.query.allow !== '0' && req.query.allow !== 'false',
+        localControlEnabled: req.query?.control === undefined ? undefined : req.query.control !== '0' && req.query.control !== 'false',
         activeApp: typeof req.query?.app === 'string' ? req.query.app : undefined,
         activeWindowTitle: typeof req.query?.title === 'string' ? req.query.title : undefined,
         appVersion: typeof req.query?.version === 'string' ? req.query.version : undefined,
@@ -262,6 +306,24 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     const hub = await remoteDevicesFor(req)
     return hub.submitCaptureResult(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
+  })
+  app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceControlSubmission }>('/api/devices/control-result', { bodyLimit: 8 * 1024 ** 2 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitControlResult(req.headers['x-famila-device-token'] ?? req.headers.authorization, req.body ?? ({} as any))
+  })
+  app.post<{ Querystring: { sessionId?: string; blocked?: string; w?: string; h?: string; app?: string; title?: string } }>('/api/devices/live-frame', { bodyLimit: 4 * 1024 ** 2 }, async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    const hub = await remoteDevicesFor(req)
+    return hub.submitLiveFrame(req.headers['x-famila-device-token'] ?? req.headers.authorization, {
+      sessionId: String(req.query?.sessionId ?? ''),
+      buffer: Buffer.isBuffer(req.body) ? req.body : undefined,
+      blocked: req.query?.blocked === '1' || req.query?.blocked === 'true',
+      width: req.query?.w ? Number(req.query.w) : undefined,
+      height: req.query?.h ? Number(req.query.h) : undefined,
+      activeApp: typeof req.query?.app === 'string' ? req.query.app : undefined,
+      activeWindowTitle: typeof req.query?.title === 'string' ? req.query.title : undefined
+    })
   })
   app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCodexSyncInput }>('/api/devices/codex-sync', { bodyLimit: 256 * 1024 }, async (req, res) => {
     res.header('Cache-Control', 'private, no-store')

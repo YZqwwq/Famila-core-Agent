@@ -1,3 +1,4 @@
+mod desktop_control;
 mod local_codex;
 mod remote_screen;
 
@@ -513,6 +514,19 @@ fn set_remote_screen_enabled(
 }
 
 #[tauri::command]
+fn set_remote_control_enabled(
+    window: WebviewWindow,
+    app: AppHandle,
+    remote: State<'_, Arc<RemoteScreenManager>>,
+    enabled: bool,
+) -> Result<RemoteScreenStatus, String> {
+    assert_trusted_window(&window)?;
+    let status = remote.set_control_enabled(enabled);
+    let _ = app.emit("famila-remote-control-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
 fn get_local_codex_status(
     window: WebviewWindow,
     codex: State<'_, Arc<LocalCodexManager>>,
@@ -812,10 +826,25 @@ pub fn run() {
                     let toggle_sc = Shortcut::new(Some(Modifiers::ALT), Code::Space);
                     let shot_sc = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS);
                     let shot_sc_ctrl = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS);
+                    let kill_sc = Shortcut::new(
+                        Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+                        Code::Escape,
+                    );
                     if shortcut == &toggle_sc {
                         toggle_main_window(app);
                     } else if shortcut == &shot_sc || shortcut == &shot_sc_ctrl {
                         let _ = app.emit("famila-quick-screenshot", ());
+                    } else if shortcut == &kill_sc {
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let status = remote.set_control_enabled(false);
+                        remote.stop_live_stream(None);
+                        let _ = app.emit("famila-remote-control-changed", status);
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("已紧急停止远端桌面操控")
+                            .body("已关闭远端键鼠操控并断开实时画面。")
+                            .show();
                     }
                 })
                 .build(),
@@ -887,6 +916,11 @@ pub fn run() {
             } else {
                 "○ 远端只读看屏：已暂停"
             };
+            let remote_ctrl_label = if remote_manager.is_control_enabled() {
+                "✓ 远端桌面操控：已开启 (Ctrl+Alt+Shift+Esc 急停)"
+            } else {
+                "○ 远端桌面操控：已暂停"
+            };
             let codex_toggle_label = if codex_manager.is_enabled() {
                 "✓ 远端本地 Codex：已开启"
             } else {
@@ -901,6 +935,10 @@ pub fn run() {
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
             let remote_item_for_cb = remote_item.clone();
+            let remote_ctrl_item = MenuItem::with_id(app, "remote_control", remote_ctrl_label, true, None::<&str>)?;
+            let remote_ctrl_for_cb = remote_ctrl_item.clone();
+            let remote_ctrl_for_screen = remote_ctrl_item.clone();
+            let remote_screen_for_ctrl = remote_item.clone();
 
             let codex_toggle_item = MenuItem::with_id(app, "codex_toggle", codex_toggle_label, true, None::<&str>)?;
             let codex_toggle_for_cb = codex_toggle_item.clone();
@@ -928,6 +966,7 @@ pub fn run() {
                 .item(&show_item)
                 .item(&reload_item)
                 .item(&remote_item)
+                .item(&remote_ctrl_item)
                 .item(&codex_submenu)
                 .item(&shot_item)
                 .item(&pin_item)
@@ -953,7 +992,24 @@ pub fn run() {
                         } else {
                             "○ 远端只读看屏：已暂停"
                         });
+                        if !next {
+                            let _ = remote_ctrl_for_screen.set_text("○ 远端桌面操控：已暂停");
+                        }
                         let _ = app.emit("famila-remote-screen-changed", status);
+                    }
+                    "remote_control" => {
+                        let remote = app.state::<Arc<RemoteScreenManager>>();
+                        let next = !remote.is_control_enabled();
+                        let status = remote.set_control_enabled(next);
+                        let _ = remote_ctrl_for_cb.set_text(if next {
+                            "✓ 远端桌面操控：已开启 (Ctrl+Alt+Shift+Esc 急停)"
+                        } else {
+                            "○ 远端桌面操控：已暂停"
+                        });
+                        if next {
+                            let _ = remote_screen_for_ctrl.set_text("✓ 远端只读看屏：已开启");
+                        }
+                        let _ = app.emit("famila-remote-control-changed", status);
                     }
                     "codex_toggle" => {
                         let codex = app.state::<Arc<LocalCodexManager>>();
@@ -1087,6 +1143,10 @@ pub fn run() {
             let _ = app
                 .global_shortcut()
                 .register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
+            let _ = app.global_shortcut().register(Shortcut::new(
+                Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+                Code::Escape,
+            ));
             #[cfg(target_os = "macos")]
             let _ = app
                 .global_shortcut()
@@ -1145,6 +1205,7 @@ pub fn run() {
             get_remote_screen_status,
             configure_remote_screen,
             set_remote_screen_enabled,
+            set_remote_control_enabled,
             get_local_codex_status,
             set_local_codex_enabled,
             set_local_codex_write_allowed,

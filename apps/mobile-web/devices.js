@@ -42,8 +42,13 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     renameDraft: '',
     privacyExpanded: false,
     appsDraft: '',
-    keywordsDraft: ''
+    keywordsDraft: '',
+    live: null
   }
+
+  let livePollTimer = null
+  let liveModalEl = null
+  let lastWheelAt = 0
 
   const fmtPlatform = (p) =>
     p === 'macos' ? 'macOS' : p === 'windows' ? 'Windows' : p === 'linux' ? 'Linux' : p === 'android' ? 'Android' : '桌面端'
@@ -61,7 +66,12 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     switch (st) {
       case 'ok':
         return { label: '已只读查看', cls: 'fm-green' }
+      case 'control_ok':
+        return { label: '桌面已操控', cls: 'fm-green' }
+      case 'live_start':
+        return { label: '实时画面', cls: 'fm-green' }
       case 'blocked_blacklist':
+      case 'control_blocked_blacklist':
         return { label: '隐私拦截', cls: 'fm-amber' }
       case 'disabled':
         return { label: '已暂停', cls: 'fm-sub' }
@@ -150,18 +160,26 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
             const wsList = Array.isArray(d.codexWorkspaces) && d.codexWorkspaces.length
               ? d.codexWorkspaces.map((w) => w.alias).join('、')
               : '未登记项目'
+            const ctrlLine = d.effectiveControlEnabled
+              ? '远端桌面操控：已开启（支持 AI 代操作与网页键鼠接管）'
+              : !d.allowRemoteControl
+                ? '远端桌面操控：云端已暂停'
+                : '远端桌面操控：本机托盘未开启（需在桌面托盘打开）'
             const codexLine = d.codexAvailable
               ? `本地 Codex：${d.effectiveCodexEnabled ? `已就绪（${d.localCodexMode === 'workspace-write' ? '允许改代码' : '仅只读'}）` : (!d.allowLocalCodex ? '云端已暂停' : '本机托盘未开启')} · 项目：${wsList}${d.codexRunningJobId ? ' · 执行中' : ''}`
-              : '本地 Codex：未检测到 codex 程序（升级桌面端至 v0.1.6+ 并配置托盘菜单）'
+              : '本地 Codex：未检测到 codex 程序（升级桌面端至 v0.2.0+ 并配置托盘菜单）'
             return `<div class="fm-rule">
               ${nameBlock}
               <p class="fm-sub">${esc(fmtPlatform(d.platform))}${verLine} · ${esc(fmtSeen(d.lastSeenAt))}${appLine}${esc(localNote)}</p>
+              <p class="fm-sub">${esc(ctrlLine)}</p>
               <p class="fm-sub">${esc(codexLine)}</p>
               <div class="fm-actions-row">
-                <button type="button" class="fm-btn" data-dev-act="toggle" data-id="${esc(d.id)}" data-next="${d.allowRemoteView ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteView ? '暂停远端看屏' : '恢复远端看屏'}</button>
-                <button type="button" class="fm-btn" data-dev-act="toggle-codex" data-id="${esc(d.id)}" data-next="${d.allowLocalCodex ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowLocalCodex ? '暂停本地 Codex' : '恢复本地 Codex'}</button>
+                <button type="button" class="fm-btn fm-primary-btn" data-dev-act="live-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy || !d.online || !d.effectiveViewEnabled ? ' disabled' : ''}>实时画面 / 接管</button>
+                <button type="button" class="fm-btn" data-dev-act="toggle" data-id="${esc(d.id)}" data-next="${d.allowRemoteView ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteView ? '暂停看屏' : '恢复看屏'}</button>
+                <button type="button" class="fm-btn" data-dev-act="toggle-control" data-id="${esc(d.id)}" data-next="${d.allowRemoteControl ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteControl ? '暂停操控' : '允许操控'}</button>
+                <button type="button" class="fm-btn" data-dev-act="toggle-codex" data-id="${esc(d.id)}" data-next="${d.allowLocalCodex ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowLocalCodex ? '暂停 Codex' : '恢复 Codex'}</button>
                 <button type="button" class="fm-btn" data-dev-act="rename-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>改名</button>
-                <button type="button" class="fm-btn fm-danger-btn" data-dev-act="revoke" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>移除授权</button>
+                <button type="button" class="fm-btn fm-danger-btn" data-dev-act="revoke" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>移除</button>
               </div>
             </div>`
           })
@@ -227,7 +245,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       <h2 class="fm-group">我的设备（在线 ${onlineCount} / ${state.devices.length}）</h2>
       <div class="fm-sect">
         <div class="fm-rule fm-pair">
-          <span class="fm-sub">支持按需只读看屏（阅后即焚不落盘）与白名单本地 Codex 委派；不含任何键鼠远控能力。</span>
+          <span class="fm-sub">支持 Famila 桌面端原生实时画面/受控键鼠接管（不落盘、隐私黑名单硬拦截）与白名单本地 Codex 委派。</span>
           <button type="button" class="fm-btn" data-dev-act="refresh"${state.busy ? ' disabled' : ''}>刷新</button>
         </div>
         ${deviceRows}
@@ -307,6 +325,32 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
           body: JSON.stringify({ allowRemoteView })
         })
         state.notice = allowRemoteView ? '已恢复该设备的远端只读看屏' : '已暂停该设备的远端只读看屏'
+        await load(true)
+      } catch (err) {
+        state.error = err?.message || '更新失败'
+      } finally {
+        state.busy = false
+        render()
+      }
+      return
+    }
+    if (act === 'live-open') {
+      const id = btn.dataset.id
+      const name = btn.dataset.name || '桌面设备'
+      await openLiveModal(id, name)
+      return
+    }
+    if (act === 'toggle-control') {
+      const id = btn.dataset.id
+      const allowRemoteControl = btn.dataset.next === '1'
+      state.busy = true
+      render()
+      try {
+        await api('/api/devices/' + encodeURIComponent(id), {
+          method: 'POST',
+          body: JSON.stringify({ allowRemoteControl })
+        })
+        state.notice = allowRemoteControl ? '已允许该设备的远端桌面操控（仍需本机托盘同步开启）' : '已暂停该设备的远端桌面操控'
         await load(true)
       } catch (err) {
         state.error = err?.message || '更新失败'
@@ -424,6 +468,255 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       }
     }
   }
+
+  async function closeLiveModal() {
+    if (livePollTimer) {
+      clearInterval(livePollTimer)
+      livePollTimer = null
+    }
+    const cur = state.live
+    state.live = null
+    if (liveModalEl) {
+      const img = liveModalEl.querySelector('.dev-live-img')
+      if (img) img.src = ''
+      liveModalEl.remove()
+      liveModalEl = null
+    }
+    if (cur?.deviceId && cur?.sessionId) {
+      try {
+        await api('/api/devices/' + encodeURIComponent(cur.deviceId) + '/live/stop', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: cur.sessionId })
+        })
+      } catch {}
+    }
+  }
+
+  async function sendLiveControl(actions, reason = '远端设备页接管') {
+    const cur = state.live
+    if (!cur || !cur.controlMode) return
+    const statusEl = liveModalEl?.querySelector('.dev-live-hint')
+    try {
+      const r = await api('/api/devices/' + encodeURIComponent(cur.deviceId) + '/control', {
+        method: 'POST',
+        body: JSON.stringify({ actions, reason, captureAfter: false })
+      })
+      if (!r?.ok && statusEl) {
+        statusEl.textContent = r?.message || '操作被拒绝'
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err?.message || '指令发送失败'
+    }
+  }
+
+  async function openLiveModal(deviceId, deviceName) {
+    await closeLiveModal()
+    state.busy = true
+    state.error = ''
+    render()
+    try {
+      const info = await api('/api/devices/' + encodeURIComponent(deviceId) + '/live/start', {
+        method: 'POST',
+        body: JSON.stringify({ fps: 6, maxDim: 1280, quality: 66 })
+      })
+      state.live = {
+        deviceId,
+        deviceName: info.deviceName || deviceName,
+        sessionId: info.sessionId,
+        effectiveControlEnabled: Boolean(info.effectiveControlEnabled),
+        controlMode: Boolean(info.effectiveControlEnabled),
+        rightClickNext: false,
+        blocked: false,
+        activeApp: ''
+      }
+    } catch (err) {
+      state.error = err?.message || '无法开启实时画面'
+      state.busy = false
+      render()
+      return
+    } finally {
+      state.busy = false
+      render()
+    }
+
+    const cur = state.live
+    const modal = document.createElement('div')
+    modal.className = 'dev-live-modal'
+    const streamUrl = `/api/devices/${encodeURIComponent(cur.deviceId)}/live/stream?sessionId=${encodeURIComponent(cur.sessionId)}`
+    modal.innerHTML = `
+      <div class="dev-live-bar">
+        <div class="dev-live-title">
+          <strong>${esc(cur.deviceName)}</strong>
+          <span class="dev-live-app">连接中…</span>
+        </div>
+        <div class="dev-live-bar-acts">
+          <button type="button" class="dev-live-btn" data-live-act="toggle-mode">${cur.controlMode ? '🖱 接管中' : '👁 仅观看'}</button>
+          <button type="button" class="dev-live-btn" data-live-act="right-mode">右键：关</button>
+          <button type="button" class="dev-live-btn dev-live-close" data-live-act="close">断开</button>
+        </div>
+      </div>
+      <div class="dev-live-stage">
+        <img class="dev-live-img" src="${esc(streamUrl)}" alt="远端实时画面" draggable="false">
+        <div class="dev-live-mask" hidden>🔒 当前前台命中隐私保护黑名单，已自动遮蔽画面与操控</div>
+      </div>
+      <div class="dev-live-dock">
+        <div class="dev-live-hint">${cur.effectiveControlEnabled ? '点击画面即可左键操控，滚轮滚动，右键唤出菜单' : '提示：当前为仅观看模式，如需键鼠接管请先在桌面托盘开启「远端桌面操控」'}</div>
+        <form class="dev-live-type-form">
+          <input type="text" class="dev-live-input" placeholder="输入中英文文字发送到远端电脑…" autocomplete="off">
+          <button type="submit" class="dev-live-btn">发送文字</button>
+        </form>
+        <div class="dev-live-keys">
+          <button type="button" class="dev-live-chip" data-live-keys="enter">Enter</button>
+          <button type="button" class="dev-live-chip" data-live-keys="esc">Esc</button>
+          <button type="button" class="dev-live-chip" data-live-keys="backspace">退格</button>
+          <button type="button" class="dev-live-chip" data-live-keys="tab">Tab</button>
+          <button type="button" class="dev-live-chip" data-live-keys="alt,tab">Alt+Tab</button>
+          <button type="button" class="dev-live-chip" data-live-keys="win,d">Win+D</button>
+          <button type="button" class="dev-live-chip" data-live-keys="ctrl,c">Ctrl+C</button>
+          <button type="button" class="dev-live-chip" data-live-keys="ctrl,v">Ctrl+V</button>
+          <button type="button" class="dev-live-chip" data-live-keys="ctrl,z">Ctrl+Z</button>
+          <button type="button" class="dev-live-chip" data-live-scroll="3">↓ 滚屏</button>
+          <button type="button" class="dev-live-chip" data-live-scroll="-3">↑ 滚屏</button>
+        </div>
+      </div>
+    `
+    document.body.appendChild(modal)
+    liveModalEl = modal
+
+    const img = modal.querySelector('.dev-live-img')
+    const maskEl = modal.querySelector('.dev-live-mask')
+    const appEl = modal.querySelector('.dev-live-app')
+    const hintEl = modal.querySelector('.dev-live-hint')
+    const modeBtn = modal.querySelector('[data-live-act="toggle-mode"]')
+    const rightBtn = modal.querySelector('[data-live-act="right-mode"]')
+    const typeForm = modal.querySelector('.dev-live-type-form')
+    const typeInput = modal.querySelector('.dev-live-input')
+
+    const normPos = (ev) => {
+      const rect = img.getBoundingClientRect()
+      if (!rect.width || !rect.height) return null
+      const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
+      const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+      return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) }
+    }
+
+    img.addEventListener('click', (ev) => {
+      if (!state.live?.controlMode) return
+      const pos = normPos(ev)
+      if (!pos) return
+      if (state.live.rightClickNext) {
+        state.live.rightClickNext = false
+        rightBtn.textContent = '右键：关'
+        void sendLiveControl([{ type: 'right_click', x: pos.x, y: pos.y }])
+      } else {
+        void sendLiveControl([{ type: 'click', x: pos.x, y: pos.y, button: 'left' }])
+      }
+    })
+    img.addEventListener('dblclick', (ev) => {
+      if (!state.live?.controlMode) return
+      const pos = normPos(ev)
+      if (!pos) return
+      void sendLiveControl([{ type: 'double_click', x: pos.x, y: pos.y }])
+    })
+    img.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault()
+      if (!state.live?.controlMode) return
+      const pos = normPos(ev)
+      if (!pos) return
+      void sendLiveControl([{ type: 'right_click', x: pos.x, y: pos.y }])
+    })
+    img.addEventListener('wheel', (ev) => {
+      if (!state.live?.controlMode) return
+      ev.preventDefault()
+      const now = Date.now()
+      if (now - lastWheelAt < 120) return
+      lastWheelAt = now
+      const pos = normPos(ev)
+      const dy = ev.deltaY > 0 ? 3 : -3
+      void sendLiveControl([{ type: 'scroll', ...(pos || {}), deltaY: dy }])
+    }, { passive: false })
+
+    typeForm.onsubmit = async (ev) => {
+      ev.preventDefault()
+      const txt = String(typeInput.value || '')
+      if (!txt) return
+      if (!state.live?.controlMode) {
+        hintEl.textContent = '当前为仅观看模式，请先切换为「接管中」'
+        return
+      }
+      typeInput.value = ''
+      await sendLiveControl([{ type: 'type_text', text: txt }], '发送文字')
+    }
+
+    modal.onclick = (ev) => {
+      const actBtn = ev.target.closest('[data-live-act]')
+      if (actBtn) {
+        const act = actBtn.dataset.liveAct
+        if (act === 'close') {
+          void closeLiveModal()
+        } else if (act === 'toggle-mode') {
+          if (!state.live.effectiveControlEnabled && !state.live.controlMode) {
+            hintEl.textContent = '桌面托盘尚未开启「远端桌面操控」，开启后数秒内自动可用'
+            return
+          }
+          state.live.controlMode = !state.live.controlMode
+          modeBtn.textContent = state.live.controlMode ? '🖱 接管中' : '👁 仅观看'
+          hintEl.textContent = state.live.controlMode ? '已开启键鼠接管：直接点击画面、输入文字或按快捷键' : '已切回仅观看模式'
+        } else if (act === 'right-mode') {
+          state.live.rightClickNext = !state.live.rightClickNext
+          rightBtn.textContent = state.live.rightClickNext ? '右键：下一次点击' : '右键：关'
+        }
+        return
+      }
+      const keyBtn = ev.target.closest('[data-live-keys]')
+      if (keyBtn) {
+        if (!state.live?.controlMode) {
+          hintEl.textContent = '请先开启「接管中」模式'
+          return
+        }
+        const keys = String(keyBtn.dataset.liveKeys || '').split(',').filter(Boolean)
+        void sendLiveControl([{ type: 'hotkey', keys }], '快捷键 ' + keys.join('+'))
+        return
+      }
+      const scrollBtn = ev.target.closest('[data-live-scroll]')
+      if (scrollBtn) {
+        if (!state.live?.controlMode) return
+        const dy = Number(scrollBtn.dataset.liveScroll || 0)
+        if (dy) void sendLiveControl([{ type: 'scroll', deltaY: dy }], '滚屏')
+      }
+    }
+
+    livePollTimer = setInterval(async () => {
+      if (!state.live) return
+      try {
+        const st = await api(
+          `/api/devices/${encodeURIComponent(state.live.deviceId)}/live/status?sessionId=${encodeURIComponent(state.live.sessionId)}`
+        )
+        if (!st?.active) {
+          hintEl.textContent = '实时画面已断开（设备离线或已主动停止）'
+          clearInterval(livePollTimer)
+          livePollTimer = null
+          return
+        }
+        state.live.effectiveControlEnabled = Boolean(st.effectiveControlEnabled)
+        if (!state.live.effectiveControlEnabled && state.live.controlMode) {
+          state.live.controlMode = false
+          modeBtn.textContent = '👁 仅观看'
+        }
+        appEl.textContent = st.activeApp ? `前台：${st.activeApp}` : '已连接'
+        maskEl.hidden = !st.blocked
+      } catch {}
+    }, 2500)
+  }
+
+  window.addEventListener('beforeunload', () => {
+    if (state.live?.deviceId && state.live?.sessionId) {
+      navigator.sendBeacon?.(
+        `/api/devices/${encodeURIComponent(state.live.deviceId)}/live/stop`,
+        new Blob([JSON.stringify({ sessionId: state.live.sessionId })], { type: 'application/json' })
+      )
+    }
+  })
 
   await load()
 }
