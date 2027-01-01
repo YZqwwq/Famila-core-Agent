@@ -11,6 +11,37 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
   const tauriListen = window.__TAURI__?.event?.listen || null
   const isDesktopApp = Boolean(tauriInvoke)
 
+  const ICONS = {
+    monitor:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>',
+    laptop:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>',
+    eye:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    cursor:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07Z"/></svg>',
+    code:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    shield:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
+    refresh:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    more:
+      '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
+    spark:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    chevron:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+    clock:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    folder:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+    lock:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    play:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M8 21h8M12 17v4"/><polygon points="10 7.5 15 10 10 12.5" fill="currentColor" stroke="none"/></svg>'
+  }
+
   const api = async (path, init = {}) => {
     const res = await fetch(path, {
       ...init,
@@ -57,60 +88,60 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
   let lastWheelAt = 0
 
   const fmtPlatform = (p) =>
-    p === 'macos' ? 'Mac 电脑' : p === 'windows' ? 'Windows 电脑' : p === 'linux' ? 'Linux 电脑' : '桌面电脑'
+    p === 'macos' ? 'Mac' : p === 'windows' ? 'Windows' : p === 'linux' ? 'Linux' : '桌面端'
 
   const fmtSeen = (ms) => {
     if (!ms || !Number.isFinite(ms)) return '尚未连接'
     const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000))
     if (diffSec < 45) return '刚刚在线'
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前在线`
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前在线`
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
     return `${formatDayKey(ms).slice(5)} ${formatClock(ms)}`
   }
 
   const fmtHumanLog = (l) => {
     const dev = l.deviceName || '电脑'
-    const app = l.activeApp && l.activeApp !== '隐私保护中' ? `（${l.activeApp}）` : ''
+    const app = l.activeApp && l.activeApp !== '隐私保护中' ? ` · ${l.activeApp}` : ''
     switch (l.status) {
       case 'ok':
-        return { title: `查看了「${dev}」屏幕${app}`, badge: '已查看', cls: 'fm-green' }
+        return { title: `查看了「${dev}」屏幕${app}`, badge: '已查看', tone: 'ok' }
       case 'control_ok':
-        return { title: `帮你在「${dev}」执行了桌面操作${app}`, badge: '已操作', cls: 'fm-green' }
+        return { title: `在「${dev}」执行了桌面操作${app}`, badge: '已操作', tone: 'ok' }
       case 'live_start':
-        return { title: `打开了「${dev}」实时画面`, badge: '实时画面', cls: 'fm-green' }
+        return { title: `打开了「${dev}」实时画面`, badge: '实时画面', tone: 'ok' }
       case 'blocked_blacklist':
       case 'control_blocked_blacklist':
-        return { title: `自动隐私保护：跳过了敏感窗口`, badge: '已保护', cls: 'fm-amber' }
+        return { title: '自动隐私保护：跳过了敏感窗口', badge: '已保护', tone: 'warn' }
       case 'codex_queued':
-        return { title: `在「${dev}」启动了本地编程助手任务`, badge: '已派发', cls: 'fm-sub' }
+        return { title: `在「${dev}」启动了编程助手任务`, badge: '已派发', tone: 'muted' }
       case 'codex_completed':
-        return { title: `「${dev}」的本地编程助手已完成任务`, badge: '已完成', cls: 'fm-green' }
+        return { title: `「${dev}」编程助手已完成任务`, badge: '已完成', tone: 'ok' }
       case 'codex_cancelled':
-        return { title: `已停止「${dev}」的本地编程助手任务`, badge: '已停止', cls: 'fm-sub' }
+        return { title: `已停止「${dev}」编程助手任务`, badge: '已停止', tone: 'muted' }
       case 'codex_failed':
-        return { title: `「${dev}」的本地编程助手未能完成`, badge: '未完成', cls: 'fm-red' }
+        return { title: `「${dev}」编程助手未能完成`, badge: '未完成', tone: 'err' }
       case 'disabled':
       case 'control_disabled':
-        return { title: `「${dev}」开关未开启，已安全拦截`, badge: '未开启', cls: 'fm-sub' }
+        return { title: `「${dev}」开关未开启，已安全拦截`, badge: '未开启', tone: 'muted' }
       case 'offline':
-        return { title: `「${dev}」当前离线`, badge: '离线', cls: 'fm-sub' }
+        return { title: `「${dev}」当前离线`, badge: '离线', tone: 'muted' }
       default:
-        return { title: l.reason || `「${dev}」设备记录`, badge: '记录', cls: 'fm-sub' }
+        return { title: l.reason || `「${dev}」设备记录`, badge: '记录', tone: 'muted' }
     }
   }
 
   const fmtJobStatus = (st) => {
     switch (st) {
       case 'queued':
-        return { label: '准备中', cls: 'fm-sub', active: true }
+        return { label: '准备中', tone: 'muted', active: true }
       case 'running':
-        return { label: '进行中', cls: 'fm-amber', active: true }
+        return { label: '进行中', tone: 'warn', active: true }
       case 'completed':
-        return { label: '已完成', cls: 'fm-green', active: false }
+        return { label: '已完成', tone: 'ok', active: false }
       case 'cancelled':
-        return { label: '已停止', cls: 'fm-sub', active: false }
+        return { label: '已停止', tone: 'muted', active: false }
       default:
-        return { label: '未完成', cls: 'fm-red', active: false }
+        return { label: '未完成', tone: 'err', active: false }
     }
   }
 
@@ -146,15 +177,18 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     }
   }
 
-  function renderSwitchRow({ title, desc, checked, act, disabled = false, extra = '' }) {
-    return `<div class="fm-rule dev-switch-row">
-      <div class="dev-switch-copy">
-        <div class="dev-switch-title">${esc(title)}</div>
-        <p class="fm-sub">${esc(desc)}</p>
-        ${extra}
+  function renderSwitchRow({ icon, title, desc, checked, act, disabled = false, extra = '' }) {
+    return `<div class="dv-switch-row">
+      <div class="dv-switch-left">
+        <span class="dv-mini-ico${checked ? ' is-on' : ''}">${icon}</span>
+        <div class="dv-switch-copy">
+          <div class="dv-switch-title">${esc(title)}</div>
+          <p class="dv-switch-desc">${esc(desc)}</p>
+          ${extra}
+        </div>
       </div>
-      <button type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}" class="dev-toggle${checked ? ' is-on' : ''}" data-dev-act="${esc(act)}" data-next="${checked ? '0' : '1'}"${disabled ? ' disabled' : ''}>
-        <span class="dev-toggle-knob"></span>
+      <button type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}" class="dv-toggle${checked ? ' is-on' : ''}" data-dev-act="${esc(act)}" data-next="${checked ? '0' : '1'}"${disabled ? ' disabled' : ''}>
+        <span class="dv-toggle-knob"></span>
       </button>
     </div>`
   }
@@ -170,255 +204,311 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     const ws = Array.isArray(lc.workspaces) ? lc.workspaces : []
 
     const wsHtml = ws.length
-      ? `<div class="dev-chip-list">${ws
+      ? `<div class="dv-chip-list">${ws
           .map(
             (w) =>
-              `<span class="dev-folder-chip" title="${esc(w.path || '')}"><span>📁 ${esc(w.alias)}</span><button type="button" class="dev-chip-x" data-dev-act="local-ws-del" data-alias="${esc(w.alias)}" aria-label="移除文件夹 ${esc(w.alias)}">×</button></span>`
+              `<span class="dv-folder-chip" title="${esc(w.path || '')}"><span class="dv-ico-xs">${ICONS.folder}</span><span>${esc(w.alias)}</span><button type="button" class="dv-chip-x" data-dev-act="local-ws-del" data-alias="${esc(w.alias)}" aria-label="移除 ${esc(w.alias)}">×</button></span>`
           )
           .join('')}</div>`
-      : '<p class="fm-sub dev-empty-tip">还没有添加文件夹，点下方按钮选一个即可让 Famila 帮你看代码</p>'
+      : '<p class="dv-empty-tip">暂未添加文件夹，点右侧「选择文件夹」即可授权</p>'
 
     const codexSub = codexOn
-      ? `<div class="dev-codex-box">
-          <div class="dev-sub-row">
-            <span class="dev-sub-label">操作权限</span>
-            <div class="dev-seg">
-              <button type="button" class="dev-seg-btn${!writeOn ? ' is-active' : ''}" data-dev-act="local-codex-mode" data-write="0"${state.busy ? ' disabled' : ''}>仅查看分析（安全）</button>
-              <button type="button" class="dev-seg-btn${writeOn ? ' is-active' : ''}" data-dev-act="local-codex-mode" data-write="1"${state.busy ? ' disabled' : ''}>允许修改文件</button>
+      ? `<div class="dv-codex-box">
+          <div class="dv-sub-row">
+            <span class="dv-sub-label">修改权限</span>
+            <div class="dv-seg">
+              <button type="button" class="dv-seg-btn${!writeOn ? ' is-active' : ''}" data-dev-act="local-codex-mode" data-write="0"${state.busy ? ' disabled' : ''}>仅查看分析</button>
+              <button type="button" class="dv-seg-btn${writeOn ? ' is-active' : ''}" data-dev-act="local-codex-mode" data-write="1"${state.busy ? ' disabled' : ''}>允许改文件</button>
             </div>
           </div>
-          <div class="dev-sub-block">
-            <div class="dev-sub-row">
-              <span class="dev-sub-label">授权的工作文件夹</span>
-              <button type="button" class="fm-btn fm-primary-btn" data-dev-act="local-ws-add"${state.busy ? ' disabled' : ''}>＋ 选择文件夹</button>
+          <div class="dv-sub-block">
+            <div class="dv-sub-row">
+              <span class="dv-sub-label">已授权文件夹</span>
+              <button type="button" class="dv-btn dv-btn-sm dv-btn-primary" data-dev-act="local-ws-add"${state.busy ? ' disabled' : ''}>＋ 选择文件夹</button>
             </div>
             ${wsHtml}
           </div>
           ${
             lc.runningJobId
-              ? `<div class="dev-running-bar"><span>● 本机编程助手正在执行任务…</span><button type="button" class="fm-btn fm-danger-btn" data-dev-act="local-codex-stop">立刻停止</button></div>`
+              ? `<div class="dv-running-bar"><span>● 编程助手正在运行中…</span><button type="button" class="dv-btn dv-btn-sm dv-btn-danger" data-dev-act="local-codex-stop">停止</button></div>`
               : ''
           }
         </div>`
       : ''
 
-    const codexDesc = lc.codexAvailable
-      ? '打开后，Famila 可以在你选定的文件夹里帮你查代码或改代码'
-      : '暂未在这台电脑检测到 Codex 程序（安装后将自动识别）'
-
     return `
-      <h2 class="fm-group">这台电脑的权限设置（无需翻找托盘）</h2>
-      <div class="fm-sect dev-hero-card">
-        <div class="fm-rule fm-pair">
-          <div>
-            <strong>${esc(lr.deviceName || '当前电脑')}</strong>
-            <span class="dev-tag-pill">本机 · v${esc(lr.version || '')}</span>
-          </div>
-          <span class="fm-green">● ${lr.paired ? '已连接云端' : '正在连接…'}</span>
-        </div>
-        ${renderSwitchRow({
-          title: '允许看屏幕',
-          desc: '手机端或 Famila 可按需查看这台电脑画面，阅后即焚不留存截图',
-          checked: screenOn,
-          act: 'local-screen-toggle',
-          disabled: state.busy
-        })}
-        ${renderSwitchRow({
-          title: '允许操作电脑（鼠标 / 键盘）',
-          desc: '打开后，可用手机直接点电脑，或让 Famila 替你操作窗口',
-          checked: controlOn,
-          act: 'local-control-toggle',
-          disabled: state.busy,
-          extra: controlOn ? '<p class="dev-safe-note">🛡 随时按 <code>Ctrl+Alt+Shift+Esc</code> 可一秒紧急停止并断开</p>' : ''
-        })}
-        ${renderSwitchRow({
-          title: '允许操作本地编程助手（Codex）',
-          desc: codexDesc,
-          checked: codexOn,
-          act: 'local-codex-toggle',
-          disabled: state.busy || !lc.codexAvailable,
-          extra: codexSub
-        })}
+      <div class="dv-sec-head">
+        <span class="dv-sec-title">这台电脑</span>
+        <span class="dv-live-badge"><span class="dv-pulse"></span>${lr.paired ? '已连云端' : '连接中'}</span>
       </div>
+      <section class="dv-card dv-card-self">
+        <div class="dv-self-head">
+          <div class="dv-dev-ico is-self">${lr.platform === 'macos' ? ICONS.laptop : ICONS.monitor}</div>
+          <div class="dv-self-meta">
+            <div class="dv-dev-name">${esc(lr.deviceName || '当前电脑')} <span class="dv-badge dv-badge-accent">本机</span></div>
+            <div class="dv-dev-sub">v${esc(lr.version || '')} · 页面内直接开关，无需翻找系统托盘</div>
+          </div>
+        </div>
+        <div class="dv-switch-list">
+          ${renderSwitchRow({
+            icon: ICONS.eye,
+            title: '允许看屏幕',
+            desc: '手机端或 Famila 可按需查看画面，阅后即焚不留图',
+            checked: screenOn,
+            act: 'local-screen-toggle',
+            disabled: state.busy
+          })}
+          ${renderSwitchRow({
+            icon: ICONS.cursor,
+            title: '允许操作电脑',
+            desc: '允许手机直接点按屏幕，或让 Famila 替你点击/打字',
+            checked: controlOn,
+            act: 'local-control-toggle',
+            disabled: state.busy,
+            extra: controlOn ? '<p class="dv-safe-note">随时按 <code>Ctrl+Alt+Shift+Esc</code> 一秒急停</p>' : ''
+          })}
+          ${renderSwitchRow({
+            icon: ICONS.code,
+            title: '本地编程助手（Codex）',
+            desc: lc.codexAvailable ? '让 Famila 在授权文件夹内帮你查代码或改代码' : '本机未检测到 Codex 程序',
+            checked: codexOn,
+            act: 'local-codex-toggle',
+            disabled: state.busy || !lc.codexAvailable,
+            extra: codexSub
+          })}
+        </div>
+      </section>
     `
   }
 
   function renderDeviceCard(d) {
     const isSelf = Boolean(state.localRemote?.deviceId && state.localRemote.deviceId === d.id)
-    const dotCls = d.online ? 'fm-green' : 'fm-sub'
     const isRenaming = state.editingDeviceId === d.id
     const menuOpen = state.menuDeviceId === d.id
-
-    const pills = []
-    if (d.online) {
-      pills.push(d.effectiveViewEnabled ? '<span class="dev-pill is-ok">👁 可看屏</span>' : '<span class="dev-pill">看屏已关</span>')
-      pills.push(d.effectiveControlEnabled ? '<span class="dev-pill is-ok">🖱 可操作</span>' : '<span class="dev-pill">仅观看</span>')
-      if (d.codexAvailable) {
-        pills.push(
-          d.effectiveCodexEnabled
-            ? `<span class="dev-pill is-ok">💻 编程助手（${d.localCodexMode === 'workspace-write' ? '可改文件' : '仅查看'}）</span>`
-            : '<span class="dev-pill">编程助手未开</span>'
-        )
-      }
-    }
-
-    const guidance =
-      d.online && !d.effectiveControlEnabled && !isSelf
-        ? '<p class="dev-guide-tip">提示：为保护隐私，如需操控或让 Famila 代操作，请先在电脑上的 Famila → 远端设备里打开「允许操作电脑」。</p>'
-        : !d.online
-          ? '<p class="fm-sub">电脑未开机、休眠中，或尚未打开 Famila 桌面端。</p>'
-          : ''
-
-    const wsSummary =
-      d.codexAvailable && Array.isArray(d.codexWorkspaces) && d.codexWorkspaces.length
-        ? `<p class="fm-sub">已授权文件夹：${esc(d.codexWorkspaces.map((w) => w.alias).join('、'))}</p>`
-        : ''
-
-    const header = isRenaming
-      ? `<div class="fm-pair"><input type="text" maxlength="40" class="dev-rename-input" data-id="${esc(d.id)}" value="${esc(state.renameDraft)}" aria-label="设备名称"><button type="button" class="fm-btn fm-primary-btn" data-dev-act="rename-save" data-id="${esc(d.id)}">保存</button><button type="button" class="fm-btn" data-dev-act="rename-cancel">取消</button></div>`
-      : `<div class="fm-pair">
-          <div class="dev-card-title">
-            <strong>${esc(d.name)}</strong>
-            ${isSelf ? '<span class="dev-tag-pill">本机</span>' : ''}
-            <span class="${dotCls}">● ${d.online ? '在线' : '离线'}</span>
-          </div>
-          <button type="button" class="dev-more-btn" data-dev-act="menu-toggle" data-id="${esc(d.id)}" aria-label="更多操作">···</button>
-        </div>`
+    const devIcon = d.platform === 'macos' ? ICONS.laptop : ICONS.monitor
 
     const moreDrawer = menuOpen
-      ? `<div class="dev-more-drawer">
-          <button type="button" class="fm-btn" data-dev-act="rename-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>修改名称</button>
-          <button type="button" class="fm-btn" data-dev-act="toggle" data-id="${esc(d.id)}" data-next="${d.allowRemoteView ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteView ? '云端暂停看屏' : '云端恢复看屏'}</button>
-          <button type="button" class="fm-btn" data-dev-act="toggle-control" data-id="${esc(d.id)}" data-next="${d.allowRemoteControl ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteControl ? '云端暂停操控' : '云端允许操控'}</button>
-          <button type="button" class="fm-btn" data-dev-act="toggle-codex" data-id="${esc(d.id)}" data-next="${d.allowLocalCodex ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowLocalCodex ? '云端暂停编程助手' : '云端恢复编程助手'}</button>
-          <button type="button" class="fm-btn fm-danger-btn" data-dev-act="revoke" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>移除这台设备</button>
+      ? `<div class="dv-more-drawer">
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="rename-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>改名</button>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="toggle" data-id="${esc(d.id)}" data-next="${d.allowRemoteView ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteView ? '暂停看屏' : '恢复看屏'}</button>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="toggle-control" data-id="${esc(d.id)}" data-next="${d.allowRemoteControl ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowRemoteControl ? '暂停操控' : '允许操控'}</button>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="toggle-codex" data-id="${esc(d.id)}" data-next="${d.allowLocalCodex ? '0' : '1'}"${state.busy ? ' disabled' : ''}>${d.allowLocalCodex ? '暂停编程助手' : '恢复编程助手'}</button>
+          <button type="button" class="dv-btn dv-btn-sm dv-btn-danger" data-dev-act="revoke" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>移除设备</button>
         </div>`
       : ''
 
-    return `<div class="fm-rule dev-card">
-      ${header}
-      <p class="fm-sub">${esc(fmtPlatform(d.platform))}${d.appVersion ? ` · v${esc(d.appVersion)}` : ''} · ${esc(fmtSeen(d.lastSeenAt))}${d.online && d.activeApp ? ` · 前台：${esc(d.activeApp)}` : ''}</p>
-      ${pills.length ? `<div class="dev-pills">${pills.join('')}</div>` : ''}
-      ${wsSummary}
-      ${guidance}
-      <div class="dev-card-cta">
-        <button type="button" class="fm-btn fm-primary-btn dev-big-cta" data-dev-act="live-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy || !d.online || !d.effectiveViewEnabled ? ' disabled' : ''}>${d.effectiveControlEnabled ? '查看 / 控制电脑' : '查看实时画面'}</button>
+    const renameRow = isRenaming
+      ? `<div class="dv-rename-row">
+          <input type="text" maxlength="40" class="dv-input" data-id="${esc(d.id)}" value="${esc(state.renameDraft)}" aria-label="设备名称">
+          <button type="button" class="dv-btn dv-btn-sm dv-btn-primary" data-dev-act="rename-save" data-id="${esc(d.id)}">保存</button>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="rename-cancel">取消</button>
+        </div>`
+      : ''
+
+    // Compact card for offline devices (no giant useless disabled button!)
+    if (!d.online) {
+      return `<section class="dv-card dv-card-offline">
+        <div class="dv-card-head">
+          <div class="dv-dev-ico is-off">${devIcon}</div>
+          <div class="dv-card-meta">
+            <div class="dv-dev-name">${esc(d.name)}${isSelf ? ' <span class="dv-badge dv-badge-accent">本机</span>' : ''}</div>
+            <div class="dv-dev-sub">${esc(fmtPlatform(d.platform))}${d.appVersion ? ` · v${esc(d.appVersion)}` : ''} · 离线 · ${esc(fmtSeen(d.lastSeenAt))}</div>
+          </div>
+          <button type="button" class="dv-icon-btn" data-dev-act="menu-toggle" data-id="${esc(d.id)}" aria-label="更多操作">${ICONS.more}</button>
+        </div>
+        ${renameRow}
+        ${moreDrawer}
+      </section>`
+    }
+
+    // Online Hero Device Card with 3-tile capability grid
+    const viewState = d.effectiveViewEnabled
+      ? { text: '已开启', cls: 'is-ok' }
+      : { text: '已暂停', cls: 'is-off' }
+    const ctrlState = d.effectiveControlEnabled
+      ? { text: '已开启', cls: 'is-ok' }
+      : !d.allowRemoteControl
+        ? { text: '云端暂停', cls: 'is-off' }
+        : { text: '需电脑开启', cls: 'is-warn' }
+    const wsNames = Array.isArray(d.codexWorkspaces) && d.codexWorkspaces.length
+      ? d.codexWorkspaces.map((w) => w.alias).join('、')
+      : ''
+    const codexState = !d.codexAvailable
+      ? { text: '未安装', cls: 'is-off' }
+      : d.effectiveCodexEnabled
+        ? { text: d.localCodexMode === 'workspace-write' ? '可改文件' : '仅查看', cls: 'is-accent' }
+        : { text: '未开启', cls: 'is-off' }
+
+    const lockTip =
+      !d.effectiveControlEnabled && !isSelf
+        ? `<div class="dv-lock-tip"><span class="dv-ico-xs">${ICONS.lock}</span><span>如需远程操作，请先在电脑的 Famila → 远端设备里打开「允许操作电脑」</span></div>`
+        : ''
+
+    return `<section class="dv-card dv-card-online">
+      <div class="dv-card-head">
+        <div class="dv-dev-ico is-on">${devIcon}</div>
+        <div class="dv-card-meta">
+          <div class="dv-dev-name">
+            <span>${esc(d.name)}</span>
+            ${isSelf ? '<span class="dv-badge dv-badge-accent">本机</span>' : ''}
+            <span class="dv-online-pill"><span class="dv-pulse"></span>在线</span>
+          </div>
+          <div class="dv-dev-sub">${esc(fmtPlatform(d.platform))}${d.appVersion ? ` · v${esc(d.appVersion)}` : ''}${d.activeApp ? ` · 正在使用 ${esc(d.activeApp)}` : ''}</div>
+        </div>
+        <button type="button" class="dv-icon-btn" data-dev-act="menu-toggle" data-id="${esc(d.id)}" aria-label="更多操作">${ICONS.more}</button>
       </div>
+      ${renameRow}
+      <div class="dv-cap-grid">
+        <div class="dv-cap-tile ${viewState.cls}">
+          <span class="dv-cap-ico">${ICONS.eye}</span>
+          <span class="dv-cap-label">看屏幕</span>
+          <span class="dv-cap-val">${esc(viewState.text)}</span>
+        </div>
+        <div class="dv-cap-tile ${ctrlState.cls}">
+          <span class="dv-cap-ico">${ICONS.cursor}</span>
+          <span class="dv-cap-label">操作电脑</span>
+          <span class="dv-cap-val">${esc(ctrlState.text)}</span>
+        </div>
+        <div class="dv-cap-tile ${codexState.cls}">
+          <span class="dv-cap-ico">${ICONS.code}</span>
+          <span class="dv-cap-label">编程助手</span>
+          <span class="dv-cap-val">${esc(codexState.text)}</span>
+        </div>
+      </div>
+      ${wsNames ? `<div class="dv-ws-line"><span class="dv-ico-xs">${ICONS.folder}</span><span>已授权项目：<strong>${esc(wsNames)}</strong></span></div>` : ''}
+      ${lockTip}
+      ${
+        d.effectiveViewEnabled
+          ? `<button type="button" class="dv-cta-primary" data-dev-act="live-open" data-id="${esc(d.id)}" data-name="${esc(d.name)}"${state.busy ? ' disabled' : ''}>
+              <span class="dv-cta-ico">${ICONS.play}</span>
+              <span>${d.effectiveControlEnabled ? '进入实时画面并控制电脑' : '进入实时画面（仅观看）'}</span>
+            </button>`
+          : `<div class="dv-lock-tip">当前已暂停看屏，可在右上角「···」中恢复。</div>`
+      }
       ${moreDrawer}
-    </div>`
+    </section>`
   }
 
   function renderPrivacySection() {
     const apps = state.privacy.apps || []
     const keywords = state.privacy.titleKeywords || []
     if (!state.privacyExpanded) {
-      return `<div class="fm-sect">
-        <div class="fm-rule fm-pair">
-          <div class="dev-switch-copy">
-            <div class="dev-switch-title">🛡 自动隐私保护${state.privacy.enabled ? '已开启' : '已关闭'}</div>
-            <p class="fm-sub">切到微信、支付宝、密码管理器、网银等 ${apps.length} 个应用或敏感窗口时自动遮蔽防窥</p>
+      return `<section class="dv-card dv-card-compact">
+        <div class="dv-card-head">
+          <div class="dv-dev-ico ${state.privacy.enabled ? 'is-on' : 'is-off'}">${ICONS.shield}</div>
+          <div class="dv-card-meta">
+            <div class="dv-dev-name">自动隐私保护${state.privacy.enabled ? '已开启' : '已关闭'}</div>
+            <div class="dv-dev-sub">切到微信、支付宝、密码、网银等 ${apps.length} 个敏感应用时自动遮蔽</div>
           </div>
-          <button type="button" class="fm-btn" data-dev-act="privacy-open">管理</button>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="privacy-open">管理</button>
         </div>
-      </div>`
+      </section>`
     }
 
     const appChips = apps
       .map(
         (a) =>
-          `<span class="dev-tag-chip">${esc(a)}<button type="button" class="dev-chip-x" data-dev-act="privacy-del-app" data-val="${esc(a)}" aria-label="移除 ${esc(a)}">×</button></span>`
+          `<span class="dv-tag-chip"><span>${esc(a)}</span><button type="button" class="dv-chip-x" data-dev-act="privacy-del-app" data-val="${esc(a)}" aria-label="移除 ${esc(a)}">×</button></span>`
       )
       .join('')
     const kwChips = keywords
       .map(
         (k) =>
-          `<span class="dev-tag-chip">${esc(k)}<button type="button" class="dev-chip-x" data-dev-act="privacy-del-kw" data-val="${esc(k)}" aria-label="移除 ${esc(k)}">×</button></span>`
+          `<span class="dv-tag-chip"><span>${esc(k)}</span><button type="button" class="dv-chip-x" data-dev-act="privacy-del-kw" data-val="${esc(k)}" aria-label="移除 ${esc(k)}">×</button></span>`
       )
       .join('')
 
-    return `<div class="fm-sect">
+    return `<section class="dv-card">
       ${renderSwitchRow({
+        icon: ICONS.shield,
         title: '自动隐私保护',
-        desc: '打开后，切到下列应用或敏感标题窗口时，电脑会在本地直接遮蔽，绝不上传画面、也拒绝键鼠操作',
+        desc: '切到下方应用或敏感窗口时自动遮蔽画面并拒绝键鼠操作',
         checked: Boolean(state.privacy.enabled),
         act: 'privacy-toggle',
         disabled: state.busy
       })}
-      <div class="fm-rule">
-        <div class="dev-sub-label">不想被看到的应用（点击 × 可删除）</div>
-        <div class="dev-chip-list">${appChips || '<span class="fm-sub">暂无</span>'}</div>
-        <div class="dev-add-row">
-          <input type="text" id="dev-add-app-input" class="dev-rename-input" placeholder="输入应用名，例如：钉钉、Steam" maxlength="40">
-          <button type="button" class="fm-btn" data-dev-act="privacy-add-app"${state.busy ? ' disabled' : ''}>＋ 添加</button>
+      <div class="dv-privacy-group">
+        <div class="dv-sub-label">受保护的应用（点 × 可移除）</div>
+        <div class="dv-chip-list">${appChips || '<span class="dv-dev-sub">暂无</span>'}</div>
+        <div class="dv-add-row">
+          <input type="text" id="dev-add-app-input" class="dv-input" placeholder="添加应用名，例如：钉钉、Steam" maxlength="40">
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="privacy-add-app"${state.busy ? ' disabled' : ''}>添加</button>
         </div>
       </div>
-      <div class="fm-rule">
-        <div class="dev-sub-label">不想被看到的窗口标题词</div>
-        <div class="dev-chip-list">${kwChips || '<span class="fm-sub">暂无</span>'}</div>
-        <div class="dev-add-row">
-          <input type="text" id="dev-add-kw-input" class="dev-rename-input" placeholder="输入关键词，例如：工资、银行" maxlength="40">
-          <button type="button" class="fm-btn" data-dev-act="privacy-add-kw"${state.busy ? ' disabled' : ''}>＋ 添加</button>
+      <div class="dv-privacy-group">
+        <div class="dv-sub-label">受保护的窗口标题词</div>
+        <div class="dv-chip-list">${kwChips || '<span class="dv-dev-sub">暂无</span>'}</div>
+        <div class="dv-add-row">
+          <input type="text" id="dev-add-kw-input" class="dv-input" placeholder="添加关键词，例如：工资、银行" maxlength="40">
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="privacy-add-kw"${state.busy ? ' disabled' : ''}>添加</button>
         </div>
       </div>
-      <div class="fm-rule fm-pair">
-        <button type="button" class="fm-btn" data-dev-act="privacy-reset"${state.busy ? ' disabled' : ''}>恢复默认保护名单</button>
-        <button type="button" class="fm-btn fm-primary-btn" data-dev-act="privacy-close">完成</button>
+      <div class="dv-privacy-foot">
+        <button type="button" class="dv-btn dv-btn-sm" data-dev-act="privacy-reset"${state.busy ? ' disabled' : ''}>恢复默认名单</button>
+        <button type="button" class="dv-btn dv-btn-sm dv-btn-primary" data-dev-act="privacy-close">完成</button>
       </div>
-    </div>`
+    </section>`
   }
 
   function render() {
     if (state.loading) {
-      root.innerHTML = '<p class="fm-sub">正在连接设备列表…</p>'
+      root.innerHTML = '<div class="dv-loading">正在读取设备状态…</div>'
       return
     }
     const onlineCount = state.devices.filter((d) => d.online).length
     const banner = state.error
-      ? `<div class="fm-sect"><p class="fm-red">${esc(state.error)}</p></div>`
+      ? `<div class="dv-banner is-err">${esc(state.error)}</div>`
       : state.notice
-        ? `<div class="fm-sect"><p class="fm-green">${esc(state.notice)}</p></div>`
+        ? `<div class="dv-banner is-ok">${esc(state.notice)}</div>`
         : ''
 
-    const deviceCards = state.devices.length
-      ? state.devices.map(renderDeviceCard).join('')
-      : `<div class="fm-rule"><p class="fm-sub">还没有绑定电脑。在 Windows 或 Mac 上打开 Famila 桌面端登录你的账号，就会自动出现在这里。</p></div>`
+    // Sort online devices first
+    const sortedDevices = [...state.devices].sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+    const deviceCards = sortedDevices.length
+      ? sortedDevices.map(renderDeviceCard).join('')
+      : `<section class="dv-card dv-card-compact"><p class="dv-dev-sub">还没有绑定电脑。在 Windows 或 Mac 上打开 Famila 桌面端登录账号即可自动接入。</p></section>`
 
-    const activeJobs = (state.codexJobs || []).slice(0, 6)
+    const activeJobs = (state.codexJobs || []).slice(0, 5)
     const jobsSection = activeJobs.length
-      ? `<h2 class="fm-group">近期编程助手任务</h2>
-         <div class="fm-sect">${activeJobs
+      ? `<div class="dv-sec-head"><span class="dv-sec-title">近期编程助手任务</span></div>
+         <section class="dv-card dv-list-card">${activeJobs
            .map((j) => {
              const st = fmtJobStatus(j.status)
              const timeText = j.updatedAt ? `${formatDayKey(j.updatedAt).slice(5)} ${formatClock(j.updatedAt)}` : ''
              const detail = j.resultSummary || j.progress || j.prompt || ''
-             return `<div class="fm-rule">
-               <div class="fm-pair">
-                 <span>${esc(j.deviceName || '电脑')}${j.workspaceAlias ? ` · ${esc(j.workspaceAlias)}` : ''}</span>
-                 <div class="dev-job-right">
-                   <span class="${st.cls}">${esc(st.label)}</span>
-                   ${st.active ? `<button type="button" class="fm-btn fm-danger-btn dev-mini-btn" data-dev-act="job-cancel" data-job-id="${esc(j.id)}">停止</button>` : ''}
-                 </div>
+             return `<div class="dv-list-row">
+               <div class="dv-list-main">
+                 <div class="dv-list-title">${esc(j.deviceName || '电脑')}${j.workspaceAlias ? ` · ${esc(j.workspaceAlias)}` : ''}</div>
+                 <div class="dv-dev-sub">${esc(timeText)}${detail ? ` · ${esc(detail.slice(0, 90))}` : ''}</div>
                </div>
-               <p class="fm-sub">${esc(timeText)}${detail ? ` · ${esc(detail.slice(0, 120))}` : ''}</p>
+               <div class="dv-list-right">
+                 <span class="dv-tone-${st.tone}">${esc(st.label)}</span>
+                 ${st.active ? `<button type="button" class="dv-btn dv-btn-sm dv-btn-danger" data-dev-act="job-cancel" data-job-id="${esc(j.id)}">停止</button>` : ''}
+               </div>
              </div>`
            })
-           .join('')}</div>`
+           .join('')}</section>`
       : ''
 
-    const logsHtml = state.logsExpanded
-      ? (state.logs.length
-          ? state.logs
-              .slice(0, 20)
-              .map((l) => {
-                const h = fmtHumanLog(l)
-                const timeText = l.createdAt ? `${formatDayKey(l.createdAt).slice(5)} ${formatClock(l.createdAt)}` : ''
-                return `<div class="fm-rule">
-                  <div class="fm-pair"><span>${esc(h.title)}</span><span class="${h.cls}">${esc(h.badge)}</span></div>
-                  <p class="fm-sub">${esc(timeText)}</p>
-                </div>`
-              })
-              .join('')
-          : '<div class="fm-rule"><p class="fm-sub">暂无操作记录</p></div>')
+    const logsBody = state.logsExpanded
+      ? `<div class="dv-logs-list">${
+          state.logs.length
+            ? state.logs
+                .slice(0, 18)
+                .map((l) => {
+                  const h = fmtHumanLog(l)
+                  const timeText = l.createdAt ? `${formatDayKey(l.createdAt).slice(5)} ${formatClock(l.createdAt)}` : ''
+                  return `<div class="dv-list-row">
+                    <div class="dv-list-main">
+                      <div class="dv-list-title">${esc(h.title)}</div>
+                      <div class="dv-dev-sub">${esc(timeText)}</div>
+                    </div>
+                    <span class="dv-tone-${h.tone}">${esc(h.badge)}</span>
+                  </div>`
+                })
+                .join('')
+            : '<div class="dv-list-row"><span class="dv-dev-sub">暂无操作记录</span></div>'
+        }</div>`
       : ''
 
     const tryPrompts = [
@@ -427,36 +517,47 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       '帮我总结一下电脑屏幕上现在打开的内容'
     ]
 
-    root.innerHTML = `
+    root.innerHTML = `<div class="dv-wrap">
       ${banner}
       ${renderThisComputerSection()}
-      <h2 class="fm-group">我的设备（在线 ${onlineCount} / ${state.devices.length}）</h2>
-      <div class="fm-sect">
-        <div class="fm-rule fm-pair">
-          <span class="fm-sub">打开对应权限后，直接和 Famila 说话就能帮你看屏或操作电脑；需要时也能点下面直接接管。</span>
-          <button type="button" class="fm-btn" data-dev-act="refresh"${state.busy ? ' disabled' : ''}>刷新</button>
-        </div>
-        ${deviceCards}
+      <div class="dv-sec-head">
+        <span class="dv-sec-title">我的设备（${onlineCount} / ${state.devices.length} 在线）</span>
+        <button type="button" class="dv-btn dv-btn-sm dv-refresh-btn" data-dev-act="refresh"${state.busy ? ' disabled' : ''}>
+          <span class="dv-ico-xs">${ICONS.refresh}</span><span>刷新</span>
+        </button>
       </div>
-      <h2 class="fm-group">试试这样对 Famila 说</h2>
-      <div class="fm-sect">
-        <div class="fm-rule dev-try-list">
-          ${tryPrompts
-            .map((p) => `<button type="button" class="dev-try-chip" data-dev-act="try-prompt" data-prompt="${esc(p)}">💬 ${esc(p)}</button>`)
-            .join('')}
-        </div>
-      </div>
+      <div class="dv-stack">${deviceCards}</div>
+
+      <div class="dv-sec-head"><span class="dv-sec-title">快捷指令 · 点一下发给 Famila</span></div>
+      <section class="dv-card dv-list-card">
+        ${tryPrompts
+          .map(
+            (p) => `<button type="button" class="dv-prompt-row" data-dev-act="try-prompt" data-prompt="${esc(p)}">
+              <span class="dv-prompt-ico">${ICONS.spark}</span>
+              <span class="dv-prompt-text">${esc(p)}</span>
+              <span class="dv-prompt-arrow">${ICONS.chevron}</span>
+            </button>`
+          )
+          .join('')}
+      </section>
+
       ${jobsSection}
-      <h2 class="fm-group">隐私与安全</h2>
+
+      <div class="dv-sec-head"><span class="dv-sec-title">隐私与安全</span></div>
       ${renderPrivacySection()}
-      <div class="fm-sect dev-logs-toggle-sect">
-        <div class="fm-rule fm-pair">
-          <span>近期操作记录（${state.logs.length} 条）</span>
-          <button type="button" class="fm-btn" data-dev-act="logs-toggle">${state.logsExpanded ? '收起' : '展开查看'}</button>
+
+      <section class="dv-card dv-card-compact dv-logs-card">
+        <div class="dv-card-head">
+          <div class="dv-dev-ico is-off">${ICONS.clock}</div>
+          <div class="dv-card-meta">
+            <div class="dv-dev-name">近期操作记录</div>
+            <div class="dv-dev-sub">共 ${state.logs.length} 条记录，全部透明可查</div>
+          </div>
+          <button type="button" class="dv-btn dv-btn-sm" data-dev-act="logs-toggle">${state.logsExpanded ? '收起' : '查看'}</button>
         </div>
-        ${logsHtml}
-      </div>
-    `
+        ${logsBody}
+      </section>
+    </div>`
   }
 
   async function savePrivacyLists(nextApps, nextKeywords, msg) {
@@ -484,14 +585,13 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     state.notice = ''
     state.error = ''
 
-    // Local Tauri controls (no tray hunting!)
     if (act === 'local-screen-toggle' && tauriInvoke) {
       const enabled = btn.dataset.next === '1'
       state.busy = true
       render()
       try {
         state.localRemote = await tauriInvoke('set_remote_screen_enabled', { enabled })
-        state.notice = enabled ? '已开启「允许看屏幕」' : '已关闭「允许看屏幕」（同时暂停了操控）'
+        state.notice = enabled ? '已开启「允许看屏幕」' : '已关闭「允许看屏幕」'
         setTimeout(() => void load(true), 450)
       } catch (err) {
         state.error = String(err || '切换失败')
@@ -507,7 +607,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         state.localRemote = await tauriInvoke('set_remote_control_enabled', { enabled })
-        state.notice = enabled ? '已开启「允许操作电脑」（按 Ctrl+Alt+Shift+Esc 可随时急停）' : '已关闭「允许操作电脑」'
+        state.notice = enabled ? '已开启「允许操作电脑」' : '已关闭「允许操作电脑」'
         setTimeout(() => void load(true), 450)
       } catch (err) {
         state.error = String(err || '切换失败')
@@ -523,7 +623,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         state.localCodex = await tauriInvoke('set_local_codex_enabled', { enabled })
-        state.notice = enabled ? '已开启本地编程助手（Codex）' : '已关闭本地编程助手（Codex）'
+        state.notice = enabled ? '已开启本地编程助手' : '已关闭本地编程助手'
         setTimeout(() => void load(true), 500)
       } catch (err) {
         state.error = String(err || '切换失败')
@@ -539,7 +639,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         state.localCodex = await tauriInvoke('set_local_codex_write_allowed', { allowed })
-        state.notice = allowed ? '已切换为「允许修改文件」模式' : '已切换为「仅查看分析（安全）」模式'
+        state.notice = allowed ? '已切换为「允许改文件」' : '已切换为「仅查看分析」'
         setTimeout(() => void load(true), 500)
       } catch (err) {
         state.error = String(err || '切换失败')
@@ -554,7 +654,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         state.localCodex = await tauriInvoke('pick_local_codex_workspace')
-        state.notice = '工作文件夹列表已更新并同步给 Famila'
+        state.notice = '工作文件夹已更新并同步'
         setTimeout(() => void load(true), 600)
       } catch (err) {
         state.error = String(err || '添加文件夹失败')
@@ -596,13 +696,15 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       return
     }
 
-    // Try-it prompt chip
     if (act === 'try-prompt') {
       const prompt = btn.dataset.prompt || ''
       if (!prompt) return
       window.dispatchEvent(new CustomEvent('famila-fill-prompt', { detail: { text: prompt } }))
-      const navChat = document.querySelector('[data-nav="chat"]')
+      const navChat = document.querySelector('[data-nav="chat"], a[href="/"]')
       if (navChat) {
+        try {
+          sessionStorage.setItem('famila_pending_prompt', prompt)
+        } catch {}
         navChat.click()
       } else {
         try {
@@ -641,7 +743,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         await api('/api/devices/codex-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST', body: '{}' })
-        state.notice = '已发出停止指令，任务正在退出'
+        state.notice = '已发出停止指令'
         await load(true)
       } catch (err) {
         state.error = err?.message || '停止任务失败'
@@ -656,7 +758,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       state.renameDraft = btn.dataset.name || ''
       state.menuDeviceId = null
       render()
-      root.querySelector('.dev-rename-input')?.focus()
+      root.querySelector('.dv-rename-row .dv-input')?.focus()
       return
     }
     if (act === 'rename-cancel') {
@@ -666,7 +768,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     }
     if (act === 'rename-save') {
       const id = btn.dataset.id
-      const nextName = String(root.querySelector('.dev-rename-input')?.value || '').trim()
+      const nextName = String(root.querySelector('.dv-rename-row .dv-input')?.value || '').trim()
       if (!nextName) {
         state.error = '设备名称不能为空'
         render()
@@ -694,7 +796,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         await api('/api/devices/' + encodeURIComponent(id), { method: 'POST', body: JSON.stringify({ allowRemoteView }) })
-        state.notice = allowRemoteView ? '已恢复该设备的看屏权限' : '已暂停该设备的看屏权限'
+        state.notice = allowRemoteView ? '已恢复看屏权限' : '已暂停看屏权限'
         await load(true)
       } catch (err) {
         state.error = err?.message || '更新失败'
@@ -711,7 +813,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         await api('/api/devices/' + encodeURIComponent(id), { method: 'POST', body: JSON.stringify({ allowRemoteControl }) })
-        state.notice = allowRemoteControl ? '已允许云端操控该设备' : '已暂停云端操控该设备'
+        state.notice = allowRemoteControl ? '已允许云端操控' : '已暂停云端操控'
         await load(true)
       } catch (err) {
         state.error = err?.message || '更新失败'
@@ -728,7 +830,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       render()
       try {
         await api('/api/devices/' + encodeURIComponent(id), { method: 'POST', body: JSON.stringify({ allowLocalCodex }) })
-        state.notice = allowLocalCodex ? '已恢复该设备的编程助手权限' : '已暂停该设备的编程助手权限'
+        state.notice = allowLocalCodex ? '已恢复编程助手权限' : '已暂停编程助手权限'
         await load(true)
       } catch (err) {
         state.error = err?.message || '更新失败'
@@ -786,26 +888,26 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       const val = String(byId('dev-add-app-input')?.value || '').trim()
       if (!val) return
       const nextApps = Array.from(new Set([...(state.privacy.apps || []), val]))
-      await savePrivacyLists(nextApps, state.privacy.titleKeywords || [], `已将「${val}」加入隐私保护`)
+      await savePrivacyLists(nextApps, state.privacy.titleKeywords || [], `已保护「${val}」`)
       return
     }
     if (act === 'privacy-del-app') {
       const val = btn.dataset.val || ''
       const nextApps = (state.privacy.apps || []).filter((x) => x !== val)
-      await savePrivacyLists(nextApps, state.privacy.titleKeywords || [], `已从隐私保护移除「${val}」`)
+      await savePrivacyLists(nextApps, state.privacy.titleKeywords || [], `已移除「${val}」`)
       return
     }
     if (act === 'privacy-add-kw') {
       const val = String(byId('dev-add-kw-input')?.value || '').trim()
       if (!val) return
       const nextKw = Array.from(new Set([...(state.privacy.titleKeywords || []), val]))
-      await savePrivacyLists(state.privacy.apps || [], nextKw, `已添加隐私关键词「${val}」`)
+      await savePrivacyLists(state.privacy.apps || [], nextKw, `已添加关键词「${val}」`)
       return
     }
     if (act === 'privacy-del-kw') {
       const val = btn.dataset.val || ''
       const nextKw = (state.privacy.titleKeywords || []).filter((x) => x !== val)
-      await savePrivacyLists(state.privacy.apps || [], nextKw, `已移除隐私关键词「${val}」`)
+      await savePrivacyLists(state.privacy.apps || [], nextKw, `已移除关键词「${val}」`)
       return
     }
     if (act === 'privacy-reset') {
@@ -932,7 +1034,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
         <img class="dev-live-img" src="${esc(streamUrl)}" alt="远端实时画面" draggable="false">
         <div class="dev-live-mask" hidden>
           <div class="dev-live-mask-card">
-            <div class="dev-live-mask-ico">🛡</div>
+            <div class="dev-live-mask-ico">${ICONS.shield}</div>
             <strong>已自动开启隐私遮蔽</strong>
             <p>电脑当前打开了受保护的应用（如微信、支付宝或密码窗口），切走后画面会自动恢复。</p>
           </div>
@@ -964,10 +1066,10 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
           </div>
         </div>
         <div class="dev-live-nav">
-          <button type="button" class="dev-live-tab${cur.controlMode ? ' is-on' : ''}" data-live-act="toggle-mode">${cur.controlMode ? '🖱 控制中' : '👁 仅观看'}</button>
-          <button type="button" class="dev-live-tab" data-live-act="panel-type">⌨ 打字</button>
-          <button type="button" class="dev-live-tab" data-live-act="panel-actions">⚡ 常用操作</button>
-          <button type="button" class="dev-live-tab" data-live-act="zoom">🔍 放大</button>
+          <button type="button" class="dev-live-tab${cur.controlMode ? ' is-on' : ''}" data-live-act="toggle-mode">${cur.controlMode ? '控制中' : '仅观看'}</button>
+          <button type="button" class="dev-live-tab" data-live-act="panel-type">打字输入</button>
+          <button type="button" class="dev-live-tab" data-live-act="panel-actions">常用操作</button>
+          <button type="button" class="dev-live-tab" data-live-act="zoom">放大 2×</button>
         </div>
       </div>
     `
@@ -994,7 +1096,6 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
       return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) }
     }
 
-    // Mobile long-press -> right click (0.5s hold without moving)
     let pressTimer = null
     let pressStart = null
     let suppressNextClick = false
@@ -1126,9 +1227,9 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
             return
           }
           state.live.controlMode = !state.live.controlMode
-          modeBtn.textContent = state.live.controlMode ? '🖱 控制中' : '👁 仅观看'
+          modeBtn.textContent = state.live.controlMode ? '控制中' : '仅观看'
           modeBtn.classList.toggle('is-on', state.live.controlMode)
-          hintEl.textContent = state.live.controlMode ? '已进入控制模式：直接点击画面、打字或用下方常用操作' : '已切回仅观看模式（不会误触电脑）'
+          hintEl.textContent = state.live.controlMode ? '已进入控制模式：直接点击画面、打字或用下方常用操作' : '已切回仅观看模式'
         } else if (act === 'panel-type') {
           state.live.openPanel = state.live.openPanel === 'type' ? '' : 'type'
           syncDrawers()
@@ -1140,7 +1241,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
           state.live.zoomed = !state.live.zoomed
           stage.classList.toggle('is-zoomed', state.live.zoomed)
           zoomBtn.classList.toggle('is-on', state.live.zoomed)
-          zoomBtn.textContent = state.live.zoomed ? '🔍 还原' : '🔍 放大'
+          zoomBtn.textContent = state.live.zoomed ? '还原视图' : '放大 2×'
           hintEl.textContent = state.live.zoomed ? '已放大 2×：可拖动画面看清细节后再点击' : '已还原适应屏幕'
         } else if (act === 'right-mode') {
           state.live.rightClickNext = true
@@ -1185,7 +1286,7 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
         state.live.effectiveControlEnabled = Boolean(st.effectiveControlEnabled)
         if (!state.live.effectiveControlEnabled && state.live.controlMode) {
           state.live.controlMode = false
-          modeBtn.textContent = '👁 仅观看'
+          modeBtn.textContent = '仅观看'
           modeBtn.classList.remove('is-on')
         }
         appEl.textContent = st.activeApp ? `正在显示：${st.activeApp}` : '实时连接中'
@@ -1194,7 +1295,6 @@ window.mountDevices = async function mountDevices(root, headers = {}) {
     }, 2500)
   }
 
-  // Live-sync in-page switches if user toggles via tray or emergency hotkey
   if (tauriListen) {
     for (const evName of ['famila-remote-screen-changed', 'famila-remote-control-changed', 'famila-local-codex-changed']) {
       void tauriListen(evName, () => {

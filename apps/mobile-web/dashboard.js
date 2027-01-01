@@ -180,7 +180,7 @@
       <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
       ${failure()}${period()}<div>${stocks}</div>
       <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
-      ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '多设备只读看屏') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
+      ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '实时看屏与桌面操控') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
       <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>`
   }
 

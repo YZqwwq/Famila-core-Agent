@@ -2659,14 +2659,22 @@ if (byId('compose')) (() => {
   }
 
   // Listen for "Try-It" prompt chips from the Remote Devices page
-  window.addEventListener('famila-fill-prompt', ev => {
-    const text = String(ev?.detail?.text || '').trim()
+  const fillPromptText = raw => {
+    const text = String(raw || '').trim()
     if (!text) return
     input.value = text
     autoResize()
     syncSendButton()
     input.focus()
-  })
+  }
+  window.addEventListener('famila-fill-prompt', ev => fillPromptText(ev?.detail?.text))
+  try {
+    const queuedPrompt = sessionStorage.getItem('famila_pending_prompt')
+    if (queuedPrompt) {
+      sessionStorage.removeItem('famila_pending_prompt')
+      setTimeout(() => fillPromptText(queuedPrompt), 120)
+    }
+  } catch {}
 
   // Owner-only subtle live status bar when a Local Codex job is actively running
   if (list.dataset.role === 'owner') {
