@@ -1,6 +1,6 @@
 [package]
 name = "famila-desktop"
-version = "0.2.3"
+version = "0.2.4"
 description = "Famila cross-platform desktop companion shell"
 authors = ["YZ"]
 edition = "2021"
@@ -24,7 +24,7 @@ serde_json = "1"
 base64 = "0.22"
 jpeg-encoder = "0.6"
 futures-util = "0.3"
-tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros", "net"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 openh264 = { version = "0.9", features = ["source"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "native-tls", "system-proxy"] }

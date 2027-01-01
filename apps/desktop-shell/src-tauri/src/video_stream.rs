@@ -368,9 +368,206 @@ fn pack_h264_packet(is_keyframe: bool, w: usize, h: usize, ts_us: u64, h264_byte
     pkt
 }
 
-/// Runs a persistent direct WebSocket H.264 session (53ms direct to Tokyo, TCP_NODELAY).
-/// Returns Ok(()) when session ends cleanly, or Err(reason) if WS connection could not be
-/// established (caller may fall back to legacy MJPEG).
+#[cfg(target_os = "windows")]
+fn read_windows_http_proxy() -> Option<String> {
+    use std::ffi::c_void;
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as isize;
+    const KEY_READ: u32 = 0x20019;
+    const REG_DWORD: u32 = 4;
+    const REG_SZ: u32 = 1;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut c_void,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let mut hkey: isize = 0;
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+        return None;
+    }
+
+    let enable_name = to_wide("ProxyEnable");
+    let mut val_type: u32 = 0;
+    let mut enable_val: u32 = 0;
+    let mut enable_len: u32 = std::mem::size_of::<u32>() as u32;
+    let enabled = unsafe {
+        RegQueryValueExW(
+            hkey,
+            enable_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut val_type,
+            (&mut enable_val as *mut u32) as *mut c_void,
+            &mut enable_len,
+        ) == 0
+            && val_type == REG_DWORD
+            && enable_val != 0
+    };
+
+    let mut proxy_addr: Option<String> = None;
+    if enabled {
+        let server_name = to_wide("ProxyServer");
+        let mut buf = [0u16; 256];
+        let mut buf_bytes = (buf.len() * 2) as u32;
+        let mut stype: u32 = 0;
+        if unsafe {
+            RegQueryValueExW(
+                hkey,
+                server_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut stype,
+                buf.as_mut_ptr() as *mut c_void,
+                &mut buf_bytes,
+            ) == 0
+                && stype == REG_SZ
+                && buf_bytes >= 2
+        } {
+            let chars = (buf_bytes as usize) / 2;
+            let raw = String::from_utf16_lossy(&buf[..chars])
+                .trim_end_matches('\0')
+                .trim()
+                .to_string();
+            // Handle either "127.0.0.1:7890" or "http=127.0.0.1:7890;https=127.0.0.1:7890"
+            let picked = if raw.contains('=') {
+                raw.split(';')
+                    .find_map(|part| part.strip_prefix("https=").or_else(|| part.strip_prefix("http=")))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            } else {
+                raw
+            };
+            let cleaned = picked
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string();
+            if cleaned.contains(':') {
+                proxy_addr = Some(cleaned);
+            }
+        }
+    }
+    unsafe { RegCloseKey(hkey) };
+    proxy_addr
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_http_proxy() -> Option<String> {
+    None
+}
+
+fn detect_http_proxy() -> Option<String> {
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(val) = std::env::var(key) {
+            let cleaned = val
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string();
+            if cleaned.contains(':') {
+                return Some(cleaned);
+            }
+        }
+    }
+    read_windows_http_proxy()
+}
+
+async fn connect_ws_direct(
+    ws_url: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("构造 WS 请求失败: {e}"))?;
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|e| format!("无效 Token 头: {e}"))?,
+    );
+    let (stream, _) = tokio_tungstenite::connect_async_with_config(req, None, true)
+        .await
+        .map_err(|e| format!("直连 WS 失败: {e}"))?;
+    Ok(stream)
+}
+
+async fn connect_ws_via_proxy(
+    proxy_addr: &str,
+    target_host: &str,
+    target_port: u16,
+    ws_url: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(proxy_addr)
+        .await
+        .map_err(|e| format!("连接本地代理失败: {e}"))?;
+    let _ = tcp.set_nodelay(true);
+    let connect_req = format!(
+        "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\nProxy-Connection: Keep-Alive\r\n\r\n"
+    );
+    tcp.write_all(connect_req.as_bytes())
+        .await
+        .map_err(|e| format!("代理 CONNECT 发送失败: {e}"))?;
+
+    let mut resp_buf = [0u8; 1024];
+    let mut total = 0usize;
+    loop {
+        if total >= resp_buf.len() {
+            return Err("代理响应头过长".to_string());
+        }
+        let n = tcp
+            .read(&mut resp_buf[total..])
+            .await
+            .map_err(|e| format!("读取代理响应失败: {e}"))?;
+        if n == 0 {
+            return Err("代理提前关闭连接".to_string());
+        }
+        total += n;
+        if resp_buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let header_str = String::from_utf8_lossy(&resp_buf[..total]);
+    let status_line = header_str.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        return Err(format!("代理 CONNECT 拒绝: {status_line}"));
+    }
+
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("构造代理 WS 请求失败: {e}"))?;
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|e| format!("无效 Token 头: {e}"))?,
+    );
+    let (stream, _) = tokio_tungstenite::client_async_tls_with_config(req, tcp, None, None)
+        .await
+        .map_err(|e| format!("代理 WS TLS 握手失败: {e}"))?;
+    Ok(stream)
+}
+
+/// Runs a persistent WebSocket H.264 session using direct-first + 450ms delayed proxy race
+/// so direct 53ms wins when healthy and system proxy (e.g. Clash) rescues instantly if direct TLS stalls.
 pub(crate) async fn run_h264_ws_session(
     manager: Arc<RemoteScreenManager>,
     token: String,
@@ -388,24 +585,62 @@ pub(crate) async fn run_h264_ws_session(
         TRUSTED_ORIGIN.to_string()
     };
     let ws_url = format!("{ws_origin}/api/devices/live-ingest?sessionId={session_id}");
-    let mut req = ws_url
-        .into_client_request()
-        .map_err(|e| format!("构造 WS 请求失败: {e}"))?;
-    req.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {token}")
-            .parse()
-            .map_err(|e| format!("无效 Token 头: {e}"))?,
-    );
+    let target_host = TRUSTED_ORIGIN
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("famila.taliaterritory.com")
+        .split(':')
+        .next()
+        .unwrap_or("famila.taliaterritory.com")
+        .to_string();
+    let target_port: u16 = if TRUSTED_ORIGIN.starts_with("http://") { 80 } else { 443 };
+    let proxy_opt = detect_http_proxy();
 
-    // Direct TCP/TLS connection with TCP_NODELAY=true (bypasses system proxy for 53ms Tokyo path)
-    let (ws_stream, _) = tokio::time::timeout(
-        Duration::from_secs(7),
-        tokio_tungstenite::connect_async_with_config(req, None, true),
-    )
+    let ws_stream = tokio::time::timeout(Duration::from_secs(7), async {
+        if let Some(proxy_addr) = proxy_opt {
+            let direct_fut = connect_ws_direct(&ws_url, &token);
+            let proxy_fut = async {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                connect_ws_via_proxy(&proxy_addr, &target_host, target_port, &ws_url, &token).await
+            };
+            tokio::pin!(direct_fut);
+            tokio::pin!(proxy_fut);
+            let mut direct_err: Option<String> = None;
+            let mut proxy_err: Option<String> = None;
+            loop {
+                tokio::select! {
+                    res = &mut direct_fut, if direct_err.is_none() => {
+                        match res {
+                            Ok(s) => return Ok(s),
+                            Err(e) => {
+                                direct_err = Some(e);
+                                if proxy_err.is_some() {
+                                    return Err(format!("直连与代理均失败: {:?} / {:?}", direct_err, proxy_err));
+                                }
+                            }
+                        }
+                    }
+                    res = &mut proxy_fut, if proxy_err.is_none() => {
+                        match res {
+                            Ok(s) => return Ok(s),
+                            Err(e) => {
+                                proxy_err = Some(e);
+                                if direct_err.is_some() {
+                                    return Err(format!("直连与代理均失败: {:?} / {:?}", direct_err, proxy_err));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            connect_ws_direct(&ws_url, &token).await
+        }
+    })
     .await
-    .map_err(|_| "WS 连接超时".to_string())?
-    .map_err(|e| format!("WS 握手失败: {e}"))?;
+    .map_err(|_| "WS 连接超时".to_string())??;
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
 

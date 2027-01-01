@@ -276,7 +276,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
         if (!frame.buffer || frame.blocked) continue
         yield Buffer.from(`--familaframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.buffer.length}\r\n\r\n`)
         yield frame.buffer
-        yield Buffer.from('\r\n')
+        yield Buffer.from('\r\n--familaframe\r\n')
       }
     }
     return reply

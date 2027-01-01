@@ -776,13 +776,13 @@
           ws = new WebSocket(wsUrl)
           ws.binaryType = 'arraybuffer'
 
-          // If remote desktop is older (< v0.2.2) and sends no H.264 frames within 3.2s, auto-fallback to MJPEG
+          // If remote desktop is older (< v0.2.2) and sends no H.264 frames within 9.5s, auto-fallback to MJPEG
           clearTimeout(fallbackTimer)
           fallbackTimer = setTimeout(() => {
             if (!closed && !gotFirstH264 && !usingMjpegFallback) {
               switchToMjpegFallback()
             }
-          }, 3400)
+          }, 9500)
 
           ws.onopen = () => {
             if (closed) return
