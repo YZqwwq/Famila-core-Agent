@@ -2077,9 +2077,9 @@ export class RemoteDeviceHub {
     const sessionId = `live_${randomBytes(10).toString('hex')}`
     const defaultFps = codec === 'h264' ? 24 : 6
     const fps = Math.max(1, Math.min(30, Math.round(Number(opts?.fps ?? defaultFps))))
-    const maxDim = Math.max(640, Math.min(1600, Math.round(Number(opts?.maxDim ?? 1280))))
+    const maxDim = Math.max(640, Math.min(2560, Math.round(Number(opts?.maxDim ?? 1920))))
     const quality = Math.max(45, Math.min(82, Math.round(Number(opts?.quality ?? 66))))
-    const bitrateKbps = Math.max(500, Math.min(6000, Math.round(Number(opts?.bitrateKbps ?? (maxDim >= 1200 ? 2200 : 1400)))))
+    const bitrateKbps = Math.max(500, Math.min(8000, Math.round(Number(opts?.bitrateKbps ?? (maxDim >= 1900 ? 3200 : 1800)))))
     const now = Date.now()
 
     const sess: ActiveLiveSession = {
@@ -2327,8 +2327,8 @@ export class RemoteDeviceHub {
           }
           if (msg.type === 'config') {
             const fps = msg.fps !== undefined ? Math.max(5, Math.min(30, Math.round(Number(msg.fps)))) : undefined
-            const maxDim = msg.maxDim !== undefined ? Math.max(640, Math.min(1600, Math.round(Number(msg.maxDim)))) : undefined
-            const bitrateKbps = msg.bitrateKbps !== undefined ? Math.max(500, Math.min(6000, Math.round(Number(msg.bitrateKbps)))) : undefined
+            const maxDim = msg.maxDim !== undefined ? Math.max(640, Math.min(2560, Math.round(Number(msg.maxDim)))) : undefined
+            const bitrateKbps = msg.bitrateKbps !== undefined ? Math.max(500, Math.min(8000, Math.round(Number(msg.bitrateKbps)))) : undefined
             const monitorIndex = msg.monitorIndex !== undefined ? Math.max(0, Math.min(7, Math.round(Number(msg.monitorIndex)))) : undefined
             sess.wsProducer?.sendText(JSON.stringify({ type: 'config', fps, maxDim, bitrateKbps, monitorIndex }))
           }

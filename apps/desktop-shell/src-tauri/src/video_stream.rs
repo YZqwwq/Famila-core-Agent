@@ -123,6 +123,7 @@ impl FastScreenCapturer {
 
         const SRCCOPY: u32 = 0x00CC0020;
         const CAPTUREBLT: u32 = 0x40000000;
+        const HALFTONE: i32 = 4;
         const BI_RGB: u32 = 0;
         const DIB_RGB_COLORS: u32 = 0;
 
@@ -154,6 +155,8 @@ impl FastScreenCapturer {
             fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
             fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
             fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+            fn SetStretchBltMode(hdc: *mut c_void, mode: i32) -> i32;
+            fn SetBrushOrgEx(hdc: *mut c_void, x: i32, y: i32, lppt: *mut c_void) -> i32;
             fn BitBlt(
                 hdc: *mut c_void,
                 x: i32,
@@ -163,6 +166,19 @@ impl FastScreenCapturer {
                 hdc_src: *mut c_void,
                 x1: i32,
                 y1: i32,
+                rop: u32,
+            ) -> i32;
+            fn StretchBlt(
+                hdc_dest: *mut c_void,
+                x_dest: i32,
+                y_dest: i32,
+                w_dest: i32,
+                h_dest: i32,
+                hdc_src: *mut c_void,
+                x_src: i32,
+                y_src: i32,
+                w_src: i32,
+                h_src: i32,
                 rop: u32,
             ) -> i32;
             fn GetDIBits(
@@ -186,7 +202,30 @@ impl FastScreenCapturer {
             return Err("无法获取屏幕尺寸".to_string());
         }
 
-        if w != self.src_w || h != self.src_h || self.hdc_mem.is_null() {
+        let src_w = w as usize;
+        let src_h = h as usize;
+        let max_side = src_w.max(src_h);
+        let limit = (max_dim as usize).clamp(480, 2560);
+        let (mut dst_w, mut dst_h) = if max_side > limit {
+            let scale = limit as f64 / max_side as f64;
+            (
+                ((src_w as f64 * scale).round() as usize).max(16),
+                ((src_h as f64 * scale).round() as usize).max(16),
+            )
+        } else {
+            (src_w, src_h)
+        };
+        // H.264 YUV420 requires even width and height (and align to 2)
+        dst_w &= !1;
+        dst_h &= !1;
+        dst_w = dst_w.max(16);
+        dst_h = dst_h.max(16);
+        let dw_i32 = dst_w as i32;
+        let dh_i32 = dst_h as i32;
+
+        // Allocate GDI offscreen bitmap at exact output size (dst_w x dst_h) so HALFTONE StretchBlt
+        // performs anti-aliased area-averaged downscaling in GDI and GetDIBits copies minimal bytes.
+        if dw_i32 != self.src_w || dh_i32 != self.src_h || self.hdc_mem.is_null() {
             self.release_gdi();
             unsafe {
                 let hdc_screen = GetDC(ptr::null_mut());
@@ -199,7 +238,7 @@ impl FastScreenCapturer {
                     self.release_gdi();
                     return Err("无法创建内存DC".to_string());
                 }
-                let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+                let hbm = CreateCompatibleBitmap(hdc_screen, dw_i32, dh_i32);
                 if hbm.is_null() {
                     self.hdc_screen = hdc_screen;
                     self.hdc_mem = hdc_mem;
@@ -207,17 +246,39 @@ impl FastScreenCapturer {
                     return Err("无法创建位图".to_string());
                 }
                 let old_obj = SelectObject(hdc_mem, hbm);
+                SetStretchBltMode(hdc_mem, HALFTONE);
+                SetBrushOrgEx(hdc_mem, 0, 0, ptr::null_mut());
                 self.hdc_screen = hdc_screen;
                 self.hdc_mem = hdc_mem;
                 self.hbm = hbm;
                 self.old_obj = old_obj;
-                self.src_w = w;
-                self.src_h = h;
-                self.bgra.resize((w as usize) * (h as usize) * 4, 0);
+                self.src_w = dw_i32;
+                self.src_h = dh_i32;
+                self.bgra.resize(dst_w * dst_h * 4, 0);
             }
         }
 
-        let ok = unsafe { BitBlt(self.hdc_mem, 0, 0, w, h, self.hdc_screen, mon_left, mon_top, SRCCOPY | CAPTUREBLT) };
+        let ok = unsafe {
+            if dst_w == src_w && dst_h == src_h {
+                BitBlt(self.hdc_mem, 0, 0, dw_i32, dh_i32, self.hdc_screen, mon_left, mon_top, SRCCOPY | CAPTUREBLT)
+            } else {
+                SetStretchBltMode(self.hdc_mem, HALFTONE);
+                SetBrushOrgEx(self.hdc_mem, 0, 0, ptr::null_mut());
+                StretchBlt(
+                    self.hdc_mem,
+                    0,
+                    0,
+                    dw_i32,
+                    dh_i32,
+                    self.hdc_screen,
+                    mon_left,
+                    mon_top,
+                    w,
+                    h,
+                    SRCCOPY | CAPTUREBLT,
+                )
+            }
+        };
         if ok == 0 {
             self.release_gdi();
             return Err("BitBlt 失败（可能处于锁屏或 UAC 桌面）".to_string());
@@ -226,8 +287,8 @@ impl FastScreenCapturer {
         let mut bmi = BitmapInfo {
             bmi_header: BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                bi_width: w,
-                bi_height: -h,
+                bi_width: dw_i32,
+                bi_height: -dh_i32,
                 bi_planes: 1,
                 bi_bit_count: 32,
                 bi_compression: BI_RGB,
@@ -244,7 +305,7 @@ impl FastScreenCapturer {
                 self.hdc_mem,
                 self.hbm,
                 0,
-                h as u32,
+                dst_h as u32,
                 self.bgra.as_mut_ptr() as *mut c_void,
                 &mut bmi,
                 DIB_RGB_COLORS,
@@ -253,25 +314,6 @@ impl FastScreenCapturer {
         if lines == 0 {
             return Err("GetDIBits 失败".to_string());
         }
-
-        let src_w = w as usize;
-        let src_h = h as usize;
-        let max_side = src_w.max(src_h);
-        let limit = (max_dim as usize).clamp(480, 1600);
-        let (mut dst_w, mut dst_h) = if max_side > limit {
-            let scale = limit as f64 / max_side as f64;
-            (
-                ((src_w as f64 * scale).round() as usize).max(16),
-                ((src_h as f64 * scale).round() as usize).max(16),
-            )
-        } else {
-            (src_w, src_h)
-        };
-        // H.264 YUV420 requires even width and height (and align to 2)
-        dst_w &= !1;
-        dst_h &= !1;
-        dst_w = dst_w.max(16);
-        dst_h = dst_h.max(16);
 
         let y_len = dst_w * dst_h;
         let uv_len = (dst_w / 2) * (dst_h / 2);
@@ -285,36 +327,59 @@ impl FastScreenCapturer {
             self.v.resize(uv_len, 128);
         }
 
-        // Fast integer BT.601 BGRA -> downscaled I420 conversion
+        // Crisp 1:1 BT.601 BGRA -> I420 with 2x2 box-averaged chroma (eliminates text color fringing)
         let bgra = &self.bgra;
         let y_plane = &mut self.y;
         let u_plane = &mut self.u;
         let v_plane = &mut self.v;
         let half_w = dst_w / 2;
+        let stride = dst_w * 4;
 
-        for dy in 0..dst_h {
-            let sy = (dy * src_h) / dst_h;
-            let row_src = sy * src_w * 4;
-            let row_y = dy * dst_w;
-            let even_row = (dy & 1) == 0;
-            let row_uv = (dy >> 1) * half_w;
-            for dx in 0..dst_w {
-                let sx = (dx * src_w) / dst_w;
-                let idx = row_src + sx * 4;
-                let b = bgra[idx] as i32;
-                let g = bgra[idx + 1] as i32;
-                let r = bgra[idx + 2] as i32;
+        for by in 0..(dst_h / 2) {
+            let dy0 = by * 2;
+            let dy1 = dy0 + 1;
+            let src0 = dy0 * stride;
+            let src1 = dy1 * stride;
+            let y0 = dy0 * dst_w;
+            let y1 = dy1 * dst_w;
+            let row_uv = by * half_w;
 
-                let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                y_plane[row_y + dx] = yv.clamp(0, 255) as u8;
+            for bx in 0..half_w {
+                let dx0 = bx * 2;
+                let i00 = src0 + dx0 * 4;
+                let i01 = i00 + 4;
+                let i10 = src1 + dx0 * 4;
+                let i11 = i10 + 4;
 
-                if even_row && (dx & 1) == 0 {
-                    let uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                    let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    let uv_idx = row_uv + (dx >> 1);
-                    u_plane[uv_idx] = uv.clamp(0, 255) as u8;
-                    v_plane[uv_idx] = vv.clamp(0, 255) as u8;
-                }
+                let b00 = bgra[i00] as i32;
+                let g00 = bgra[i00 + 1] as i32;
+                let r00 = bgra[i00 + 2] as i32;
+
+                let b01 = bgra[i01] as i32;
+                let g01 = bgra[i01 + 1] as i32;
+                let r01 = bgra[i01 + 2] as i32;
+
+                let b10 = bgra[i10] as i32;
+                let g10 = bgra[i10 + 1] as i32;
+                let r10 = bgra[i10 + 2] as i32;
+
+                let b11 = bgra[i11] as i32;
+                let g11 = bgra[i11 + 1] as i32;
+                let r11 = bgra[i11 + 2] as i32;
+
+                y_plane[y0 + dx0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(0, 255) as u8;
+                y_plane[y0 + dx0 + 1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(0, 255) as u8;
+                y_plane[y1 + dx0] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(0, 255) as u8;
+                y_plane[y1 + dx0 + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+                let r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
+                let g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
+                let b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+                let uv = ((-38 * r_avg - 74 * g_avg + 112 * b_avg + 128) >> 8) + 128;
+                let vv = ((112 * r_avg - 94 * g_avg - 18 * b_avg + 128) >> 8) + 128;
+                u_plane[row_uv + bx] = uv.clamp(0, 255) as u8;
+                v_plane[row_uv + bx] = vv.clamp(0, 255) as u8;
             }
         }
 
@@ -347,7 +412,7 @@ impl FastScreenCapturer {
 }
 
 fn build_h264_encoder(fps: u32, bitrate_kbps: u32) -> Result<Encoder, String> {
-    let bps = (bitrate_kbps.clamp(500, 6000) as u32) * 1000;
+    let bps = (bitrate_kbps.clamp(500, 8000) as u32) * 1000;
     let hz = fps.clamp(5, 30) as f32;
     let gop = (fps.clamp(5, 30) * 2).max(20);
     let config = EncoderConfig::new()
@@ -652,8 +717,8 @@ pub(crate) async fn run_h264_ws_session(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let force_idr = Arc::new(AtomicBool::new(true));
     let target_fps = Arc::new(AtomicU32::new(init_fps.clamp(5, 30)));
-    let target_max_dim = Arc::new(AtomicU32::new(init_max_dim.clamp(640, 1600)));
-    let target_bitrate = Arc::new(AtomicU32::new(init_bitrate_kbps.clamp(500, 6000)));
+    let target_max_dim = Arc::new(AtomicU32::new(init_max_dim.clamp(640, 2560)));
+    let target_bitrate = Arc::new(AtomicU32::new(init_bitrate_kbps.clamp(500, 8000)));
     let target_monitor = Arc::new(AtomicU32::new(init_monitor_index));
     let reconfig_flag = Arc::new(AtomicBool::new(false));
 
@@ -692,8 +757,8 @@ pub(crate) async fn run_h264_ws_session(
         while !cap_stop.load(Ordering::Relaxed) && started_at.elapsed() < max_duration && cap_mgr.is_enabled() {
             let tick_start = Instant::now();
             let fps_now = cap_fps.load(Ordering::Relaxed).clamp(5, 30);
-            let dim_now = cap_dim.load(Ordering::Relaxed).clamp(640, 1600);
-            let br_now = cap_br.load(Ordering::Relaxed).clamp(500, 6000);
+            let dim_now = cap_dim.load(Ordering::Relaxed).clamp(640, 2560);
+            let br_now = cap_br.load(Ordering::Relaxed).clamp(500, 8000);
             let mon_now = cap_mon.load(Ordering::Relaxed) as usize;
             let frame_period = Duration::from_micros(1_000_000 / (fps_now as u64));
 
@@ -853,8 +918,8 @@ pub(crate) async fn run_h264_ws_session(
                                 "idr" => force_idr.store(true, Ordering::Relaxed),
                                 "config" => {
                                     if let Some(f) = cmd.fps { target_fps.store(f.clamp(5, 30), Ordering::Relaxed); }
-                                    if let Some(d) = cmd.max_dim { target_max_dim.store(d.clamp(640, 1600), Ordering::Relaxed); }
-                                    if let Some(b) = cmd.bitrate_kbps { target_bitrate.store(b.clamp(500, 6000), Ordering::Relaxed); }
+                                    if let Some(d) = cmd.max_dim { target_max_dim.store(d.clamp(640, 2560), Ordering::Relaxed); }
+                                    if let Some(b) = cmd.bitrate_kbps { target_bitrate.store(b.clamp(500, 8000), Ordering::Relaxed); }
                                     if let Some(m) = cmd.monitor_index { target_monitor.store(m.min(7), Ordering::Relaxed); }
                                     reconfig_flag.store(true, Ordering::Relaxed);
                                 }

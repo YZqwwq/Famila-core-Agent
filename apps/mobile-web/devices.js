@@ -418,7 +418,13 @@
       const canConnect = online && viewOn
       const supportsWebCodecs = typeof window.VideoDecoder === 'function' && typeof window.EncodedVideoChunk === 'function'
 
-      let highQuality = false
+      const QUALITY_PRESETS = {
+        smooth: { label: '流畅', desc: '720p', fps: 30, maxDim: 1280, bitrateKbps: 1800, mjpegFps: 7, mjpegDim: 1120, mjpegQ: 62 },
+        hd: { label: '高清', desc: '1080p', fps: 25, maxDim: 1920, bitrateKbps: 3200, mjpegFps: 5, mjpegDim: 1440, mjpegQ: 76 },
+        native: { label: '原画', desc: '2K', fps: 20, maxDim: 2560, bitrateKbps: 4800, mjpegFps: 4, mjpegDim: 1600, mjpegQ: 82 }
+      }
+      const QUALITY_ORDER = ['hd', 'native', 'smooth']
+      let qualityTier = 'hd'
       let smoothBufferMode = true // true = 220ms smooth cushion, false = 80ms low-latency control
       let monitors = []
       let monitorIndex = 0
@@ -467,7 +473,7 @@
             <button type="button" class="dev-live-btn" data-live="monitor" hidden>屏 1/2</button>
             <button type="button" class="dev-live-btn" data-live="bufmode" hidden>流畅缓冲</button>
             <button type="button" class="dev-live-btn" data-live="zoom" hidden>2×</button>
-            <button type="button" class="dev-live-btn" data-live="quality">标清</button>
+            <button type="button" class="dev-live-btn is-accent" data-live="quality" title="当前：高清 (1080p) · 点击切换 高清/原画/流畅">高清</button>
             <button type="button" class="dev-live-btn dev-live-close" data-live="close">关闭</button>
           </div>
         </div>
@@ -602,6 +608,20 @@
       const connectBtn = overlay.querySelector('[data-live="connect"]')
       const closeBtn = overlay.querySelector('[data-live="close"]')
 
+      const fitCanvasToStage = () => {
+        if (!canvas || !stage || canvas.hidden || !canvas.width || !canvas.height) return
+        if (zoomed) {
+          canvas.style.width = ''
+          canvas.style.height = ''
+          return
+        }
+        const availW = Math.max(120, stage.clientWidth - 20)
+        const availH = Math.max(120, stage.clientHeight - 20)
+        const scale = Math.min(availW / canvas.width, availH / canvas.height)
+        canvas.style.width = `${Math.max(1, Math.floor(canvas.width * scale))}px`
+        canvas.style.height = `${Math.max(1, Math.floor(canvas.height * scale))}px`
+      }
+
       const activeSurface = () => (canvas && !canvas.hidden ? canvas : img)
 
       const updateHeaderStatus = () => {
@@ -657,6 +677,7 @@
             if (canvas.width !== first.frame.displayWidth || canvas.height !== first.frame.displayHeight) {
               canvas.width = first.frame.displayWidth
               canvas.height = first.frame.displayHeight
+              fitCanvasToStage()
             }
             ctx.drawImage(first.frame, 0, 0)
             first.frame.close()
@@ -696,6 +717,7 @@
           if (canvas.width !== toDraw.frame.displayWidth || canvas.height !== toDraw.frame.displayHeight) {
             canvas.width = toDraw.frame.displayWidth
             canvas.height = toDraw.frame.displayHeight
+            fitCanvasToStage()
           }
           ctx.drawImage(toDraw.frame, 0, 0)
           toDraw.frame.close()
@@ -814,9 +836,8 @@
 
       const sendStreamConfig = () => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return
-        const cfg = highQuality
-          ? { type: 'config', fps: 25, maxDim: 1280, bitrateKbps: 2400, monitorIndex }
-          : { type: 'config', fps: 30, maxDim: 960, bitrateKbps: 1600, monitorIndex }
+        const p = QUALITY_PRESETS[qualityTier] || QUALITY_PRESETS.hd
+        const cfg = { type: 'config', fps: p.fps, maxDim: p.maxDim, bitrateKbps: p.bitrateKbps, monitorIndex }
         try { ws.send(JSON.stringify(cfg)) } catch {}
       }
 
@@ -830,13 +851,10 @@
         if (appLabel) appLabel.textContent = '连接中…'
 
         const useH264 = supportsWebCodecs
+        const p = QUALITY_PRESETS[qualityTier] || QUALITY_PRESETS.hd
         const opts = useH264
-          ? (highQuality
-              ? { codec: 'h264', fps: 25, maxDim: 1280, bitrateKbps: 2400, quality: 78 }
-              : { codec: 'h264', fps: 30, maxDim: 960, bitrateKbps: 1600, quality: 62 })
-          : (highQuality
-              ? { codec: 'mjpeg', fps: 5, maxDim: 1440, quality: 78 }
-              : { codec: 'mjpeg', fps: 7, maxDim: 1120, quality: 62 })
+          ? { codec: 'h264', fps: p.fps, maxDim: p.maxDim, bitrateKbps: p.bitrateKbps, quality: p.mjpegQ, monitorIndex }
+          : { codec: 'mjpeg', fps: p.mjpegFps, maxDim: p.mjpegDim, quality: p.mjpegQ, monitorIndex }
 
         try {
           const info = await api(`/api/devices/${encodeURIComponent(dev.id)}/live/start`, 'POST', opts)
@@ -1001,11 +1019,13 @@
           }).catch(() => {})
         }
         window.removeEventListener('keydown', onEsc)
+        window.removeEventListener('resize', fitCanvasToStage)
       }
       const onEsc = (e) => {
         if (e.key === 'Escape' && document.activeElement?.tagName !== 'INPUT') void cleanup()
       }
       window.addEventListener('keydown', onEsc)
+      window.addEventListener('resize', fitCanvasToStage)
 
       const surfaceNorm = (clientX, clientY) => {
         const el = activeSurface()
@@ -1099,13 +1119,19 @@
         stage.classList.toggle('is-zoomed', zoomed)
         zoomBtn.textContent = zoomed ? '1×' : '2×'
         zoomBtn.classList.toggle('is-accent', zoomed)
+        fitCanvasToStage()
       })
       qualityBtn?.addEventListener('click', () => {
-        highQuality = !highQuality
-        qualityBtn.textContent = highQuality ? '高清' : '标清'
-        qualityBtn.classList.toggle('is-accent', highQuality)
+        const idx = QUALITY_ORDER.indexOf(qualityTier)
+        qualityTier = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length]
+        const p = QUALITY_PRESETS[qualityTier] || QUALITY_PRESETS.hd
+        qualityBtn.textContent = p.label
+        qualityBtn.title = `当前：${p.label} (${p.desc}) · 点击切换 高清/原画/流畅`
+        qualityBtn.classList.toggle('is-accent', qualityTier !== 'smooth')
+        if (hint) hint.textContent = `已切换至 ${p.label}（${p.desc}）`
         if (connected) {
           if (ws && ws.readyState === WebSocket.OPEN && !usingMjpegFallback) {
+            clockOffsetMs = null
             sendStreamConfig()
           } else {
             void startStream()

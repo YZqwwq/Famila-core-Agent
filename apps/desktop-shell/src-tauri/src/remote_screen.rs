@@ -995,10 +995,10 @@ fn spawn_live_stream_worker(
     }
     let session_id = cmd.session_id.trim().to_string();
     let wants_h264 = cmd.codec.eq_ignore_ascii_case("h264") && cfg!(target_os = "windows");
-    let fps = if cmd.fps == 0 { if wants_h264 { 24 } else { 6 } } else { cmd.fps.clamp(1, 30) };
-    let max_dim = if cmd.max_dim == 0 { 1280 } else { cmd.max_dim.clamp(640, 1600) };
+    let fps = if cmd.fps == 0 { if wants_h264 { 25 } else { 6 } } else { cmd.fps.clamp(1, 30) };
+    let max_dim = if cmd.max_dim == 0 { 1920 } else { cmd.max_dim.clamp(640, 2560) };
     let quality = if cmd.quality == 0 { 66 } else { cmd.quality.clamp(45, 85) };
-    let bitrate_kbps = if cmd.bitrate_kbps == 0 { if max_dim >= 1200 { 2200 } else { 1400 } } else { cmd.bitrate_kbps.clamp(500, 6000) };
+    let bitrate_kbps = if cmd.bitrate_kbps == 0 { if max_dim >= 1900 { 3200 } else if max_dim >= 1200 { 2200 } else { 1600 } } else { cmd.bitrate_kbps.clamp(500, 8000) };
     let monitor_index = cmd.monitor_index.min(7);
     let frame_interval = Duration::from_millis((1000 / fps.min(12) as u64).max(80));
 
