@@ -504,15 +504,17 @@
       const bufBtn = overlay.querySelector('[data-live="bufmode"]')
       const zoomBtn = overlay.querySelector('[data-live="zoom"]')
 
+      let monitorSwitchLockUntil = 0
       const syncMonitorBtn = () => {
         if (!monBtn) return
-        if (monitors.length > 1 && connected && !usingMjpegFallback) {
-          monBtn.hidden = false
+        const shouldShow = monitors.length > 1 && connected && !usingMjpegFallback
+        if (monBtn.hidden !== !shouldShow) monBtn.hidden = !shouldShow
+        if (shouldShow) {
           const cur = monitors[monitorIndex]
-          monBtn.textContent = cur ? `屏 ${monitorIndex + 1}/${monitors.length}` : `屏 ${monitorIndex + 1}`
-          monBtn.title = cur ? `${cur.name} (${cur.width}×${cur.height}) · 点此切换屏幕` : '切换显示器'
-        } else {
-          monBtn.hidden = true
+          const nextText = cur ? `屏 ${monitorIndex + 1}/${monitors.length}` : `屏 ${monitorIndex + 1}`
+          const nextTitle = cur ? `${cur.name} (${cur.width}×${cur.height}) · 点此切换屏幕` : '切换显示器'
+          if (monBtn.textContent !== nextText) monBtn.textContent = nextText
+          if (monBtn.title !== nextTitle) monBtn.title = nextTitle
         }
       }
       const connectBtn = overlay.querySelector('[data-live="connect"]')
@@ -522,13 +524,13 @@
 
       const updateHeaderStatus = () => {
         if (!appLabel || !connected) return
+        let nextText = currentAppName || 'H.264 已连接'
         if (usingMjpegFallback) {
-          appLabel.textContent = `${currentAppName} · 兼容模式`
+          nextText = `${currentAppName} · 兼容模式`
         } else if (currentFps > 0) {
-          appLabel.textContent = `${currentAppName} · ${currentFps}fps`
-        } else {
-          appLabel.textContent = currentAppName || 'H.264 已连接'
+          nextText = `${currentAppName} · ${currentFps}fps`
         }
+        if (appLabel.textContent !== nextText) appLabel.textContent = nextText
       }
 
       const flushDecodedQueue = () => {
@@ -820,15 +822,19 @@
                   currentAppName = humanAppName(msg.activeApp)
                   if (Array.isArray(msg.monitors) && msg.monitors.length) {
                     monitors = msg.monitors
-                    if (Number.isFinite(msg.monitorIndex)) {
+                    if (Number.isFinite(msg.monitorIndex) && performance.now() >= monitorSwitchLockUntil) {
                       monitorIndex = Math.max(0, Math.min(monitors.length - 1, Number(msg.monitorIndex)))
                     }
                     syncMonitorBtn()
                   }
                   updateHeaderStatus()
                   if (mask) {
-                    mask.hidden = !msg.blocked
-                    if (msg.blocked && maskReason) maskReason.textContent = msg.blockedReason || '当前处于隐私保护窗口'
+                    const nextHidden = !msg.blocked
+                    if (mask.hidden !== nextHidden) mask.hidden = nextHidden
+                    if (msg.blocked && maskReason) {
+                      const nextReason = msg.blockedReason || '当前处于隐私保护窗口'
+                      if (maskReason.textContent !== nextReason) maskReason.textContent = nextReason
+                    }
                   }
                 } else if (msg.type === 'ended') {
                   if (appLabel) appLabel.textContent = '画面已断开'
@@ -985,6 +991,7 @@
       monBtn?.addEventListener('click', () => {
         if (monitors.length < 2) return
         monitorIndex = (monitorIndex + 1) % monitors.length
+        monitorSwitchLockUntil = performance.now() + 900
         syncMonitorBtn()
         clockOffsetMs = null
         sendStreamConfig()
