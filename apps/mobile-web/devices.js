@@ -260,10 +260,19 @@
     const loadLocal = async () => {
       if (!isDesktopShell()) return
       try {
-        const st = await tauriInvoke('remote_screen_status')
+        const [st, cx] = await Promise.all([
+          tauriInvoke('get_remote_screen_status').catch(() => null),
+          tauriInvoke('get_local_codex_status').catch(() => null)
+        ])
         if (st && typeof st === 'object') {
-          state.localStatus = st
           state.localDeviceId = String(st.deviceId || '')
+          state.localStatus = {
+            ...st,
+            allowLocalCodex: Boolean(cx?.enabled),
+            codexMode: cx?.writeAllowed ? 'read_write' : 'read_only',
+            codexWorkspaces: Array.isArray(cx?.workspaces) ? cx.workspaces : [],
+            codexAvailable: cx?.codexAvailable !== false
+          }
         }
       } catch {}
     }
@@ -328,7 +337,19 @@
       if (typeof onBind === 'function') onBind(wrap.querySelector('.dv-sheet'), closeSheet)
     }
 
-    const isSelfDevice = (dev) => Boolean(dev && state.localDeviceId && dev.id === state.localDeviceId)
+    const isSelfDevice = (dev) => {
+      if (!dev) return false
+      if (state.localDeviceId && dev.id === state.localDeviceId) return true
+      if (
+        isDesktopShell() &&
+        state.localStatus?.deviceName &&
+        dev.name === state.localStatus.deviceName &&
+        String(dev.platform || '').toLowerCase() === String(state.localStatus.platform || '').toLowerCase()
+      ) {
+        return true
+      }
+      return false
+    }
 
     // ─── Screens 5 Style Manual-Connect Screen Session View (WebCodecs H.264 + Adaptive Buffer) ───
     // IMPORTANT: Never auto-connects on open; stream starts ONLY when user taps 「开始连接」!
@@ -1358,7 +1379,7 @@
             <div class="dv-codex-folders">
               <div class="dv-chip-list">
                 ${folders.length
-                  ? folders.map((f) => `<span class="dv-tag-chip">${ICONS.folder}<span>${escapeHtml(f.alias || f.path)}</span><button type="button" class="dv-chip-x" data-local="remove-folder" data-path="${escapeHtml(f.path)}">×</button></span>`).join('')
+                  ? folders.map((f) => `<span class="dv-tag-chip">${ICONS.folder}<span>${escapeHtml(f.alias || f.path)}</span><button type="button" class="dv-chip-x" data-local="remove-folder" data-alias="${escapeHtml(f.alias || '')}">×</button></span>`).join('')
                   : '<span class="dv-empty-inline">尚未授权项目文件夹</span>'}
               </div>
               <button type="button" class="dv-add-folder-btn" data-local="add-folder">＋ 选择项目文件夹</button>
@@ -1545,7 +1566,7 @@
       container.querySelector('[data-local="toggle-view"]')?.addEventListener('click', async () => {
         const next = !state.localStatus?.allowRemoteView
         try {
-          state.localStatus = await tauriInvoke('remote_screen_set_enabled', { enabled: next })
+          await tauriInvoke('set_remote_screen_enabled', { enabled: next })
           showToast(next ? '已开启本机看屏' : '已关闭本机看屏')
           await load(true)
         } catch (err) {
@@ -1556,7 +1577,7 @@
       container.querySelector('[data-local="toggle-control"]')?.addEventListener('click', async () => {
         const next = !state.localStatus?.allowRemoteControl
         try {
-          state.localStatus = await tauriInvoke('remote_control_set_enabled', { enabled: next })
+          await tauriInvoke('set_remote_control_enabled', { enabled: next })
           showToast(next ? '已开启本机远程操控' : '已关闭本机远程操控')
           await load(true)
         } catch (err) {
@@ -1567,7 +1588,7 @@
       container.querySelector('[data-local="toggle-codex"]')?.addEventListener('click', async () => {
         const next = !state.localStatus?.allowLocalCodex
         try {
-          state.localStatus = await tauriInvoke('local_codex_set_enabled', { enabled: next })
+          await tauriInvoke('set_local_codex_enabled', { enabled: next })
           showToast(next ? '已开启本地编程助手' : '已关闭本地编程助手')
           await load(true)
         } catch (err) {
@@ -1579,7 +1600,7 @@
         btn.addEventListener('click', async () => {
           const mode = btn.dataset.mode
           try {
-            state.localStatus = await tauriInvoke('local_codex_set_mode', { mode })
+            await tauriInvoke('set_local_codex_write_allowed', { allowed: mode === 'read_write' })
             showToast(mode === 'read_write' ? '已切换为允许改文件' : '已切换为仅查看')
             await load(true)
           } catch (err) {
@@ -1590,10 +1611,8 @@
 
       container.querySelector('[data-local="add-folder"]')?.addEventListener('click', async () => {
         try {
-          const picked = await tauriInvoke('local_codex_pick_workspace_folder')
-          if (!picked) return
-          state.localStatus = await tauriInvoke('local_codex_add_workspace', { path: picked })
-          showToast('已添加授权文件夹')
+          await tauriInvoke('pick_local_codex_workspace')
+          showToast('已更新授权文件夹')
           await load(true)
         } catch (err) {
           showToast(err?.message || String(err), true)
@@ -1602,10 +1621,10 @@
 
       container.querySelectorAll('[data-local="remove-folder"]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const path = btn.dataset.path
-          if (!path) return
+          const alias = btn.dataset.alias
+          if (!alias) return
           try {
-            state.localStatus = await tauriInvoke('local_codex_remove_workspace', { path })
+            await tauriInvoke('remove_local_codex_workspace', { alias })
             showToast('已移除授权文件夹')
             await load(true)
           } catch (err) {
