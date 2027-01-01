@@ -416,7 +416,7 @@ pub(crate) async fn run_h264_ws_session(
     let target_bitrate = Arc::new(AtomicU32::new(init_bitrate_kbps.clamp(500, 6000)));
     let reconfig_flag = Arc::new(AtomicBool::new(false));
 
-    let (out_tx, mut out_rx) = mpsc::channel::<OutboundEvent>(8);
+    let (out_tx, mut out_rx) = mpsc::channel::<OutboundEvent>(24);
 
     // Capture + OpenH264 encoding runs on its own dedicated OS thread so network I/O never stalls it
     let cap_stop = Arc::clone(&stop_flag);
@@ -443,6 +443,7 @@ pub(crate) async fn run_h264_ws_session(
         let mut last_app = String::new();
         let mut last_blocked = false;
         let mut frame_index: u64 = 0;
+        let mut need_idr_after_drop = false;
 
         while !cap_stop.load(Ordering::Relaxed) && started_at.elapsed() < max_duration && cap_mgr.is_enabled() {
             let tick_start = Instant::now();
@@ -521,12 +522,16 @@ pub(crate) async fn run_h264_ws_session(
                             let is_key = matches!(bitstream.frame_type(), FrameType::IDR | FrameType::I);
                             let ts_us = started_at.elapsed().as_micros() as u64;
                             let pkt = pack_h264_packet(is_key, w, h, ts_us, &raw);
+                            if need_idr_after_drop && out_tx.capacity() >= 12 {
+                                need_idr_after_drop = false;
+                                cap_idr.store(true, Ordering::Relaxed);
+                            }
                             if out_tx.try_send(OutboundEvent::Video(EncodedPacket {
                                 is_keyframe: is_key,
                                 payload: pkt,
                             })).is_err() {
-                                // Channel momentarily full (network hiccup): drop this P-frame and force a clean IDR next
-                                cap_idr.store(true, Ordering::Relaxed);
+                                // Channel momentarily full: wait until backlog drains before requesting a fresh IDR
+                                need_idr_after_drop = true;
                             }
                         }
                     }

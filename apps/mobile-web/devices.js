@@ -423,7 +423,7 @@
               <div class="dv-s5-mode-pick" role="group" aria-label="画面流畅模式">
                 <button type="button" class="dv-s5-mode-btn is-active" data-gate-mode="smooth">
                   <strong>流畅优先</strong>
-                  <span>220ms 缓冲 · 24fps 丝滑</span>
+                  <span>220ms 缓冲 · 30fps 直播感</span>
                 </button>
                 <button type="button" class="dv-s5-mode-btn" data-gate-mode="lowlat">
                   <strong>低延迟操控</strong>
@@ -561,13 +561,13 @@
             ctx.drawImage(first.frame, 0, 0)
             first.frame.close()
             renderedFrames += 1
-            clockOffsetMs = (now - targetBufMs) - (first.tsUs / 1000)
+            clockOffsetMs = (now + targetBufMs) - (first.tsUs / 1000)
           }
           return
         }
 
         // Prevent runaway buffer lag after backgrounding or transient stalls
-        while (decodedQueue.length > 14) {
+        while (decodedQueue.length > 20) {
           const stale = decodedQueue.shift()
           try { stale?.frame?.close() } catch {}
           clockOffsetMs = null
@@ -575,12 +575,12 @@
 
         if (clockOffsetMs === null) {
           const head = decodedQueue[0]
-          clockOffsetMs = (now - targetBufMs) - (head.tsUs / 1000)
+          clockOffsetMs = (now + targetBufMs) - (head.tsUs / 1000)
         } else {
-          // Gently track arrival time so playback smoothly adapts to 220ms vs 80ms target buffer
+          // Gently track arrival clock so targetBufMs cushion absorbs all cross-region jitter
           const tail = decodedQueue[decodedQueue.length - 1]
-          const idealOffset = (now - targetBufMs) - (tail.tsUs / 1000)
-          clockOffsetMs += (idealOffset - clockOffsetMs) * 0.045
+          const idealOffset = (now + targetBufMs) - (tail.tsUs / 1000)
+          clockOffsetMs += (idealOffset - clockOffsetMs) * 0.04
         }
 
         const playheadMs = now - clockOffsetMs
@@ -714,8 +714,8 @@
       const sendStreamConfig = () => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return
         const cfg = highQuality
-          ? { type: 'config', fps: 24, maxDim: 1280, bitrateKbps: 2600 }
-          : { type: 'config', fps: 26, maxDim: 960, bitrateKbps: 1500 }
+          ? { type: 'config', fps: 25, maxDim: 1280, bitrateKbps: 2400 }
+          : { type: 'config', fps: 30, maxDim: 960, bitrateKbps: 1600 }
         try { ws.send(JSON.stringify(cfg)) } catch {}
       }
 
@@ -731,8 +731,8 @@
         const useH264 = supportsWebCodecs
         const opts = useH264
           ? (highQuality
-              ? { codec: 'h264', fps: 24, maxDim: 1280, bitrateKbps: 2600, quality: 78 }
-              : { codec: 'h264', fps: 26, maxDim: 960, bitrateKbps: 1500, quality: 62 })
+              ? { codec: 'h264', fps: 25, maxDim: 1280, bitrateKbps: 2400, quality: 78 }
+              : { codec: 'h264', fps: 30, maxDim: 960, bitrateKbps: 1600, quality: 62 })
           : (highQuality
               ? { codec: 'mjpeg', fps: 5, maxDim: 1440, quality: 78 }
               : { codec: 'mjpeg', fps: 7, maxDim: 1120, quality: 62 })

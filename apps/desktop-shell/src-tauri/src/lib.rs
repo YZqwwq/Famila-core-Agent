@@ -184,48 +184,67 @@ pub(crate) fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn query_frontmost_window_os() -> Option<ActiveWindowInfo> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let ps = r#"
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class WinFocus {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-}
-"@
-$h = [WinFocus]::GetForegroundWindow()
-if ($h -eq [IntPtr]::Zero) { exit 1 }
-$sb = New-Object System.Text.StringBuilder 512
-[void][WinFocus]::GetWindowText($h, $sb, 512)
-$pidOut = 0
-[void][WinFocus]::GetWindowThreadProcessId($h, [ref]$pidOut)
-$proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
-$name = if ($proc) { $proc.ProcessName } else { "" }
-Write-Output ("$name|||" + $sb.ToString())
-"#;
-    let output = std::process::Command::new("powershell.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    use std::ffi::c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
     }
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let mut parts = raw.splitn(2, "|||");
-    let app_name = parts.next().unwrap_or("").trim().to_string();
-    let window_title = parts.next().unwrap_or("").trim().to_string();
-    if app_name.is_empty() {
-        return None;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
-    Some(ActiveWindowInfo {
-        app_name,
-        window_title,
-    })
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        let window_title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len as usize]).trim().to_string()
+        } else {
+            String::new()
+        };
+
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut app_name = String::new();
+        if pid != 0 {
+            let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !hproc.is_null() {
+                let mut path_buf = [0u16; 512];
+                let mut size = path_buf.len() as u32;
+                if QueryFullProcessImageNameW(hproc, 0, path_buf.as_mut_ptr(), &mut size) != 0 && size > 0 {
+                    let full = String::from_utf16_lossy(&path_buf[..size as usize]);
+                    if let Some(stem) = Path::new(&full).file_stem().and_then(|s| s.to_str()) {
+                        app_name = stem.trim().to_string();
+                    }
+                }
+                CloseHandle(hproc);
+            }
+        }
+        if app_name.is_empty() && window_title.is_empty() {
+            return None;
+        }
+        Some(ActiveWindowInfo {
+            app_name: if app_name.is_empty() { "Desktop".to_string() } else { app_name },
+            window_title,
+        })
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
