@@ -906,6 +906,81 @@ test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJ
     )
     assert.equal(afterStopFrame.status, 410)
 
+    // 3b. H.264 binary WebSocket relay (producer ingest -> owner viewer + IDR reverse signal)
+    const { WebSocket } = require('ws')
+    const h264Start = await fetch(`${baseUrl}/api/devices/${encodeURIComponent(regData.device.id)}/live/start`, {
+      method: 'POST',
+      headers: { ...ownerHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ codec: 'h264', fps: 24, maxDim: 960, bitrateKbps: 1500 })
+    })
+    assert.equal(h264Start.status, 200)
+    const h264Info = await h264Start.json()
+    assert.equal(h264Info.codec, 'h264')
+    assert.equal(h264Info.fps, 24)
+
+    const wsBase = baseUrl.replace(/^http:/, 'ws:')
+    const producerWs = new WebSocket(
+      `${wsBase}/api/devices/live-ingest?sessionId=${encodeURIComponent(h264Info.sessionId)}`,
+      {
+        headers: {
+          authorization: ownerHeaders.authorization,
+          'x-famila-user': 'yz',
+          'x-famila-role': 'owner',
+          'x-famila-device-token': `Bearer ${regData.deviceToken}`
+        }
+      }
+    )
+    await new Promise((res, rej) => { producerWs.once('open', res); producerWs.once('error', rej) })
+
+    const idrCmds = []
+    producerWs.on('message', (data, isBinary) => {
+      if (!isBinary) idrCmds.push(JSON.parse(String(data)))
+    })
+
+    // Send a 14-byte header + fake H.264 Annex-B IDR payload before viewer connects (must be cached & replayed!)
+    const fakeIdr = Buffer.alloc(14 + 8)
+    fakeIdr[0] = 0x01
+    fakeIdr[1] = 0x01 // keyframe
+    fakeIdr.writeUInt16BE(960, 2)
+    fakeIdr.writeUInt16BE(540, 4)
+    fakeIdr.writeBigUInt64BE(1000n, 6)
+    Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f]).copy(fakeIdr, 14)
+    producerWs.send(JSON.stringify({ type: 'meta', activeApp: 'Antigravity', blocked: false, width: 960, height: 540 }))
+    producerWs.send(fakeIdr, { binary: true })
+    await new Promise((r) => setTimeout(r, 60))
+
+    const viewerWs = new WebSocket(
+      `${wsBase}/api/devices/${encodeURIComponent(regData.device.id)}/live/ws?sessionId=${encodeURIComponent(h264Info.sessionId)}`,
+      { headers: ownerHeaders }
+    )
+    const viewerBin = []
+    const viewerTxt = []
+    await new Promise((res, rej) => {
+      viewerWs.on('message', (data, isBinary) => {
+        if (isBinary) {
+          viewerBin.push(Buffer.from(data))
+          res()
+        } else {
+          viewerTxt.push(JSON.parse(String(data)))
+        }
+      })
+      viewerWs.once('error', rej)
+      setTimeout(() => rej(new Error('viewer ws timeout')), 4000)
+    })
+    assert.equal(viewerBin.length >= 1, true)
+    assert.equal(Buffer.compare(viewerBin[0], fakeIdr), 0)
+    assert.equal(viewerTxt.some((m) => m.type === 'meta' && m.activeApp === 'Antigravity'), true)
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(idrCmds.some((m) => m.type === 'idr'), true)
+
+    viewerWs.close()
+    producerWs.close()
+    await fetch(`${baseUrl}/api/devices/${encodeURIComponent(regData.device.id)}/live/stop`, {
+      method: 'POST',
+      headers: { ...ownerHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: h264Info.sessionId })
+    })
+
     // 4. Self-awakening NEVER sees operate_device_desktop
     observedModelBodies.length = 0
     await rt.directEngine.runBatch({

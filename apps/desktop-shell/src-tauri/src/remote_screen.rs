@@ -130,6 +130,10 @@ pub(crate) struct PollCommand {
     pub max_dim: u32,
     #[serde(default)]
     pub quality: u8,
+    #[serde(default)]
+    pub codec: String,
+    #[serde(default)]
+    pub bitrate_kbps: u32,
 }
 
 #[derive(Deserialize)]
@@ -276,7 +280,7 @@ fn write_config_secure(path: &PathBuf, cfg: &StoredRemoteConfig) {
     }
 }
 
-fn matches_blacklist(app_name: &str, title: &str, privacy: &PrivacyBlacklist) -> Option<String> {
+pub(crate) fn matches_blacklist(app_name: &str, title: &str, privacy: &PrivacyBlacklist) -> Option<String> {
     if !privacy.enabled {
         return None;
     }
@@ -506,7 +510,7 @@ impl RemoteScreenManager {
         }
     }
 
-    fn current_privacy(&self) -> PrivacyBlacklist {
+    pub(crate) fn current_privacy(&self) -> PrivacyBlacklist {
         self.privacy
             .lock()
             .map(|g| g.clone())
@@ -982,10 +986,12 @@ fn spawn_live_stream_worker(
         return;
     }
     let session_id = cmd.session_id.trim().to_string();
-    let fps = if cmd.fps == 0 { 6 } else { cmd.fps.clamp(1, 12) };
+    let wants_h264 = cmd.codec.eq_ignore_ascii_case("h264") && cfg!(target_os = "windows");
+    let fps = if cmd.fps == 0 { if wants_h264 { 24 } else { 6 } } else { cmd.fps.clamp(1, 30) };
     let max_dim = if cmd.max_dim == 0 { 1280 } else { cmd.max_dim.clamp(640, 1600) };
     let quality = if cmd.quality == 0 { 66 } else { cmd.quality.clamp(45, 85) };
-    let frame_interval = Duration::from_millis((1000 / fps as u64).max(80));
+    let bitrate_kbps = if cmd.bitrate_kbps == 0 { if max_dim >= 1200 { 2200 } else { 1400 } } else { cmd.bitrate_kbps.clamp(500, 6000) };
+    let frame_interval = Duration::from_millis((1000 / fps.min(12) as u64).max(80));
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     {
@@ -1010,6 +1016,36 @@ fn spawn_live_stream_worker(
         .show();
 
     tauri::async_runtime::spawn(async move {
+        if wants_h264 {
+            let (ws_stop_tx, ws_stop_rx) = oneshot::channel::<()>();
+            let fwd = tauri::async_runtime::spawn(async move {
+                let _ = stop_rx.await;
+                let _ = ws_stop_tx.send(());
+            });
+            let ws_res = crate::video_stream::run_h264_ws_session(
+                Arc::clone(&manager),
+                token.clone(),
+                session_id.clone(),
+                fps,
+                max_dim,
+                bitrate_kbps,
+                ws_stop_rx,
+            )
+            .await;
+            fwd.abort();
+            if ws_res.is_ok() {
+                if let Ok(mut guard) = manager.live_stream.lock() {
+                    if guard.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str()) {
+                        *guard = None;
+                    }
+                }
+                return;
+            }
+            // If direct WS handshake failed, fall back cleanly to MJPEG loop with a fresh dummy stop_rx
+            let (_tx, fallback_rx) = oneshot::channel::<()>();
+            stop_rx = fallback_rx;
+        }
+
         let started_at = Instant::now();
         let max_duration = Duration::from_secs(600);
         let mut last_hash: u64 = 0;

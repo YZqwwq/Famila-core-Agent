@@ -4,6 +4,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { PassThrough, Readable } from 'node:stream'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { WebSocketServer, WebSocket } from 'ws'
 import type { AgentRuntime, RuntimeIdentity } from './runtime/agentRuntime'
 import type { EventInput } from './runtime/events/types'
 import { normalizeIdentity } from './runtime/hdsi/tenantManager'
@@ -251,7 +252,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       auditLog: req.body?.captureAfter === true
     })
   })
-  app.post<{ Params: { id: string }; Body?: { fps?: number; maxDim?: number; quality?: number } }>('/api/devices/:id/live/start', async (req, res) => {
+  app.post<{ Params: { id: string }; Body?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number } }>('/api/devices/:id/live/start', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).startLiveSession(req.params.id, req.body ?? {})
   })
@@ -689,8 +690,93 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       .finally(() => { clearInterval(heartbeat); stream.end() })
     return reply.send(stream)
   })
+  // WebSocket zero-copy H.264 live stream relay (producer ingest + owner viewer)
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  app.server.on('upgrade', async (req, socket, head) => {
+    const reject = (code: number, msg: string) => {
+      try { socket.write(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\n\r\n`) } catch {}
+      socket.destroy()
+    }
+    try {
+      if (options.token) {
+        const expected = Buffer.from(`Bearer ${options.token}`)
+        const actual = Buffer.from(String(req.headers.authorization ?? ''))
+        if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+          return reject(401, 'Unauthorized')
+        }
+      }
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      const pathname = url.pathname
+      const sessionId = url.searchParams.get('sessionId') || ''
+      const ingestMatch = pathname === '/api/devices/live-ingest'
+      const viewerMatch = /^\/api\/devices\/([^/]+)\/live\/ws$/.exec(pathname)
+      if (!ingestMatch && !viewerMatch) return reject(404, 'Not Found')
+
+      const hub = await remoteDevicesFor({ headers: req.headers as Record<string, unknown> })
+      ;(socket as unknown as { setNoDelay?: (b: boolean) => void }).setNoDelay?.(true)
+
+      if (ingestMatch) {
+        const deviceToken = req.headers['x-famila-device-token'] ?? req.headers.authorization
+        liveWss.handleUpgrade(req, socket, head, async (ws) => {
+          const endpoint = {
+            sendBinary: (buf: Buffer) => { if (ws.readyState === WebSocket.OPEN) ws.send(buf, { binary: true }) },
+            sendText: (text: string) => { if (ws.readyState === WebSocket.OPEN) ws.send(text) },
+            close: () => { try { ws.close() } catch {} }
+          }
+          try {
+            const attached = await hub.attachLiveProducerWs(deviceToken, sessionId, endpoint)
+            ws.on('message', (data, isBinary) => {
+              if (isBinary) {
+                const buf = Buffer.isBuffer(data) ? data : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data as ArrayBuffer)])
+                attached.onBinary(buf)
+              } else {
+                attached.onText(String(data))
+              }
+            })
+            ws.on('close', () => attached.onClose())
+            ws.on('error', () => attached.onClose())
+          } catch {
+            try { ws.close(1008, 'Unauthorized or expired') } catch {}
+          }
+        })
+        return
+      }
+
+      if (viewerMatch) {
+        const deviceId = decodeURIComponent(viewerMatch[1])
+        liveWss.handleUpgrade(req, socket, head, (ws) => {
+          const endpoint = {
+            sendBinary: (buf: Buffer) => {
+              if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 2 * 1024 * 1024) {
+                ws.send(buf, { binary: true })
+              }
+            },
+            sendText: (text: string) => { if (ws.readyState === WebSocket.OPEN) ws.send(text) },
+            close: () => { try { ws.close() } catch {} }
+          }
+          try {
+            const attached = hub.attachLiveViewerWs(deviceId, sessionId, endpoint)
+            ws.on('message', (data, isBinary) => {
+              if (!isBinary) attached.onText(String(data))
+            })
+            ws.on('close', () => attached.onClose())
+            ws.on('error', () => attached.onClose())
+          } catch {
+            try { ws.close(1008, 'Session unavailable') } catch {}
+          }
+        })
+      }
+    } catch {
+      reject(403, 'Forbidden')
+    }
+  })
+
   // Drain durable work before Fastify waits for open streaming responses to finish.
-  app.addHook('preClose', async () => { await runtime.drain(); for (const feed of feeds) feed.abort() })
+  app.addHook('preClose', async () => {
+    try { liveWss.close() } catch {}
+    await runtime.drain()
+    for (const feed of feeds) feed.abort()
+  })
   app.addHook('onClose', async () => { await runtime.close() })
   return app
 }

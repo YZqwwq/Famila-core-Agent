@@ -1,0 +1,600 @@
+use crate::remote_screen::{matches_blacklist, RemoteScreenManager};
+use crate::{query_frontmost_window_os, ActiveWindowInfo, TRUSTED_ORIGIN};
+use futures_util::{SinkExt, StreamExt};
+use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode, UsageType};
+use openh264::formats::YUVSlices;
+use openh264::OpenH264API;
+use serde::Deserialize;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+const FRAME_MAGIC_H264: u8 = 0x01;
+const FLAG_KEYFRAME: u8 = 0x01;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerControlMsg {
+    #[serde(rename = "type")]
+    msg_type: String,
+    #[serde(default)]
+    fps: Option<u32>,
+    #[serde(default)]
+    max_dim: Option<u32>,
+    #[serde(default)]
+    bitrate_kbps: Option<u32>,
+}
+
+struct EncodedPacket {
+    is_keyframe: bool,
+    payload: Vec<u8>,
+}
+
+struct MetaPacket {
+    json: String,
+}
+
+enum OutboundEvent {
+    Video(EncodedPacket),
+    Meta(MetaPacket),
+}
+
+/// Reusable in-memory Windows BitBlt capturer that avoids allocating Win32 DCs/Bitmaps
+/// or pixel buffers on every frame and outputs even-dimension I420 planar YUV directly.
+#[cfg(target_os = "windows")]
+struct FastScreenCapturer {
+    src_w: i32,
+    src_h: i32,
+    hdc_screen: *mut std::ffi::c_void,
+    hdc_mem: *mut std::ffi::c_void,
+    hbm: *mut std::ffi::c_void,
+    old_obj: *mut std::ffi::c_void,
+    bgra: Vec<u8>,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for FastScreenCapturer {}
+
+#[cfg(target_os = "windows")]
+impl FastScreenCapturer {
+    fn new() -> Self {
+        Self {
+            src_w: 0,
+            src_h: 0,
+            hdc_screen: std::ptr::null_mut(),
+            hdc_mem: std::ptr::null_mut(),
+            hbm: std::ptr::null_mut(),
+            old_obj: std::ptr::null_mut(),
+            bgra: Vec::new(),
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
+        }
+    }
+
+    fn release_gdi(&mut self) {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+            fn DeleteObject(ho: *mut c_void) -> i32;
+            fn DeleteDC(hdc: *mut c_void) -> i32;
+        }
+        unsafe {
+            if !self.hdc_mem.is_null() {
+                if !self.old_obj.is_null() {
+                    SelectObject(self.hdc_mem, self.old_obj);
+                    self.old_obj = std::ptr::null_mut();
+                }
+                DeleteDC(self.hdc_mem);
+                self.hdc_mem = std::ptr::null_mut();
+            }
+            if !self.hbm.is_null() {
+                DeleteObject(self.hbm);
+                self.hbm = std::ptr::null_mut();
+            }
+            if !self.hdc_screen.is_null() {
+                ReleaseDC(std::ptr::null_mut(), self.hdc_screen);
+                self.hdc_screen = std::ptr::null_mut();
+            }
+        }
+        self.src_w = 0;
+        self.src_h = 0;
+    }
+
+    fn capture_i420(&mut self, max_dim: u32) -> Result<(usize, usize), String> {
+        use std::ffi::c_void;
+        use std::ptr;
+
+        const SM_CXSCREEN: i32 = 0;
+        const SM_CYSCREEN: i32 = 1;
+        const SRCCOPY: u32 = 0x00CC0020;
+        const CAPTUREBLT: u32 = 0x40000000;
+        const BI_RGB: u32 = 0;
+        const DIB_RGB_COLORS: u32 = 0;
+
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+        #[repr(C)]
+        struct BitmapInfo {
+            bmi_header: BitmapInfoHeader,
+            bmi_colors: [u32; 3],
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetSystemMetrics(n_index: i32) -> i32;
+            fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+            fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+            fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+            fn BitBlt(
+                hdc: *mut c_void,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                hdc_src: *mut c_void,
+                x1: i32,
+                y1: i32,
+                rop: u32,
+            ) -> i32;
+            fn GetDIBits(
+                hdc: *mut c_void,
+                hbm: *mut c_void,
+                start: u32,
+                c_lines: u32,
+                lpv_bits: *mut c_void,
+                lpbmi: *mut BitmapInfo,
+                usage: u32,
+            ) -> i32;
+        }
+
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+            return Err("无法获取屏幕尺寸".to_string());
+        }
+
+        if w != self.src_w || h != self.src_h || self.hdc_mem.is_null() {
+            self.release_gdi();
+            unsafe {
+                let hdc_screen = GetDC(ptr::null_mut());
+                if hdc_screen.is_null() {
+                    return Err("无法获取屏幕句柄".to_string());
+                }
+                let hdc_mem = CreateCompatibleDC(hdc_screen);
+                if hdc_mem.is_null() {
+                    self.hdc_screen = hdc_screen;
+                    self.release_gdi();
+                    return Err("无法创建内存DC".to_string());
+                }
+                let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+                if hbm.is_null() {
+                    self.hdc_screen = hdc_screen;
+                    self.hdc_mem = hdc_mem;
+                    self.release_gdi();
+                    return Err("无法创建位图".to_string());
+                }
+                let old_obj = SelectObject(hdc_mem, hbm);
+                self.hdc_screen = hdc_screen;
+                self.hdc_mem = hdc_mem;
+                self.hbm = hbm;
+                self.old_obj = old_obj;
+                self.src_w = w;
+                self.src_h = h;
+                self.bgra.resize((w as usize) * (h as usize) * 4, 0);
+            }
+        }
+
+        let ok = unsafe { BitBlt(self.hdc_mem, 0, 0, w, h, self.hdc_screen, 0, 0, SRCCOPY | CAPTUREBLT) };
+        if ok == 0 {
+            self.release_gdi();
+            return Err("BitBlt 失败（可能处于锁屏或 UAC 桌面）".to_string());
+        }
+
+        let mut bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w,
+                bi_height: -h,
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0; 3],
+        };
+        let lines = unsafe {
+            GetDIBits(
+                self.hdc_mem,
+                self.hbm,
+                0,
+                h as u32,
+                self.bgra.as_mut_ptr() as *mut c_void,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines == 0 {
+            return Err("GetDIBits 失败".to_string());
+        }
+
+        let src_w = w as usize;
+        let src_h = h as usize;
+        let max_side = src_w.max(src_h);
+        let limit = (max_dim as usize).clamp(480, 1600);
+        let (mut dst_w, mut dst_h) = if max_side > limit {
+            let scale = limit as f64 / max_side as f64;
+            (
+                ((src_w as f64 * scale).round() as usize).max(16),
+                ((src_h as f64 * scale).round() as usize).max(16),
+            )
+        } else {
+            (src_w, src_h)
+        };
+        // H.264 YUV420 requires even width and height (and align to 2)
+        dst_w &= !1;
+        dst_h &= !1;
+        dst_w = dst_w.max(16);
+        dst_h = dst_h.max(16);
+
+        let y_len = dst_w * dst_h;
+        let uv_len = (dst_w / 2) * (dst_h / 2);
+        if self.y.len() != y_len {
+            self.y.resize(y_len, 0);
+        }
+        if self.u.len() != uv_len {
+            self.u.resize(uv_len, 128);
+        }
+        if self.v.len() != uv_len {
+            self.v.resize(uv_len, 128);
+        }
+
+        // Fast integer BT.601 BGRA -> downscaled I420 conversion
+        let bgra = &self.bgra;
+        let y_plane = &mut self.y;
+        let u_plane = &mut self.u;
+        let v_plane = &mut self.v;
+        let half_w = dst_w / 2;
+
+        for dy in 0..dst_h {
+            let sy = (dy * src_h) / dst_h;
+            let row_src = sy * src_w * 4;
+            let row_y = dy * dst_w;
+            let even_row = (dy & 1) == 0;
+            let row_uv = (dy >> 1) * half_w;
+            for dx in 0..dst_w {
+                let sx = (dx * src_w) / dst_w;
+                let idx = row_src + sx * 4;
+                let b = bgra[idx] as i32;
+                let g = bgra[idx + 1] as i32;
+                let r = bgra[idx + 2] as i32;
+
+                let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                y_plane[row_y + dx] = yv.clamp(0, 255) as u8;
+
+                if even_row && (dx & 1) == 0 {
+                    let uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                    let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                    let uv_idx = row_uv + (dx >> 1);
+                    u_plane[uv_idx] = uv.clamp(0, 255) as u8;
+                    v_plane[uv_idx] = vv.clamp(0, 255) as u8;
+                }
+            }
+        }
+
+        Ok((dst_w, dst_h))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for FastScreenCapturer {
+    fn drop(&mut self) {
+        self.release_gdi();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+struct FastScreenCapturer {
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl FastScreenCapturer {
+    fn new() -> Self {
+        Self { y: Vec::new(), u: Vec::new(), v: Vec::new() }
+    }
+    fn capture_i420(&mut self, _max_dim: u32) -> Result<(usize, usize), String> {
+        Err("H.264 实时推流当前优先在 Windows 桌面端启用".to_string())
+    }
+}
+
+fn build_h264_encoder(fps: u32, bitrate_kbps: u32) -> Result<Encoder, String> {
+    let bps = (bitrate_kbps.clamp(500, 6000) as u32) * 1000;
+    let hz = fps.clamp(5, 30) as f32;
+    let gop = (fps.clamp(5, 30) * 2).max(20);
+    let config = EncoderConfig::new()
+        .usage_type(UsageType::ScreenContentRealTime)
+        .rate_control_mode(RateControlMode::Bitrate)
+        .bitrate(BitRate::from_bps(bps))
+        .max_frame_rate(FrameRate::from_hz(hz))
+        .skip_frames(false)
+        .intra_frame_period(IntraFramePeriod::from_num_frames(gop));
+    Encoder::with_api_config(OpenH264API::from_source(), config)
+        .map_err(|e| format!("初始化 H.264 编码器失败: {e}"))
+}
+
+fn pack_h264_packet(is_keyframe: bool, w: usize, h: usize, ts_us: u64, h264_bytes: &[u8]) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(14 + h264_bytes.len());
+    pkt.push(FRAME_MAGIC_H264);
+    pkt.push(if is_keyframe { FLAG_KEYFRAME } else { 0x00 });
+    pkt.extend_from_slice(&(w as u16).to_be_bytes());
+    pkt.extend_from_slice(&(h as u16).to_be_bytes());
+    pkt.extend_from_slice(&ts_us.to_be_bytes());
+    pkt.extend_from_slice(h264_bytes);
+    pkt
+}
+
+/// Runs a persistent direct WebSocket H.264 session (53ms direct to Tokyo, TCP_NODELAY).
+/// Returns Ok(()) when session ends cleanly, or Err(reason) if WS connection could not be
+/// established (caller may fall back to legacy MJPEG).
+pub(crate) async fn run_h264_ws_session(
+    manager: Arc<RemoteScreenManager>,
+    token: String,
+    session_id: String,
+    init_fps: u32,
+    init_max_dim: u32,
+    init_bitrate_kbps: u32,
+    mut stop_rx: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let ws_origin = if TRUSTED_ORIGIN.starts_with("https://") {
+        TRUSTED_ORIGIN.replacen("https://", "wss://", 1)
+    } else if TRUSTED_ORIGIN.starts_with("http://") {
+        TRUSTED_ORIGIN.replacen("http://", "ws://", 1)
+    } else {
+        TRUSTED_ORIGIN.to_string()
+    };
+    let ws_url = format!("{ws_origin}/api/devices/live-ingest?sessionId={session_id}");
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("构造 WS 请求失败: {e}"))?;
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|e| format!("无效 Token 头: {e}"))?,
+    );
+
+    // Direct TCP/TLS connection with TCP_NODELAY=true (bypasses system proxy for 53ms Tokyo path)
+    let (ws_stream, _) = tokio::time::timeout(
+        Duration::from_secs(7),
+        tokio_tungstenite::connect_async_with_config(req, None, true),
+    )
+    .await
+    .map_err(|_| "WS 连接超时".to_string())?
+    .map_err(|e| format!("WS 握手失败: {e}"))?;
+
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let force_idr = Arc::new(AtomicBool::new(true));
+    let target_fps = Arc::new(AtomicU32::new(init_fps.clamp(5, 30)));
+    let target_max_dim = Arc::new(AtomicU32::new(init_max_dim.clamp(640, 1600)));
+    let target_bitrate = Arc::new(AtomicU32::new(init_bitrate_kbps.clamp(500, 6000)));
+    let reconfig_flag = Arc::new(AtomicBool::new(false));
+
+    let (out_tx, mut out_rx) = mpsc::channel::<OutboundEvent>(8);
+
+    // Capture + OpenH264 encoding runs on its own dedicated OS thread so network I/O never stalls it
+    let cap_stop = Arc::clone(&stop_flag);
+    let cap_idr = Arc::clone(&force_idr);
+    let cap_fps = Arc::clone(&target_fps);
+    let cap_dim = Arc::clone(&target_max_dim);
+    let cap_br = Arc::clone(&target_bitrate);
+    let cap_reconf = Arc::clone(&reconfig_flag);
+    let cap_mgr = Arc::clone(&manager);
+
+    let enc_handle = std::thread::spawn(move || {
+        let started_at = Instant::now();
+        let max_duration = Duration::from_secs(600);
+        let mut capturer = FastScreenCapturer::new();
+        let mut cur_fps = cap_fps.load(Ordering::Relaxed);
+        let mut cur_br = cap_br.load(Ordering::Relaxed);
+        let mut encoder = match build_h264_encoder(cur_fps, cur_br) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let mut last_w: usize = 0;
+        let mut last_h: usize = 0;
+        let mut last_meta_at = Instant::now() - Duration::from_secs(10);
+        let mut last_app = String::new();
+        let mut last_blocked = false;
+        let mut frame_index: u64 = 0;
+
+        while !cap_stop.load(Ordering::Relaxed) && started_at.elapsed() < max_duration && cap_mgr.is_enabled() {
+            let tick_start = Instant::now();
+            let fps_now = cap_fps.load(Ordering::Relaxed).clamp(5, 30);
+            let dim_now = cap_dim.load(Ordering::Relaxed).clamp(640, 1600);
+            let br_now = cap_br.load(Ordering::Relaxed).clamp(500, 6000);
+            let frame_period = Duration::from_micros(1_000_000 / (fps_now as u64));
+
+            if cap_reconf.swap(false, Ordering::Relaxed) || fps_now != cur_fps || br_now != cur_br {
+                if let Ok(next_enc) = build_h264_encoder(fps_now, br_now) {
+                    encoder = next_enc;
+                    cur_fps = fps_now;
+                    cur_br = br_now;
+                    cap_idr.store(true, Ordering::Relaxed);
+                }
+            }
+
+            // Check frontmost app & privacy blacklist every ~4 frames (~150ms) to avoid Win32 overhead
+            let check_meta = frame_index % 4 == 0 || last_meta_at.elapsed() >= Duration::from_millis(600);
+            if check_meta {
+                let front: ActiveWindowInfo = query_frontmost_window_os().unwrap_or_default();
+                let privacy = cap_mgr.current_privacy();
+                let blocked_match = matches_blacklist(&front.app_name, &front.window_title, &privacy);
+                let is_blocked = blocked_match.is_some();
+                let app_clean: String = front.app_name.chars().take(60).collect();
+
+                if is_blocked != last_blocked || app_clean != last_app || last_meta_at.elapsed() >= Duration::from_millis(1600) {
+                    if last_blocked && !is_blocked {
+                        cap_idr.store(true, Ordering::Relaxed);
+                    }
+                    last_blocked = is_blocked;
+                    last_app = app_clean.clone();
+                    last_meta_at = Instant::now();
+                    let meta_json = serde_json::json!({
+                        "type": "meta",
+                        "blocked": is_blocked,
+                        "blockedReason": blocked_match.unwrap_or_default(),
+                        "activeApp": if is_blocked { "隐私保护中" } else { app_clean.as_str() },
+                        "activeWindowTitle": if is_blocked { "" } else { front.window_title.as_str() },
+                        "width": last_w,
+                        "height": last_h
+                    })
+                    .to_string();
+                    let _ = out_tx.try_send(OutboundEvent::Meta(MetaPacket { json: meta_json }));
+                }
+            }
+
+            frame_index += 1;
+
+            if last_blocked {
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+
+            match capturer.capture_i420(dim_now) {
+                Ok((w, h)) => {
+                    if w != last_w || h != last_h {
+                        last_w = w;
+                        last_h = h;
+                        if let Ok(next_enc) = build_h264_encoder(cur_fps, cur_br) {
+                            encoder = next_enc;
+                        }
+                        cap_idr.store(true, Ordering::Relaxed);
+                    }
+                    if cap_idr.swap(false, Ordering::Relaxed) {
+                        encoder.force_intra_frame();
+                    }
+                    let yuv = YUVSlices::new(
+                        (&capturer.y, &capturer.u, &capturer.v),
+                        (w, h),
+                        (w, w / 2, w / 2),
+                    );
+                    if let Ok(bitstream) = encoder.encode(&yuv) {
+                        let raw = bitstream.to_vec();
+                        if !raw.is_empty() {
+                            let is_key = matches!(bitstream.frame_type(), FrameType::IDR | FrameType::I);
+                            let ts_us = started_at.elapsed().as_micros() as u64;
+                            let pkt = pack_h264_packet(is_key, w, h, ts_us, &raw);
+                            if out_tx.try_send(OutboundEvent::Video(EncodedPacket {
+                                is_keyframe: is_key,
+                                payload: pkt,
+                            })).is_err() {
+                                // Channel momentarily full (network hiccup): drop this P-frame and force a clean IDR next
+                                cap_idr.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+            }
+
+            let elapsed = tick_start.elapsed();
+            if elapsed < frame_period {
+                std::thread::sleep(frame_period - elapsed);
+            }
+        }
+    });
+
+    // Async WebSocket pump: forwards frames immediately + receives server/viewer control messages
+    loop {
+        tokio::select! {
+            _ = &mut stop_rx => {
+                break;
+            }
+            maybe_out = out_rx.recv() => {
+                match maybe_out {
+                    Some(OutboundEvent::Video(pkt)) => {
+                        let _ = pkt.is_keyframe;
+                        if ws_write.send(Message::Binary(pkt.payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(OutboundEvent::Meta(meta)) => {
+                        if ws_write.send(Message::Text(meta.json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            maybe_in = ws_read.next() => {
+                match maybe_in {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<ServerControlMsg>(txt.as_str()) {
+                            match cmd.msg_type.as_str() {
+                                "stop" => break,
+                                "idr" => force_idr.store(true, Ordering::Relaxed),
+                                "config" => {
+                                    if let Some(f) = cmd.fps { target_fps.store(f.clamp(5, 30), Ordering::Relaxed); }
+                                    if let Some(d) = cmd.max_dim { target_max_dim.store(d.clamp(640, 1600), Ordering::Relaxed); }
+                                    if let Some(b) = cmd.bitrate_kbps { target_bitrate.store(b.clamp(500, 6000), Ordering::Relaxed); }
+                                    reconfig_flag.store(true, Ordering::Relaxed);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = ws_write.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    stop_flag.store(true, Ordering::Relaxed);
+    let _ = ws_write.close().await;
+    let _ = tokio::task::spawn_blocking(move || { let _ = enc_handle.join(); }).await;
+    Ok(())
+}

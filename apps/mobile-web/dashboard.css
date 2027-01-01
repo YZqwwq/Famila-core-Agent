@@ -2384,7 +2384,8 @@ body.page-overview[data-page="devices"]::-webkit-scrollbar {
   justify-content: flex-start;
   -webkit-overflow-scrolling: touch;
 }
-.dev-live-img {
+.dev-live-img,
+.dev-live-canvas {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
@@ -2395,12 +2396,55 @@ body.page-overview[data-page="devices"]::-webkit-scrollbar {
   -webkit-user-select: none;
   touch-action: manipulation;
 }
-.dev-live-stage.is-zoomed .dev-live-img {
+.dev-live-img[hidden],
+.dev-live-canvas[hidden] {
+  display: none;
+}
+.dev-live-stage.is-zoomed .dev-live-img,
+.dev-live-stage.is-zoomed .dev-live-canvas {
   max-width: none;
   max-height: none;
   width: 200%;
   height: auto;
   touch-action: pan-x pan-y;
+}
+.dv-s5-mode-pick {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.dv-s5-mode-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  border-radius: 13px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  transition: border-color .15s ease, background .15s ease;
+}
+.dv-s5-mode-btn strong {
+  font-size: 13px;
+  font-weight: 640;
+  color: #ffffff;
+}
+.dv-s5-mode-btn span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+.dv-s5-mode-btn.is-active {
+  border-color: rgba(168, 85, 247, 0.85);
+  background: rgba(147, 51, 234, 0.22);
+}
+.dv-s5-mode-btn.is-active span {
+  color: #e9d5ff;
 }
 .dev-live-ripple {
   position: absolute;

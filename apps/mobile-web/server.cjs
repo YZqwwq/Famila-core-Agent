@@ -5,6 +5,7 @@ const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Readable } = require('node:stream')
 const { gzipSync } = require('node:zlib')
+const { WebSocket, WebSocketServer } = require('ws')
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const digest = value => createHash('sha256').update(value).digest()
@@ -391,7 +392,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
 
   app.addHook('onRequest', async (req, res) => {
     res.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+      .header('Content-Security-Policy', "default-src 'self'; connect-src 'self' wss: ws: ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     const routeEarly = req.routeOptions.url
     const deviceBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+famdev_[a-f0-9]{48}$/i.test(req.headers.authorization.trim())
     const isDeviceDaemon = deviceBearer && !req.headers.cookie && ((req.method === 'GET' && routeEarly === '/api/devices/poll') || (req.method === 'POST' && ['/api/devices/result', '/api/devices/control-result', '/api/devices/live-frame', '/api/devices/codex-sync', '/api/devices/codex-event', '/api/devices/codex-session-result'].includes(routeEarly)))
@@ -1158,6 +1159,76 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
     const response = await upstream('/deliveries?after=' + cursor, { signal: controller.signal }, req.identity)
     if (!response.ok) { await response.body?.cancel(); return res.code(503).send() }
     return res.type('text/event-stream').header('X-Accel-Buffering', 'no').send(Readable.fromWeb(response.body))
+  })
+
+  // Zero-copy WebSocket relay for H.264 desktop live ingest & owner live viewer
+  const liveProxyWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  app.server.on('upgrade', (req, socket, head) => {
+    const reject = (code, msg) => {
+      try { socket.write(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\n\r\n`) } catch {}
+      socket.destroy()
+    }
+    if (legacy) return reject(503, 'Service Unavailable')
+    let parsedUrl
+    try { parsedUrl = new URL(req.url || '/', 'http://127.0.0.1') } catch { return reject(400, 'Bad Request') }
+    const pathname = parsedUrl.pathname
+    const isIngest = pathname === '/api/devices/live-ingest'
+    const isViewer = /^\/api\/devices\/[^/]+\/live\/ws$/.test(pathname)
+    if (!isIngest && !isViewer) return reject(404, 'Not Found')
+
+    const upstreamHeaders = {
+      'x-famila-user': 'yz',
+      'x-famila-role': 'owner',
+      ...(agentToken ? { authorization: `Bearer ${agentToken}` } : {})
+    }
+
+    if (isIngest) {
+      const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+      if (!/^Bearer\s+famdev_[a-f0-9]{48}$/i.test(auth)) return reject(401, 'Unauthorized')
+      upstreamHeaders['x-famila-device-token'] = auth
+    } else {
+      if (req.headers.origin && !allowedOrigins.has(req.headers.origin)) return reject(403, 'Forbidden')
+      const session = parseSession(req.headers.cookie)
+      if (!session.identity || session.identity.role !== 'owner' || session.identity.userId !== 'yz') {
+        return reject(401, 'Unauthorized')
+      }
+    }
+
+    if (typeof socket.setNoDelay === 'function') socket.setNoDelay(true)
+    const targetWsUrl = new URL(req.url, agentUrl)
+    targetWsUrl.protocol = targetWsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+
+    liveProxyWss.handleUpgrade(req, socket, head, clientWs => {
+      const upWs = new WebSocket(targetWsUrl.toString(), { headers: upstreamHeaders })
+      const pending = []
+      const closeBoth = () => {
+        try { if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) clientWs.close() } catch {}
+        try { if (upWs.readyState === WebSocket.OPEN || upWs.readyState === WebSocket.CONNECTING) upWs.close() } catch {}
+      }
+      upWs.on('open', () => {
+        if (upWs._socket && typeof upWs._socket.setNoDelay === 'function') upWs._socket.setNoDelay(true)
+        while (pending.length) {
+          const item = pending.shift()
+          try { upWs.send(item.data, { binary: item.isBinary }) } catch {}
+        }
+      })
+      upWs.on('message', (data, isBinary) => {
+        if (clientWs.readyState === WebSocket.OPEN && clientWs.bufferedAmount < 2 * 1024 * 1024) {
+          clientWs.send(data, { binary: isBinary })
+        }
+      })
+      clientWs.on('message', (data, isBinary) => {
+        if (upWs.readyState === WebSocket.OPEN) {
+          if (upWs.bufferedAmount < 2 * 1024 * 1024) upWs.send(data, { binary: isBinary })
+        } else if (upWs.readyState === WebSocket.CONNECTING && pending.length < 16) {
+          pending.push({ data, isBinary })
+        }
+      })
+      upWs.on('close', closeBoth)
+      upWs.on('error', closeBoth)
+      clientWs.on('close', closeBoth)
+      clientWs.on('error', closeBoth)
+    })
   })
 
   return app

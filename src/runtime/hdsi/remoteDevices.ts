@@ -121,6 +121,8 @@ export interface LiveSessionInfo {
   effectiveControlEnabled: boolean
   fps: number
   maxDim: number
+  codec: 'h264' | 'mjpeg'
+  bitrateKbps: number
 }
 
 export interface LiveFrameEvent {
@@ -198,6 +200,8 @@ export type DevicePollCommand =
       fps: number
       maxDim: number
       quality: number
+      codec?: 'h264' | 'mjpeg'
+      bitrateKbps?: number
       createdAt: number
     }
   | {
@@ -477,16 +481,28 @@ interface PendingControl {
   timer: ReturnType<typeof setTimeout>
 }
 
+export interface LiveWsEndpoint {
+  sendBinary: (buf: Buffer) => void
+  sendText: (text: string) => void
+  close: () => void
+}
+
 interface ActiveLiveSession {
   sessionId: string
   deviceId: string
   deviceName: string
   platform: DevicePlatform
+  codec: 'h264' | 'mjpeg'
+  bitrateKbps: number
   createdAt: number
   lastViewerAt: number
   lastFrame: LiveFrameEvent | null
+  lastKeyframePacket: Buffer | null
+  lastMetaJson: string | null
   seq: number
   subscribers: Set<(frame: LiveFrameEvent | null) => void>
+  wsViewers: Set<LiveWsEndpoint>
+  wsProducer: LiveWsEndpoint | null
   idleTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -495,7 +511,7 @@ interface PollWaiter {
   timer: ReturnType<typeof setTimeout>
 }
 
-const LIVE_SESSION_IDLE_MS = 22_000
+const LIVE_SESSION_IDLE_MS = 45_000
 const LIVE_SESSION_MAX_MS = 10 * 60_000
 const CONTROL_WAIT_TIMEOUT_MS = 18_000
 
@@ -2004,7 +2020,7 @@ export class RemoteDeviceHub {
 
   async startLiveSession(
     deviceId: string,
-    opts?: { fps?: number; maxDim?: number; quality?: number }
+    opts?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number }
   ): Promise<LiveSessionInfo> {
     if (!this.owner) throw Object.assign(new Error('实时画面仅对主人开放'), { statusCode: 403 })
     if (!DEVICE_ID_RE.test(deviceId)) throw Object.assign(new Error('设备编号无效'), { statusCode: 400 })
@@ -2019,10 +2035,13 @@ export class RemoteDeviceHub {
     const prevId = this.liveSessionByDevice.get(dev.id)
     if (prevId) this.stopLiveSession(dev.id, prevId)
 
+    const codec: 'h264' | 'mjpeg' = String(opts?.codec || '').toLowerCase() === 'h264' ? 'h264' : 'mjpeg'
     const sessionId = `live_${randomBytes(10).toString('hex')}`
-    const fps = Math.max(1, Math.min(10, Math.round(Number(opts?.fps ?? 6))))
+    const defaultFps = codec === 'h264' ? 24 : 6
+    const fps = Math.max(1, Math.min(30, Math.round(Number(opts?.fps ?? defaultFps))))
     const maxDim = Math.max(640, Math.min(1600, Math.round(Number(opts?.maxDim ?? 1280))))
     const quality = Math.max(45, Math.min(82, Math.round(Number(opts?.quality ?? 66))))
+    const bitrateKbps = Math.max(500, Math.min(6000, Math.round(Number(opts?.bitrateKbps ?? (maxDim >= 1200 ? 2200 : 1400)))))
     const now = Date.now()
 
     const sess: ActiveLiveSession = {
@@ -2030,11 +2049,17 @@ export class RemoteDeviceHub {
       deviceId: dev.id,
       deviceName: dev.name,
       platform: dev.platform,
+      codec,
+      bitrateKbps,
       createdAt: now,
       lastViewerAt: now,
       lastFrame: null,
+      lastKeyframePacket: null,
+      lastMetaJson: null,
       seq: 0,
-      subscribers: new Set()
+      subscribers: new Set(),
+      wsViewers: new Set(),
+      wsProducer: null
     }
     this.liveSessions.set(sessionId, sess)
     this.liveSessionByDevice.set(dev.id, sessionId)
@@ -2046,7 +2071,7 @@ export class RemoteDeviceHub {
       reason: '远端设备页实时画面',
       status: 'live_start',
       activeApp: dev.activeApp || '',
-      message: `开启实时画面（${fps}fps · ${maxDim}px）`
+      message: `开启实时画面（${codec.toUpperCase()} · ${fps}fps · ${maxDim}px）`
     })
 
     this.enqueueCommand(dev.id, {
@@ -2056,6 +2081,8 @@ export class RemoteDeviceHub {
       fps,
       maxDim,
       quality,
+      codec,
+      bitrateKbps,
       createdAt: now
     })
 
@@ -2067,7 +2094,9 @@ export class RemoteDeviceHub {
       allowRemoteControl: dev.allowRemoteControl,
       effectiveControlEnabled: dev.effectiveControlEnabled,
       fps,
-      maxDim
+      maxDim,
+      codec,
+      bitrateKbps
     }
   }
 
@@ -2084,6 +2113,16 @@ export class RemoteDeviceHub {
     }
     for (const sub of sess.subscribers) sub(null)
     sess.subscribers.clear()
+    if (sess.wsProducer) {
+      try { sess.wsProducer.sendText(JSON.stringify({ type: 'stop' })) } catch {}
+      try { sess.wsProducer.close() } catch {}
+      sess.wsProducer = null
+    }
+    for (const v of sess.wsViewers) {
+      try { v.sendText(JSON.stringify({ type: 'ended' })) } catch {}
+      try { v.close() } catch {}
+    }
+    sess.wsViewers.clear()
 
     this.enqueueCommand(sess.deviceId, {
       command: 'live_stop',
@@ -2092,6 +2131,169 @@ export class RemoteDeviceHub {
       createdAt: Date.now()
     })
     return { ok: true, stopped: true }
+  }
+
+  async attachLiveProducerWs(
+    authHeader: unknown,
+    sessionId: string,
+    producer: LiveWsEndpoint
+  ): Promise<{
+    deviceId: string
+    sessionId: string
+    onBinary: (buf: Buffer) => void
+    onText: (text: string) => void
+    onClose: () => void
+  }> {
+    const row = await this.authenticateDeviceToken(authHeader)
+    const deviceId = String(row.id)
+    const sid = clip(sessionId, 64)
+    const sess = this.liveSessions.get(sid)
+    if (!sess || sess.deviceId !== deviceId) {
+      throw Object.assign(new Error('Live session ended'), { statusCode: 410 })
+    }
+    if (Date.now() - sess.createdAt >= LIVE_SESSION_MAX_MS) {
+      this.stopLiveSession(deviceId, sess.sessionId)
+      throw Object.assign(new Error('Live session expired'), { statusCode: 410 })
+    }
+    if (sess.wsProducer && sess.wsProducer !== producer) {
+      try { sess.wsProducer.close() } catch {}
+    }
+    sess.wsProducer = producer
+    this.bumpLiveIdleTimer(sess)
+
+    if (sess.wsViewers.size > 0) {
+      try { producer.sendText(JSON.stringify({ type: 'idr' })) } catch {}
+    }
+
+    return {
+      deviceId,
+      sessionId: sid,
+      onBinary: (buf: Buffer) => {
+        if (!this.liveSessions.has(sid)) return
+        if (Date.now() - sess.createdAt >= LIVE_SESSION_MAX_MS) {
+          this.stopLiveSession(deviceId, sid)
+          return
+        }
+        if (buf.length < 14 || buf.length > MAX_SCREENSHOT_BYTES) return
+        sess.seq += 1
+        this.bumpLiveIdleTimer(sess)
+        const isKeyframe = buf[0] === 0x01 && (buf[1] & 0x01) !== 0
+        if (isKeyframe) {
+          sess.lastKeyframePacket = buf
+        }
+        for (const viewer of sess.wsViewers) {
+          try { viewer.sendBinary(buf) } catch {}
+        }
+      },
+      onText: (text: string) => {
+        if (!this.liveSessions.has(sid)) return
+        this.bumpLiveIdleTimer(sess)
+        try {
+          const msg = JSON.parse(text) as Record<string, unknown>
+          if (msg && msg.type === 'meta') {
+            const blocked = Boolean(msg.blocked)
+            const activeApp = blocked ? '隐私保护中' : clip(msg.activeApp, 80)
+            const activeWindowTitle = blocked ? '' : clip(msg.activeWindowTitle, 120)
+            const blockedReason = blocked ? clip(msg.blockedReason, 120) : ''
+            const width = Number(msg.width ?? 0) || 0
+            const height = Number(msg.height ?? 0) || 0
+            sess.lastFrame = {
+              seq: sess.seq,
+              blocked,
+              buffer: null,
+              width,
+              height,
+              activeApp,
+              activeWindowTitle,
+              updatedAt: Date.now()
+            }
+            const cleanJson = JSON.stringify({
+              type: 'meta',
+              codec: sess.codec,
+              blocked,
+              blockedReason,
+              activeApp,
+              activeWindowTitle,
+              width,
+              height
+            })
+            sess.lastMetaJson = cleanJson
+            for (const viewer of sess.wsViewers) {
+              try { viewer.sendText(cleanJson) } catch {}
+            }
+          }
+        } catch {}
+      },
+      onClose: () => {
+        if (sess.wsProducer === producer) {
+          sess.wsProducer = null
+        }
+      }
+    }
+  }
+
+  attachLiveViewerWs(
+    deviceId: string,
+    sessionId: string,
+    viewer: LiveWsEndpoint
+  ): {
+    onText: (text: string) => void
+    onClose: () => void
+  } {
+    if (!this.owner) throw Object.assign(new Error('实时画面仅对主人开放'), { statusCode: 403 })
+    const sid = clip(sessionId, 64)
+    const sess = this.liveSessions.get(sid)
+    if (!sess || sess.deviceId !== deviceId) {
+      throw Object.assign(new Error('实时画面会话已结束'), { statusCode: 404 })
+    }
+    sess.wsViewers.add(viewer)
+    this.bumpLiveIdleTimer(sess)
+
+    if (sess.lastMetaJson) {
+      try { viewer.sendText(sess.lastMetaJson) } catch {}
+    }
+    if (sess.lastKeyframePacket) {
+      try { viewer.sendBinary(sess.lastKeyframePacket) } catch {}
+    }
+    if (sess.wsProducer) {
+      try { sess.wsProducer.sendText(JSON.stringify({ type: 'idr' })) } catch {}
+    }
+
+    return {
+      onText: (text: string) => {
+        if (!this.liveSessions.has(sid)) return
+        this.bumpLiveIdleTimer(sess)
+        try {
+          const msg = JSON.parse(text) as Record<string, unknown>
+          if (!msg || typeof msg !== 'object') return
+          if (msg.type === 'ping') {
+            viewer.sendText(JSON.stringify({ type: 'pong', ts: Date.now() }))
+            return
+          }
+          if (msg.type === 'idr') {
+            sess.wsProducer?.sendText(JSON.stringify({ type: 'idr' }))
+            return
+          }
+          if (msg.type === 'config') {
+            const fps = msg.fps !== undefined ? Math.max(5, Math.min(30, Math.round(Number(msg.fps)))) : undefined
+            const maxDim = msg.maxDim !== undefined ? Math.max(640, Math.min(1600, Math.round(Number(msg.maxDim)))) : undefined
+            const bitrateKbps = msg.bitrateKbps !== undefined ? Math.max(500, Math.min(6000, Math.round(Number(msg.bitrateKbps)))) : undefined
+            sess.wsProducer?.sendText(JSON.stringify({ type: 'config', fps, maxDim, bitrateKbps }))
+          }
+        } catch {}
+      },
+      onClose: () => {
+        sess.wsViewers.delete(viewer)
+        if (sess.wsViewers.size === 0 && sess.subscribers.size === 0) {
+          setTimeout(() => {
+            const cur = this.liveSessions.get(sid)
+            if (cur && cur.wsViewers.size === 0 && cur.subscribers.size === 0 && Date.now() - cur.lastViewerAt >= 4000) {
+              this.stopLiveSession(deviceId, sid)
+            }
+          }, 4500)
+        }
+      }
+    }
   }
 
   async submitLiveFrame(

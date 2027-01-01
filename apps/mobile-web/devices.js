@@ -328,7 +328,7 @@
       if (typeof onBind === 'function') onBind(wrap.querySelector('.dv-sheet'), closeSheet)
     }
 
-    // ─── Screens 5 Style Manual-Connect Screen Session View ───
+    // ─── Screens 5 Style Manual-Connect Screen Session View (WebCodecs H.264 + Adaptive Buffer) ───
     // IMPORTANT: Never auto-connects on open; stream starts ONLY when user taps 「开始连接」!
     const openScreenStage = (dev) => {
       if (!dev) return
@@ -341,8 +341,10 @@
       const codexOn = Boolean(dev.effectiveCodexEnabled)
       const devWs = state.codexWorkspaces.filter((w) => w.deviceId === dev.id)
       const canConnect = online && viewOn
+      const supportsWebCodecs = typeof window.VideoDecoder === 'function' && typeof window.EncodedVideoChunk === 'function'
 
       let highQuality = false
+      let smoothBufferMode = true // true = 220ms smooth cushion, false = 80ms low-latency control
       let zoomed = false
       let drawerMode = ''
       let sessionId = ''
@@ -350,9 +352,30 @@
       let connecting = false
       let closed = false
       let statusTimer = null
+      let pingTimer = null
+      let fallbackTimer = null
+      let ws = null
+      let decoder = null
+      let decoderConfigured = false
+      let decoderW = 0
+      let decoderH = 0
+      let waitingForKey = true
+      let gotFirstH264 = false
+      let usingMjpegFallback = false
       let lastTapAt = 0
       let pressTimer = null
       let longPressFired = false
+      let interactionBoostUntil = 0
+
+      // Adaptive Jitter Buffer state
+      const decodedQueue = []
+      let rafId = 0
+      let clockOffsetMs = null
+      let renderedFrames = 0
+      let fpsWindowCount = 0
+      let fpsWindowStart = performance.now()
+      let currentFps = 0
+      let currentAppName = humanAppName(dev.activeApp)
 
       const overlay = document.createElement('div')
       overlay.className = 'dev-live-modal dv-s5-session'
@@ -364,13 +387,15 @@
             <span class="dev-live-app">${online ? '未连接' : '离线'}</span>
           </div>
           <div class="dev-live-bar-acts">
-            <button type="button" class="dev-live-btn" data-live="zoom" hidden>放大 2×</button>
-            <button type="button" class="dev-live-btn" data-live="quality">${highQuality ? '高清' : '流畅'}</button>
+            <button type="button" class="dev-live-btn" data-live="bufmode" hidden>流畅缓冲</button>
+            <button type="button" class="dev-live-btn" data-live="zoom" hidden>2×</button>
+            <button type="button" class="dev-live-btn" data-live="quality">标清</button>
             <button type="button" class="dev-live-btn dev-live-close" data-live="close">关闭</button>
           </div>
         </div>
 
         <div class="dev-live-stage">
+          <canvas class="dev-live-canvas" hidden></canvas>
           <img class="dev-live-img" alt="实时电脑画面" draggable="false" hidden />
 
           <!-- Manual Connect Gate (Default view until user clicks 开始连接!) -->
@@ -395,11 +420,21 @@
             </div>
 
             ${canConnect ? `
+              <div class="dv-s5-mode-pick" role="group" aria-label="画面流畅模式">
+                <button type="button" class="dv-s5-mode-btn is-active" data-gate-mode="smooth">
+                  <strong>流畅优先</strong>
+                  <span>220ms 缓冲 · 24fps 丝滑</span>
+                </button>
+                <button type="button" class="dv-s5-mode-btn" data-gate-mode="lowlat">
+                  <strong>低延迟操控</strong>
+                  <span>80ms 缓冲 · 点击跟手</span>
+                </button>
+              </div>
               <button type="button" class="dv-s5-connect-btn" data-live="connect">
                 <span class="dv-s5-btn-ico">${ICONS.play}</span>
                 <span>开始连接</span>
               </button>
-              <p class="dv-s5-gate-tip">仅在你点击「开始连接」后才会传输画面，退出即断开。</p>
+              <p class="dv-s5-gate-tip">仅在你点击「开始连接」后才会传输画面（H.264 视频流），退出即断开。</p>
             ` : `
               <button type="button" class="dv-s5-connect-btn is-disabled" disabled>
                 <span>${!online ? '设备当前离线，无法连接' : '需先在电脑端打开「允许看屏」'}</span>
@@ -451,6 +486,8 @@
       document.body.appendChild(overlay)
 
       const stage = overlay.querySelector('.dev-live-stage')
+      const canvas = overlay.querySelector('.dev-live-canvas')
+      const ctx = canvas?.getContext('2d', { alpha: false, desynchronized: true })
       const img = overlay.querySelector('.dev-live-img')
       const gate = overlay.querySelector('.dv-s5-connect-gate')
       const dock = overlay.querySelector('.dev-live-dock')
@@ -460,9 +497,190 @@
       const maskReason = overlay.querySelector('.dev-live-mask-reason')
       const hint = overlay.querySelector('.dev-live-hint')
       const qualityBtn = overlay.querySelector('[data-live="quality"]')
+      const bufBtn = overlay.querySelector('[data-live="bufmode"]')
       const zoomBtn = overlay.querySelector('[data-live="zoom"]')
       const connectBtn = overlay.querySelector('[data-live="connect"]')
       const closeBtn = overlay.querySelector('[data-live="close"]')
+
+      const activeSurface = () => (canvas && !canvas.hidden ? canvas : img)
+
+      const updateHeaderStatus = () => {
+        if (!appLabel || !connected) return
+        if (usingMjpegFallback) {
+          appLabel.textContent = `${currentAppName} · 兼容模式`
+        } else if (currentFps > 0) {
+          appLabel.textContent = `${currentAppName} · ${currentFps}fps`
+        } else {
+          appLabel.textContent = currentAppName || 'H.264 已连接'
+        }
+      }
+
+      const flushDecodedQueue = () => {
+        while (decodedQueue.length) {
+          const item = decodedQueue.shift()
+          try { item?.frame?.close() } catch {}
+        }
+        clockOffsetMs = null
+      }
+
+      const parseSpsCodec = (bytes) => {
+        for (let i = 0; i + 7 < bytes.length; i++) {
+          let nalStart = -1
+          if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) {
+            nalStart = i + 3
+          } else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) {
+            nalStart = i + 4
+          }
+          if (nalStart > 0 && nalStart + 3 < bytes.length) {
+            if ((bytes[nalStart] & 0x1f) === 7) {
+              const hex = (n) => n.toString(16).padStart(2, '0')
+              return `avc1.${hex(bytes[nalStart + 1])}${hex(bytes[nalStart + 2])}${hex(bytes[nalStart + 3])}`
+            }
+          }
+        }
+        return 'avc1.42e01f'
+      }
+
+      const renderLoop = () => {
+        if (closed) return
+        rafId = requestAnimationFrame(renderLoop)
+        if (!decodedQueue.length || !ctx || !canvas) return
+
+        const now = performance.now()
+        const inBoost = now < interactionBoostUntil
+        const targetBufMs = smoothBufferMode ? (inBoost ? 105 : 220) : 75
+
+        // Render very first frame immediately so there is zero startup wait
+        if (renderedFrames === 0) {
+          const first = decodedQueue.shift()
+          if (first) {
+            if (canvas.width !== first.frame.displayWidth || canvas.height !== first.frame.displayHeight) {
+              canvas.width = first.frame.displayWidth
+              canvas.height = first.frame.displayHeight
+            }
+            ctx.drawImage(first.frame, 0, 0)
+            first.frame.close()
+            renderedFrames += 1
+            clockOffsetMs = (now - targetBufMs) - (first.tsUs / 1000)
+          }
+          return
+        }
+
+        // Prevent runaway buffer lag after backgrounding or transient stalls
+        while (decodedQueue.length > 14) {
+          const stale = decodedQueue.shift()
+          try { stale?.frame?.close() } catch {}
+          clockOffsetMs = null
+        }
+
+        if (clockOffsetMs === null) {
+          const head = decodedQueue[0]
+          clockOffsetMs = (now - targetBufMs) - (head.tsUs / 1000)
+        } else {
+          // Gently track arrival time so playback smoothly adapts to 220ms vs 80ms target buffer
+          const tail = decodedQueue[decodedQueue.length - 1]
+          const idealOffset = (now - targetBufMs) - (tail.tsUs / 1000)
+          clockOffsetMs += (idealOffset - clockOffsetMs) * 0.045
+        }
+
+        const playheadMs = now - clockOffsetMs
+        let toDraw = null
+        while (decodedQueue.length && (decodedQueue[0].tsUs / 1000) <= playheadMs) {
+          if (toDraw) {
+            try { toDraw.frame.close() } catch {}
+          }
+          toDraw = decodedQueue.shift()
+        }
+
+        if (toDraw) {
+          if (canvas.width !== toDraw.frame.displayWidth || canvas.height !== toDraw.frame.displayHeight) {
+            canvas.width = toDraw.frame.displayWidth
+            canvas.height = toDraw.frame.displayHeight
+          }
+          ctx.drawImage(toDraw.frame, 0, 0)
+          toDraw.frame.close()
+          renderedFrames += 1
+          fpsWindowCount += 1
+          if (now - fpsWindowStart >= 1000) {
+            currentFps = Math.round((fpsWindowCount * 1000) / (now - fpsWindowStart))
+            fpsWindowCount = 0
+            fpsWindowStart = now
+            updateHeaderStatus()
+          }
+        }
+      }
+
+      const ensureDecoder = (w, h, annexBBytes) => {
+        if (!supportsWebCodecs) return false
+        if (decoder && decoderConfigured && decoder.state === 'configured' && decoderW === w && decoderH === h) {
+          return true
+        }
+        try {
+          if (decoder) {
+            try { decoder.close() } catch {}
+          }
+          flushDecodedQueue()
+          const codec = parseSpsCodec(annexBBytes)
+          decoder = new window.VideoDecoder({
+            output: (frame) => {
+              if (closed) {
+                try { frame.close() } catch {}
+                return
+              }
+              decodedQueue.push({ frame, recvAt: performance.now(), tsUs: frame.timestamp })
+            },
+            error: () => {
+              decoderConfigured = false
+              waitingForKey = true
+              try { ws?.send(JSON.stringify({ type: 'idr' })) } catch {}
+            }
+          })
+          decoder.configure({
+            codec,
+            codedWidth: w,
+            codedHeight: h,
+            hardwareAcceleration: 'prefer-hardware',
+            optimizeForLatency: true
+          })
+          decoderConfigured = true
+          decoderW = w
+          decoderH = h
+          return true
+        } catch {
+          decoderConfigured = false
+          return false
+        }
+      }
+
+      const switchToMjpegFallback = () => {
+        if (closed || usingMjpegFallback || !sessionId) return
+        usingMjpegFallback = true
+        if (ws) { try { ws.close() } catch {}; ws = null }
+        if (canvas) canvas.hidden = true
+        if (img) {
+          img.hidden = false
+          img.src = `/api/devices/${encodeURIComponent(dev.id)}/live/stream?sessionId=${encodeURIComponent(sessionId)}&_t=${Date.now()}`
+        }
+        if (bufBtn) bufBtn.hidden = true
+        updateHeaderStatus()
+        if (statusTimer) clearInterval(statusTimer)
+        statusTimer = setInterval(async () => {
+          if (closed || !sessionId) return
+          try {
+            const st = await api(`/api/devices/${encodeURIComponent(dev.id)}/live/status?sessionId=${encodeURIComponent(sessionId)}`)
+            if (!st.active) {
+              if (appLabel) appLabel.textContent = '画面已断开'
+              return
+            }
+            currentAppName = humanAppName(st.activeApp)
+            updateHeaderStatus()
+            if (mask) {
+              mask.hidden = !st.blocked
+              if (st.blocked && maskReason) maskReason.textContent = st.blockedReason || '当前处于隐私保护窗口'
+            }
+          } catch {}
+        }, 1600)
+      }
 
       const spawnRipple = (clientX, clientY, isRight = false) => {
         const sr = stage.getBoundingClientRect()
@@ -476,6 +694,7 @@
 
       const sendActions = async (actions, note) => {
         if (!ctrlAllowed || !connected) return
+        interactionBoostUntil = performance.now() + 2500
         if (hint && note) hint.textContent = note
         try {
           await api(`/api/devices/${encodeURIComponent(dev.id)}/control`, 'POST', {
@@ -483,10 +702,21 @@
             reason: '实时画面远程接管',
             captureAfter: false
           })
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'idr' }))
+          }
           if (hint && note) hint.textContent = `${note} · 已完成`
         } catch (err) {
           if (hint) hint.textContent = `未执行：${err?.message || '请求失败'}`
         }
+      }
+
+      const sendStreamConfig = () => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return
+        const cfg = highQuality
+          ? { type: 'config', fps: 24, maxDim: 1280, bitrateKbps: 2600 }
+          : { type: 'config', fps: 26, maxDim: 960, bitrateKbps: 1500 }
+        try { ws.send(JSON.stringify(cfg)) } catch {}
       }
 
       const startStream = async () => {
@@ -494,10 +724,19 @@
         connecting = true
         if (connectBtn) {
           connectBtn.disabled = true
-          connectBtn.innerHTML = '<span>正在建立连接…</span>'
+          connectBtn.innerHTML = '<span>正在建立 H.264 视频通道…</span>'
         }
         if (appLabel) appLabel.textContent = '连接中…'
-        const opts = highQuality ? { fps: 5, maxDim: 1440, quality: 78 } : { fps: 7, maxDim: 1120, quality: 62 }
+
+        const useH264 = supportsWebCodecs
+        const opts = useH264
+          ? (highQuality
+              ? { codec: 'h264', fps: 24, maxDim: 1280, bitrateKbps: 2600, quality: 78 }
+              : { codec: 'h264', fps: 26, maxDim: 960, bitrateKbps: 1500, quality: 62 })
+          : (highQuality
+              ? { codec: 'mjpeg', fps: 5, maxDim: 1440, quality: 78 }
+              : { codec: 'mjpeg', fps: 7, maxDim: 1120, quality: 62 })
+
         try {
           const info = await api(`/api/devices/${encodeURIComponent(dev.id)}/live/start`, 'POST', opts)
           if (closed) {
@@ -512,31 +751,112 @@
           connected = true
           connecting = false
           if (gate) gate.hidden = true
-          if (img) {
-            img.hidden = false
-            img.src = `/api/devices/${encodeURIComponent(dev.id)}/live/stream?sessionId=${encodeURIComponent(sessionId)}&_t=${Date.now()}`
-          }
           if (dock) dock.hidden = false
           if (zoomBtn) zoomBtn.hidden = false
           if (closeBtn) closeBtn.textContent = '断开'
           if (liveDot) liveDot.classList.add('is-live')
-          if (appLabel) appLabel.textContent = humanAppName(dev.activeApp)
-          if (statusTimer) clearInterval(statusTimer)
-          statusTimer = setInterval(async () => {
-            if (closed || !sessionId) return
-            try {
-              const st = await api(`/api/devices/${encodeURIComponent(dev.id)}/live/status?sessionId=${encodeURIComponent(sessionId)}`)
-              if (!st.active) {
-                if (appLabel) appLabel.textContent = '画面已断开'
+          currentAppName = humanAppName(dev.activeApp)
+
+          if (!useH264) {
+            switchToMjpegFallback()
+            return
+          }
+
+          if (bufBtn) {
+            bufBtn.hidden = false
+            bufBtn.textContent = smoothBufferMode ? '流畅缓冲' : '低延迟'
+            bufBtn.classList.toggle('is-accent', smoothBufferMode)
+          }
+          if (canvas) canvas.hidden = false
+          if (img) img.hidden = true
+          if (!rafId) rafId = requestAnimationFrame(renderLoop)
+
+          const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+          const wsUrl = `${wsProto}//${location.host}/api/devices/${encodeURIComponent(dev.id)}/live/ws?sessionId=${encodeURIComponent(sessionId)}`
+          ws = new WebSocket(wsUrl)
+          ws.binaryType = 'arraybuffer'
+
+          // If remote desktop is older (< v0.2.2) and sends no H.264 frames within 3.2s, auto-fallback to MJPEG
+          clearTimeout(fallbackTimer)
+          fallbackTimer = setTimeout(() => {
+            if (!closed && !gotFirstH264 && !usingMjpegFallback) {
+              switchToMjpegFallback()
+            }
+          }, 3400)
+
+          ws.onopen = () => {
+            if (closed) return
+            try { ws.send(JSON.stringify({ type: 'idr' })) } catch {}
+            pingTimer = setInterval(() => {
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                try { ws.send(JSON.stringify({ type: 'ping' })) } catch {}
+              }
+            }, 8000)
+          }
+
+          ws.onmessage = (ev) => {
+            if (closed) return
+            if (typeof ev.data === 'string') {
+              try {
+                const msg = JSON.parse(ev.data)
+                if (msg.type === 'meta') {
+                  currentAppName = humanAppName(msg.activeApp)
+                  updateHeaderStatus()
+                  if (mask) {
+                    mask.hidden = !msg.blocked
+                    if (msg.blocked && maskReason) maskReason.textContent = msg.blockedReason || '当前处于隐私保护窗口'
+                  }
+                } else if (msg.type === 'ended') {
+                  if (appLabel) appLabel.textContent = '画面已断开'
+                }
+              } catch {}
+              return
+            }
+            const buf = new Uint8Array(ev.data)
+            if (buf.byteLength <= 14 || buf[0] !== 0x01) return
+            const isKey = (buf[1] & 0x01) !== 0
+            const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+            const w = dv.getUint16(2, false)
+            const h = dv.getUint16(4, false)
+            const tsHi = dv.getUint32(6, false)
+            const tsLo = dv.getUint32(10, false)
+            const tsUs = tsHi * 4294967296 + tsLo
+            const payload = buf.subarray(14)
+
+            if (!gotFirstH264) {
+              gotFirstH264 = true
+              clearTimeout(fallbackTimer)
+              updateHeaderStatus()
+            }
+            if (waitingForKey && !isKey) return
+            if (isKey) {
+              if (!ensureDecoder(w, h, payload)) {
+                switchToMjpegFallback()
                 return
               }
-              if (appLabel) appLabel.textContent = humanAppName(st.activeApp)
-              if (mask) {
-                mask.hidden = !st.blocked
-                if (st.blocked && maskReason) maskReason.textContent = st.blockedReason || '当前处于隐私保护窗口'
-              }
-            } catch {}
-          }, 1600)
+              waitingForKey = false
+            }
+            if (!decoder || decoder.state !== 'configured') return
+            try {
+              decoder.decode(new window.EncodedVideoChunk({
+                type: isKey ? 'key' : 'delta',
+                timestamp: tsUs,
+                data: payload
+              }))
+            } catch {
+              waitingForKey = true
+              try { ws?.send(JSON.stringify({ type: 'idr' })) } catch {}
+            }
+          }
+
+          ws.onclose = () => {
+            if (!closed && !usingMjpegFallback && appLabel) {
+              appLabel.textContent = '连接已断开'
+            }
+          }
+          ws.onerror = () => {
+            if (!closed && !gotFirstH264) switchToMjpegFallback()
+          }
         } catch (err) {
           connecting = false
           if (connectBtn) {
@@ -550,7 +870,13 @@
       const cleanup = async () => {
         if (closed) return
         closed = true
+        if (rafId) cancelAnimationFrame(rafId)
         if (statusTimer) clearInterval(statusTimer)
+        if (pingTimer) clearInterval(pingTimer)
+        clearTimeout(fallbackTimer)
+        if (ws) { try { ws.close() } catch {}; ws = null }
+        flushDecodedQueue()
+        if (decoder) { try { decoder.close() } catch {}; decoder = null }
         if (img) img.src = ''
         overlay.remove()
         if (sessionId) {
@@ -567,8 +893,10 @@
       }
       window.addEventListener('keydown', onEsc)
 
-      const imgNorm = (clientX, clientY) => {
-        const rect = img.getBoundingClientRect()
+      const surfaceNorm = (clientX, clientY) => {
+        const el = activeSurface()
+        if (!el) return null
+        const rect = el.getBoundingClientRect()
         if (!rect.width || !rect.height) return null
         return {
           x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
@@ -576,44 +904,65 @@
         }
       }
 
-      img.addEventListener('pointerdown', (e) => {
-        if (!ctrlAllowed || !connected || e.button === 2) return
-        longPressFired = false
-        clearTimeout(pressTimer)
-        const cx = e.clientX
-        const cy = e.clientY
-        pressTimer = setTimeout(() => {
-          longPressFired = true
-          const p = imgNorm(cx, cy)
+      const bindPointer = (el) => {
+        if (!el) return
+        el.addEventListener('pointerdown', (e) => {
+          if (!ctrlAllowed || !connected || e.button === 2) return
+          longPressFired = false
+          clearTimeout(pressTimer)
+          const cx = e.clientX
+          const cy = e.clientY
+          pressTimer = setTimeout(() => {
+            longPressFired = true
+            const p = surfaceNorm(cx, cy)
+            if (!p) return
+            spawnRipple(cx, cy, true)
+            void sendActions([{ type: 'click', x: p.x, y: p.y, button: 'right' }], '右键点击')
+          }, 520)
+        })
+        const cancelPress = () => clearTimeout(pressTimer)
+        el.addEventListener('pointermove', cancelPress)
+        el.addEventListener('pointercancel', cancelPress)
+        el.addEventListener('pointerup', (e) => {
+          clearTimeout(pressTimer)
+          if (!ctrlAllowed || !connected || e.button === 2 || longPressFired) return
+          const p = surfaceNorm(e.clientX, e.clientY)
           if (!p) return
-          spawnRipple(cx, cy, true)
+          const now = Date.now()
+          const isDouble = now - lastTapAt < 340
+          lastTapAt = isDouble ? 0 : now
+          spawnRipple(e.clientX, e.clientY, false)
+          void sendActions(
+            [{ type: isDouble ? 'double_click' : 'click', x: p.x, y: p.y, button: 'left' }],
+            isDouble ? '双击画面' : '点击画面'
+          )
+        })
+        el.addEventListener('contextmenu', (e) => {
+          e.preventDefault()
+          if (!ctrlAllowed || !connected) return
+          const p = surfaceNorm(e.clientX, e.clientY)
+          if (!p) return
+          spawnRipple(e.clientX, e.clientY, true)
           void sendActions([{ type: 'click', x: p.x, y: p.y, button: 'right' }], '右键点击')
-        }, 520)
+        })
+      }
+      bindPointer(canvas)
+      bindPointer(img)
+
+      overlay.querySelectorAll('[data-gate-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          smoothBufferMode = btn.dataset.gateMode === 'smooth'
+          overlay.querySelectorAll('[data-gate-mode]').forEach((b) => {
+            b.classList.toggle('is-active', b === btn)
+          })
+        })
       })
-      const cancelPress = () => clearTimeout(pressTimer)
-      img.addEventListener('pointermove', cancelPress)
-      img.addEventListener('pointercancel', cancelPress)
-      img.addEventListener('pointerup', (e) => {
-        clearTimeout(pressTimer)
-        if (!ctrlAllowed || !connected || e.button === 2 || longPressFired) return
-        const p = imgNorm(e.clientX, e.clientY)
-        if (!p) return
-        const now = Date.now()
-        const isDouble = now - lastTapAt < 340
-        lastTapAt = isDouble ? 0 : now
-        spawnRipple(e.clientX, e.clientY, false)
-        void sendActions(
-          [{ type: isDouble ? 'double_click' : 'click', x: p.x, y: p.y, button: 'left' }],
-          isDouble ? '双击画面' : '点击画面'
-        )
-      })
-      img.addEventListener('contextmenu', (e) => {
-        e.preventDefault()
-        if (!ctrlAllowed || !connected) return
-        const p = imgNorm(e.clientX, e.clientY)
-        if (!p) return
-        spawnRipple(e.clientX, e.clientY, true)
-        void sendActions([{ type: 'click', x: p.x, y: p.y, button: 'right' }], '右键点击')
+
+      bufBtn?.addEventListener('click', () => {
+        smoothBufferMode = !smoothBufferMode
+        bufBtn.textContent = smoothBufferMode ? '流畅缓冲' : '低延迟'
+        bufBtn.classList.toggle('is-accent', smoothBufferMode)
+        clockOffsetMs = null
       })
 
       connectBtn?.addEventListener('click', () => void startStream())
@@ -621,14 +970,20 @@
       zoomBtn?.addEventListener('click', () => {
         zoomed = !zoomed
         stage.classList.toggle('is-zoomed', zoomed)
-        zoomBtn.textContent = zoomed ? '还原 1×' : '放大 2×'
+        zoomBtn.textContent = zoomed ? '1×' : '2×'
         zoomBtn.classList.toggle('is-accent', zoomed)
       })
       qualityBtn?.addEventListener('click', () => {
         highQuality = !highQuality
-        qualityBtn.textContent = highQuality ? '高清' : '流畅'
+        qualityBtn.textContent = highQuality ? '高清' : '标清'
         qualityBtn.classList.toggle('is-accent', highQuality)
-        if (connected) void startStream()
+        if (connected) {
+          if (ws && ws.readyState === WebSocket.OPEN && !usingMjpegFallback) {
+            sendStreamConfig()
+          } else {
+            void startStream()
+          }
+        }
       })
 
       const typeForm = overlay.querySelector('.dev-live-type-form')

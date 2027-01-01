@@ -6,6 +6,7 @@
     "start": "node server.cjs"
   },
   "dependencies": {
-    "fastify": "5.12.8"
+    "fastify": "5.12.8",
+    "ws": "^8.23.4"
   }
 }

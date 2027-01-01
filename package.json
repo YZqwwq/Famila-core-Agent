@@ -91,10 +91,12 @@
     "typeorm": "0.3.28",
     "undici": "7.30.0",
     "wink-bm25-text-search": "3.1.2",
+    "ws": "^8.23.4",
     "zod": "4.1.13"
   },
   "devDependencies": {
     "@types/node": "22.19.0",
+    "@types/ws": "^8.18.2",
     "esbuild": "0.25.12",
     "playwright-core": "1.66.0",
     "sql.js": "1.13.0",
