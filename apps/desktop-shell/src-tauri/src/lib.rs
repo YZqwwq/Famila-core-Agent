@@ -517,6 +517,32 @@ fn reload_main_window(app: &AppHandle) {
     }
 }
 
+pub(crate) fn trigger_update_check_silent(app: &AppHandle, show_native_notice: bool) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(info) = check_update_inner(&handle).await {
+            if info.available {
+                let ver = info.version.clone();
+                let notes = info.notes.clone();
+                let _ = handle.emit("famila-update-available", info);
+                if show_native_notice {
+                    let body = if notes.trim().is_empty() {
+                        format!("新版本 v{ver} 已发布，点击 Famila 左下角即可一键升级。")
+                    } else {
+                        format!("v{ver}：{notes}（点击 Famila 左下角一键升级）")
+                    };
+                    let _ = handle
+                        .notification()
+                        .builder()
+                        .title(format!("发现 Famila 新版本 v{ver}"))
+                        .body(body)
+                        .show();
+                }
+            }
+        }
+    });
+}
+
 fn trigger_update_check(app: &AppHandle) {
     show_and_focus_main(app);
     let handle = app.clone();
@@ -1201,6 +1227,13 @@ pub fn run() {
             let _ = app
                 .global_shortcut()
                 .register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS));
+
+            // Quietly check for a desktop update once on startup (no pop-up unless an update exists).
+            let startup_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                trigger_update_check_silent(&startup_handle, true);
+            });
 
             Ok(())
         })

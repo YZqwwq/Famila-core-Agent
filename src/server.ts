@@ -243,16 +243,21 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).revokeDevice(req.params.id)
   })
-  app.post<{ Params: { id: string }; Body: { actions?: unknown[]; reason?: string; captureAfter?: boolean } }>('/api/devices/:id/control', async (req, res) => {
+  app.post<{ Body?: { platform?: string; version?: string; notes?: string } }>('/api/devices/notify-update', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).notifyDesktopUpdate(req.body ?? {})
+  })
+  app.post<{ Params: { id: string }; Body: { actions?: unknown[]; reason?: string; captureAfter?: boolean; monitorIndex?: number } }>('/api/devices/:id/control', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     const hub = await remoteDevicesFor(req)
     return hub.requestDesktopControl(req.params.id, req.body?.actions ?? [], {
       reason: typeof req.body?.reason === 'string' ? req.body.reason : '远端设备页接管操作',
       captureAfter: req.body?.captureAfter === true,
-      auditLog: req.body?.captureAfter === true
+      auditLog: req.body?.captureAfter === true,
+      monitorIndex: typeof req.body?.monitorIndex === 'number' ? req.body.monitorIndex : 0
     })
   })
-  app.post<{ Params: { id: string }; Body?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number } }>('/api/devices/:id/live/start', async (req, res) => {
+  app.post<{ Params: { id: string }; Body?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number; monitorIndex?: number } }>('/api/devices/:id/live/start', async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     return (await remoteDevicesFor(req)).startLiveSession(req.params.id, req.body ?? {})
   })

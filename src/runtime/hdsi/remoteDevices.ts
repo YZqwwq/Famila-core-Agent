@@ -191,6 +191,7 @@ export type DevicePollCommand =
       reason: string
       actions: DesktopControlAction[]
       captureAfter: boolean
+      monitorIndex?: number
       createdAt: number
     }
   | {
@@ -202,12 +203,20 @@ export type DevicePollCommand =
       quality: number
       codec?: 'h264' | 'mjpeg'
       bitrateKbps?: number
+      monitorIndex?: number
       createdAt: number
     }
   | {
       command: 'live_stop'
       requestId: string
       sessionId: string
+      createdAt: number
+    }
+  | {
+      command: 'check_update'
+      requestId: string
+      version?: string
+      notes?: string
       createdAt: number
     }
 
@@ -1852,7 +1861,7 @@ export class RemoteDeviceHub {
   async requestDesktopControl(
     deviceQuery: string | undefined,
     rawActions: unknown,
-    options?: { reason?: string; captureAfter?: boolean; signal?: AbortSignal; auditLog?: boolean }
+    options?: { reason?: string; captureAfter?: boolean; signal?: AbortSignal; auditLog?: boolean; monitorIndex?: number }
   ): Promise<RemoteDesktopControlResult> {
     if (!this.owner) {
       return { ok: false, status: 'disabled', message: '远端桌面操控仅对主人开放。' }
@@ -1938,12 +1947,14 @@ export class RemoteDeviceHub {
       })
       options?.signal?.addEventListener('abort', onAbort, { once: true })
 
+      const monitorIndex = Number.isFinite(options?.monitorIndex) ? Math.max(0, Math.min(7, Math.round(Number(options?.monitorIndex)))) : 0
       this.enqueueCommand(dev.id, {
         command: 'desktop_control',
         requestId,
         reason: cleanReason,
         actions,
         captureAfter,
+        monitorIndex,
         createdAt: Date.now()
       })
     })
@@ -2018,9 +2029,36 @@ export class RemoteDeviceHub {
     }, LIVE_SESSION_IDLE_MS)
   }
 
+  async notifyDesktopUpdate(opts?: {
+    platform?: string
+    version?: string
+    notes?: string
+  }): Promise<{ ok: true; notified: number; devices: string[] }> {
+    if (!this.owner) throw Object.assign(new Error('仅主人可推送桌面更新通知'), { statusCode: 403 })
+    const filterPlatform = String(opts?.platform || '').trim().toLowerCase()
+    const version = clip(opts?.version ?? '', 32)
+    const notes = clip(opts?.notes ?? '', 200)
+    const devices = await this.listDevices()
+    const notified: string[] = []
+    for (const dev of devices) {
+      if (!dev.online) continue
+      if (filterPlatform && !String(dev.platform || '').toLowerCase().includes(filterPlatform)) continue
+      if (version && dev.appVersion === version) continue
+      this.enqueueCommand(dev.id, {
+        command: 'check_update',
+        requestId: `upd_${randomBytes(6).toString('hex')}`,
+        version,
+        notes,
+        createdAt: Date.now()
+      })
+      notified.push(dev.id)
+    }
+    return { ok: true, notified: notified.length, devices: notified }
+  }
+
   async startLiveSession(
     deviceId: string,
-    opts?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number }
+    opts?: { fps?: number; maxDim?: number; quality?: number; codec?: string; bitrateKbps?: number; monitorIndex?: number }
   ): Promise<LiveSessionInfo> {
     if (!this.owner) throw Object.assign(new Error('实时画面仅对主人开放'), { statusCode: 403 })
     if (!DEVICE_ID_RE.test(deviceId)) throw Object.assign(new Error('设备编号无效'), { statusCode: 400 })
@@ -2083,6 +2121,7 @@ export class RemoteDeviceHub {
       quality,
       codec,
       bitrateKbps,
+      monitorIndex: Number.isFinite(opts?.monitorIndex) ? Math.max(0, Math.min(7, Math.round(Number(opts?.monitorIndex)))) : 0,
       createdAt: now
     })
 
@@ -2207,6 +2246,16 @@ export class RemoteDeviceHub {
               activeWindowTitle,
               updatedAt: Date.now()
             }
+            const monitorIndex = Number.isFinite(msg.monitorIndex) ? Math.max(0, Math.min(7, Math.round(Number(msg.monitorIndex)))) : 0
+            const monitors = Array.isArray(msg.monitors)
+              ? msg.monitors.slice(0, 8).map((m: any, idx: number) => ({
+                  index: Number.isFinite(m?.index) ? Number(m.index) : idx,
+                  name: clip(m?.name ?? `屏 ${idx + 1}`, 24),
+                  width: Number(m?.width ?? 0) || 0,
+                  height: Number(m?.height ?? 0) || 0,
+                  primary: Boolean(m?.primary)
+                }))
+              : []
             const cleanJson = JSON.stringify({
               type: 'meta',
               codec: sess.codec,
@@ -2215,7 +2264,9 @@ export class RemoteDeviceHub {
               activeApp,
               activeWindowTitle,
               width,
-              height
+              height,
+              monitorIndex,
+              monitors
             })
             sess.lastMetaJson = cleanJson
             for (const viewer of sess.wsViewers) {
@@ -2278,7 +2329,8 @@ export class RemoteDeviceHub {
             const fps = msg.fps !== undefined ? Math.max(5, Math.min(30, Math.round(Number(msg.fps)))) : undefined
             const maxDim = msg.maxDim !== undefined ? Math.max(640, Math.min(1600, Math.round(Number(msg.maxDim)))) : undefined
             const bitrateKbps = msg.bitrateKbps !== undefined ? Math.max(500, Math.min(6000, Math.round(Number(msg.bitrateKbps)))) : undefined
-            sess.wsProducer?.sendText(JSON.stringify({ type: 'config', fps, maxDim, bitrateKbps }))
+            const monitorIndex = msg.monitorIndex !== undefined ? Math.max(0, Math.min(7, Math.round(Number(msg.monitorIndex)))) : undefined
+            sess.wsProducer?.sendText(JSON.stringify({ type: 'config', fps, maxDim, bitrateKbps, monitorIndex }))
           }
         } catch {}
       },

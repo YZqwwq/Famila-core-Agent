@@ -945,7 +945,18 @@ test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJ
     fakeIdr.writeUInt16BE(540, 4)
     fakeIdr.writeBigUInt64BE(1000n, 6)
     Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f]).copy(fakeIdr, 14)
-    producerWs.send(JSON.stringify({ type: 'meta', activeApp: 'Antigravity', blocked: false, width: 960, height: 540 }))
+    producerWs.send(JSON.stringify({
+      type: 'meta',
+      activeApp: 'Antigravity',
+      blocked: false,
+      width: 960,
+      height: 540,
+      monitorIndex: 0,
+      monitors: [
+        { index: 0, name: '主显示器', width: 2560, height: 1440, primary: true },
+        { index: 1, name: '副显示器', width: 1920, height: 1080, primary: false }
+      ]
+    }))
     producerWs.send(fakeIdr, { binary: true })
     await new Promise((r) => setTimeout(r, 60))
 
@@ -969,9 +980,16 @@ test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJ
     })
     assert.equal(viewerBin.length >= 1, true)
     assert.equal(Buffer.compare(viewerBin[0], fakeIdr), 0)
-    assert.equal(viewerTxt.some((m) => m.type === 'meta' && m.activeApp === 'Antigravity'), true)
-    await new Promise((r) => setTimeout(r, 50))
+    const metaMsg = viewerTxt.find((m) => m.type === 'meta' && m.activeApp === 'Antigravity')
+    assert.ok(metaMsg, 'expected meta message with activeApp')
+    assert.equal(metaMsg.monitorIndex, 0)
+    assert.equal(metaMsg.monitors?.length, 2)
+
+    // Viewer switches to monitor 1 via WS config -> producer receives monitorIndex: 1
+    viewerWs.send(JSON.stringify({ type: 'config', monitorIndex: 1 }))
+    await new Promise((r) => setTimeout(r, 60))
     assert.equal(idrCmds.some((m) => m.type === 'idr'), true)
+    assert.equal(idrCmds.some((m) => m.type === 'config' && m.monitorIndex === 1), true)
 
     viewerWs.close()
     producerWs.close()
@@ -980,6 +998,32 @@ test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJ
       headers: { ...ownerHeaders, 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: h264Info.sessionId })
     })
+
+    // Drain any queued live_start / live_stop commands before testing push update
+    for (let i = 0; i < 4; i++) {
+      const drained = await (await fetch(`${baseUrl}/api/devices/poll?allow=1&control=1&waitMs=20`, { headers: devHeaders })).json()
+      if (!drained.command) break
+    }
+
+    // 3c. Server push update notification wakes alive polling device with check_update command
+    const updatePollPromise = fetch(
+      `${baseUrl}/api/devices/poll?allow=1&control=1&waitMs=4000`,
+      { headers: devHeaders }
+    ).then((r) => r.json())
+    await new Promise((r) => setTimeout(r, 80))
+    const notifyRes = await fetch(`${baseUrl}/api/devices/notify-update`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ platform: 'windows', version: '0.2.5', notes: '双屏与推送更新' })
+    })
+    assert.equal(notifyRes.status, 200)
+    const notifyBody = await notifyRes.json()
+    assert.equal(notifyBody.ok, true)
+    assert.equal(notifyBody.notified, 1)
+    const updatePoll = await updatePollPromise
+    assert.equal(updatePoll.ok, true)
+    assert.equal(updatePoll.command?.command, 'check_update')
+    assert.equal(updatePoll.command?.version, '0.2.5')
 
     // 4. Self-awakening NEVER sees operate_device_desktop
     observedModelBodies.length = 0

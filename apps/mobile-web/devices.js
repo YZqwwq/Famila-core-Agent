@@ -345,6 +345,8 @@
 
       let highQuality = false
       let smoothBufferMode = true // true = 220ms smooth cushion, false = 80ms low-latency control
+      let monitors = []
+      let monitorIndex = 0
       let zoomed = false
       let drawerMode = ''
       let sessionId = ''
@@ -387,6 +389,7 @@
             <span class="dev-live-app">${online ? '未连接' : '离线'}</span>
           </div>
           <div class="dev-live-bar-acts">
+            <button type="button" class="dev-live-btn" data-live="monitor" hidden>屏 1/2</button>
             <button type="button" class="dev-live-btn" data-live="bufmode" hidden>流畅缓冲</button>
             <button type="button" class="dev-live-btn" data-live="zoom" hidden>2×</button>
             <button type="button" class="dev-live-btn" data-live="quality">标清</button>
@@ -497,8 +500,21 @@
       const maskReason = overlay.querySelector('.dev-live-mask-reason')
       const hint = overlay.querySelector('.dev-live-hint')
       const qualityBtn = overlay.querySelector('[data-live="quality"]')
+      const monBtn = overlay.querySelector('[data-live="monitor"]')
       const bufBtn = overlay.querySelector('[data-live="bufmode"]')
       const zoomBtn = overlay.querySelector('[data-live="zoom"]')
+
+      const syncMonitorBtn = () => {
+        if (!monBtn) return
+        if (monitors.length > 1 && connected && !usingMjpegFallback) {
+          monBtn.hidden = false
+          const cur = monitors[monitorIndex]
+          monBtn.textContent = cur ? `屏 ${monitorIndex + 1}/${monitors.length}` : `屏 ${monitorIndex + 1}`
+          monBtn.title = cur ? `${cur.name} (${cur.width}×${cur.height}) · 点此切换屏幕` : '切换显示器'
+        } else {
+          monBtn.hidden = true
+        }
+      }
       const connectBtn = overlay.querySelector('[data-live="connect"]')
       const closeBtn = overlay.querySelector('[data-live="close"]')
 
@@ -700,7 +716,8 @@
           await api(`/api/devices/${encodeURIComponent(dev.id)}/control`, 'POST', {
             actions,
             reason: '实时画面远程接管',
-            captureAfter: false
+            captureAfter: false,
+            monitorIndex
           })
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'idr' }))
@@ -714,8 +731,8 @@
       const sendStreamConfig = () => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return
         const cfg = highQuality
-          ? { type: 'config', fps: 25, maxDim: 1280, bitrateKbps: 2400 }
-          : { type: 'config', fps: 30, maxDim: 960, bitrateKbps: 1600 }
+          ? { type: 'config', fps: 25, maxDim: 1280, bitrateKbps: 2400, monitorIndex }
+          : { type: 'config', fps: 30, maxDim: 960, bitrateKbps: 1600, monitorIndex }
         try { ws.send(JSON.stringify(cfg)) } catch {}
       }
 
@@ -801,6 +818,13 @@
                 const msg = JSON.parse(ev.data)
                 if (msg.type === 'meta') {
                   currentAppName = humanAppName(msg.activeApp)
+                  if (Array.isArray(msg.monitors) && msg.monitors.length) {
+                    monitors = msg.monitors
+                    if (Number.isFinite(msg.monitorIndex)) {
+                      monitorIndex = Math.max(0, Math.min(monitors.length - 1, Number(msg.monitorIndex)))
+                    }
+                    syncMonitorBtn()
+                  }
                   updateHeaderStatus()
                   if (mask) {
                     mask.hidden = !msg.blocked
@@ -956,6 +980,18 @@
             b.classList.toggle('is-active', b === btn)
           })
         })
+      })
+
+      monBtn?.addEventListener('click', () => {
+        if (monitors.length < 2) return
+        monitorIndex = (monitorIndex + 1) % monitors.length
+        syncMonitorBtn()
+        clockOffsetMs = null
+        sendStreamConfig()
+        if (hint) {
+          const cur = monitors[monitorIndex]
+          hint.textContent = cur ? `已切换到 ${cur.name}（${cur.width}×${cur.height}）` : `已切换到屏幕 ${monitorIndex + 1}`
+        }
       })
 
       bufBtn?.addEventListener('click', () => {

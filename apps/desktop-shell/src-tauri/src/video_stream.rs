@@ -1,3 +1,4 @@
+use crate::desktop_control::enumerate_monitors;
 use crate::remote_screen::{matches_blacklist, RemoteScreenManager};
 use crate::{query_frontmost_window_os, ActiveWindowInfo, TRUSTED_ORIGIN};
 use futures_util::{SinkExt, StreamExt};
@@ -28,6 +29,8 @@ struct ServerControlMsg {
     max_dim: Option<u32>,
     #[serde(default)]
     bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    monitor_index: Option<u32>,
 }
 
 struct EncodedPacket {
@@ -114,12 +117,10 @@ impl FastScreenCapturer {
         self.src_h = 0;
     }
 
-    fn capture_i420(&mut self, max_dim: u32) -> Result<(usize, usize), String> {
+    fn capture_i420(&mut self, monitor_index: usize, max_dim: u32) -> Result<(usize, usize), String> {
         use std::ffi::c_void;
         use std::ptr;
 
-        const SM_CXSCREEN: i32 = 0;
-        const SM_CYSCREEN: i32 = 1;
         const SRCCOPY: u32 = 0x00CC0020;
         const CAPTUREBLT: u32 = 0x40000000;
         const BI_RGB: u32 = 0;
@@ -146,7 +147,6 @@ impl FastScreenCapturer {
         }
         #[link(name = "user32")]
         extern "system" {
-            fn GetSystemMetrics(n_index: i32) -> i32;
             fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         }
         #[link(name = "gdi32")]
@@ -176,8 +176,12 @@ impl FastScreenCapturer {
             ) -> i32;
         }
 
-        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let monitors = enumerate_monitors();
+        let mon = monitors
+            .get(monitor_index)
+            .or_else(|| monitors.first())
+            .ok_or_else(|| "无法获取屏幕尺寸".to_string())?;
+        let (mon_left, mon_top, w, h) = (mon.left, mon.top, mon.width, mon.height);
         if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
             return Err("无法获取屏幕尺寸".to_string());
         }
@@ -213,7 +217,7 @@ impl FastScreenCapturer {
             }
         }
 
-        let ok = unsafe { BitBlt(self.hdc_mem, 0, 0, w, h, self.hdc_screen, 0, 0, SRCCOPY | CAPTUREBLT) };
+        let ok = unsafe { BitBlt(self.hdc_mem, 0, 0, w, h, self.hdc_screen, mon_left, mon_top, SRCCOPY | CAPTUREBLT) };
         if ok == 0 {
             self.release_gdi();
             return Err("BitBlt 失败（可能处于锁屏或 UAC 桌面）".to_string());
@@ -337,7 +341,7 @@ impl FastScreenCapturer {
     fn new() -> Self {
         Self { y: Vec::new(), u: Vec::new(), v: Vec::new() }
     }
-    fn capture_i420(&mut self, _max_dim: u32) -> Result<(usize, usize), String> {
+    fn capture_i420(&mut self, _monitor_index: usize, _max_dim: u32) -> Result<(usize, usize), String> {
         Err("H.264 实时推流当前优先在 Windows 桌面端启用".to_string())
     }
 }
@@ -575,6 +579,7 @@ pub(crate) async fn run_h264_ws_session(
     init_fps: u32,
     init_max_dim: u32,
     init_bitrate_kbps: u32,
+    init_monitor_index: u32,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let ws_origin = if TRUSTED_ORIGIN.starts_with("https://") {
@@ -649,6 +654,7 @@ pub(crate) async fn run_h264_ws_session(
     let target_fps = Arc::new(AtomicU32::new(init_fps.clamp(5, 30)));
     let target_max_dim = Arc::new(AtomicU32::new(init_max_dim.clamp(640, 1600)));
     let target_bitrate = Arc::new(AtomicU32::new(init_bitrate_kbps.clamp(500, 6000)));
+    let target_monitor = Arc::new(AtomicU32::new(init_monitor_index));
     let reconfig_flag = Arc::new(AtomicBool::new(false));
 
     let (out_tx, mut out_rx) = mpsc::channel::<OutboundEvent>(24);
@@ -659,6 +665,7 @@ pub(crate) async fn run_h264_ws_session(
     let cap_fps = Arc::clone(&target_fps);
     let cap_dim = Arc::clone(&target_max_dim);
     let cap_br = Arc::clone(&target_bitrate);
+    let cap_mon = Arc::clone(&target_monitor);
     let cap_reconf = Arc::clone(&reconfig_flag);
     let cap_mgr = Arc::clone(&manager);
 
@@ -668,6 +675,7 @@ pub(crate) async fn run_h264_ws_session(
         let mut capturer = FastScreenCapturer::new();
         let mut cur_fps = cap_fps.load(Ordering::Relaxed);
         let mut cur_br = cap_br.load(Ordering::Relaxed);
+        let mut cur_mon = cap_mon.load(Ordering::Relaxed) as usize;
         let mut encoder = match build_h264_encoder(cur_fps, cur_br) {
             Ok(e) => e,
             Err(_) => return,
@@ -677,6 +685,7 @@ pub(crate) async fn run_h264_ws_session(
         let mut last_meta_at = Instant::now() - Duration::from_secs(10);
         let mut last_app = String::new();
         let mut last_blocked = false;
+        let mut last_mon_count: usize = 0;
         let mut frame_index: u64 = 0;
         let mut need_idr_after_drop = false;
 
@@ -685,7 +694,14 @@ pub(crate) async fn run_h264_ws_session(
             let fps_now = cap_fps.load(Ordering::Relaxed).clamp(5, 30);
             let dim_now = cap_dim.load(Ordering::Relaxed).clamp(640, 1600);
             let br_now = cap_br.load(Ordering::Relaxed).clamp(500, 6000);
+            let mon_now = cap_mon.load(Ordering::Relaxed) as usize;
             let frame_period = Duration::from_micros(1_000_000 / (fps_now as u64));
+
+            if mon_now != cur_mon {
+                cur_mon = mon_now;
+                cap_idr.store(true, Ordering::Relaxed);
+                last_meta_at = Instant::now() - Duration::from_secs(10);
+            }
 
             if cap_reconf.swap(false, Ordering::Relaxed) || fps_now != cur_fps || br_now != cur_br {
                 if let Ok(next_enc) = build_h264_encoder(fps_now, br_now) {
@@ -696,7 +712,7 @@ pub(crate) async fn run_h264_ws_session(
                 }
             }
 
-            // Check frontmost app & privacy blacklist every ~4 frames (~150ms) to avoid Win32 overhead
+            // Check frontmost app, monitor list & privacy blacklist every ~4 frames (~150ms)
             let check_meta = frame_index % 4 == 0 || last_meta_at.elapsed() >= Duration::from_millis(600);
             if check_meta {
                 let front: ActiveWindowInfo = query_frontmost_window_os().unwrap_or_default();
@@ -704,14 +720,34 @@ pub(crate) async fn run_h264_ws_session(
                 let blocked_match = matches_blacklist(&front.app_name, &front.window_title, &privacy);
                 let is_blocked = blocked_match.is_some();
                 let app_clean: String = front.app_name.chars().take(60).collect();
+                let monitors = enumerate_monitors();
+                let mon_count = monitors.len();
 
-                if is_blocked != last_blocked || app_clean != last_app || last_meta_at.elapsed() >= Duration::from_millis(1600) {
+                if is_blocked != last_blocked
+                    || app_clean != last_app
+                    || mon_count != last_mon_count
+                    || last_meta_at.elapsed() >= Duration::from_millis(1600)
+                {
                     if last_blocked && !is_blocked {
                         cap_idr.store(true, Ordering::Relaxed);
                     }
                     last_blocked = is_blocked;
                     last_app = app_clean.clone();
+                    last_mon_count = mon_count;
                     last_meta_at = Instant::now();
+                    let mon_idx = if mon_count > 0 { cur_mon.min(mon_count - 1) } else { 0 };
+                    let mon_summary: Vec<serde_json::Value> = monitors
+                        .iter()
+                        .map(|m| {
+                            serde_json::json!({
+                                "index": m.index,
+                                "name": m.name,
+                                "width": m.width,
+                                "height": m.height,
+                                "primary": m.primary
+                            })
+                        })
+                        .collect();
                     let meta_json = serde_json::json!({
                         "type": "meta",
                         "blocked": is_blocked,
@@ -719,7 +755,9 @@ pub(crate) async fn run_h264_ws_session(
                         "activeApp": if is_blocked { "隐私保护中" } else { app_clean.as_str() },
                         "activeWindowTitle": if is_blocked { "" } else { front.window_title.as_str() },
                         "width": last_w,
-                        "height": last_h
+                        "height": last_h,
+                        "monitorIndex": mon_idx,
+                        "monitors": mon_summary
                     })
                     .to_string();
                     let _ = out_tx.try_send(OutboundEvent::Meta(MetaPacket { json: meta_json }));
@@ -733,7 +771,7 @@ pub(crate) async fn run_h264_ws_session(
                 continue;
             }
 
-            match capturer.capture_i420(dim_now) {
+            match capturer.capture_i420(cur_mon, dim_now) {
                 Ok((w, h)) => {
                     if w != last_w || h != last_h {
                         last_w = w;
@@ -817,6 +855,7 @@ pub(crate) async fn run_h264_ws_session(
                                     if let Some(f) = cmd.fps { target_fps.store(f.clamp(5, 30), Ordering::Relaxed); }
                                     if let Some(d) = cmd.max_dim { target_max_dim.store(d.clamp(640, 1600), Ordering::Relaxed); }
                                     if let Some(b) = cmd.bitrate_kbps { target_bitrate.store(b.clamp(500, 6000), Ordering::Relaxed); }
+                                    if let Some(m) = cmd.monitor_index { target_monitor.store(m.min(7), Ordering::Relaxed); }
                                     reconfig_flag.store(true, Ordering::Relaxed);
                                 }
                                 _ => {}

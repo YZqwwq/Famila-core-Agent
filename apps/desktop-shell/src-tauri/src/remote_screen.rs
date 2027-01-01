@@ -11,7 +11,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{oneshot, Notify};
 
-use crate::desktop_control::{capture_screen_fast_jpeg, execute_control_actions, DesktopControlAction};
+use crate::desktop_control::{
+    capture_monitor_fast_jpeg, capture_screen_fast_jpeg, execute_control_actions, DesktopControlAction,
+};
 use crate::local_codex::{
     handle_codex_cancel, handle_codex_read_session, post_codex_sync, spawn_codex_run, LocalCodexManager,
 };
@@ -134,6 +136,8 @@ pub(crate) struct PollCommand {
     pub codec: String,
     #[serde(default)]
     pub bitrate_kbps: u32,
+    #[serde(default)]
+    pub monitor_index: usize,
 }
 
 #[derive(Deserialize)]
@@ -689,6 +693,9 @@ pub fn spawn_remote_screen_worker(
                                 "live_stop" => {
                                     manager.stop_live_stream(Some(&cmd.session_id));
                                 }
+                                "check_update" => {
+                                    crate::trigger_update_check_silent(&app, true);
+                                }
                                 _ => {}
                             }
                         }
@@ -891,7 +898,8 @@ async fn handle_desktop_control_command(
             }
 
             let actions = cmd.actions;
-            let exec_res = tokio::task::spawn_blocking(move || execute_control_actions(&actions)).await;
+            let mon_idx = cmd.monitor_index;
+            let exec_res = tokio::task::spawn_blocking(move || execute_control_actions(&actions, mon_idx)).await;
             manager.kick_live_frame();
 
             match exec_res {
@@ -919,7 +927,7 @@ async fn handle_desktop_control_command(
                             post_app = after_front.app_name.chars().take(80).collect();
                             post_title = after_front.window_title.chars().take(120).collect();
                             if let Ok(Ok((bytes, _, _, _))) =
-                                tokio::task::spawn_blocking(|| capture_screen_fast_jpeg(1440, 78)).await
+                                tokio::task::spawn_blocking(move || capture_monitor_fast_jpeg(mon_idx, 1440, 78)).await
                             {
                                 post_mime = Some("image/jpeg".into());
                                 post_base64 = Some(BASE64.encode(&bytes));
@@ -991,6 +999,7 @@ fn spawn_live_stream_worker(
     let max_dim = if cmd.max_dim == 0 { 1280 } else { cmd.max_dim.clamp(640, 1600) };
     let quality = if cmd.quality == 0 { 66 } else { cmd.quality.clamp(45, 85) };
     let bitrate_kbps = if cmd.bitrate_kbps == 0 { if max_dim >= 1200 { 2200 } else { 1400 } } else { cmd.bitrate_kbps.clamp(500, 6000) };
+    let monitor_index = cmd.monitor_index.min(7);
     let frame_interval = Duration::from_millis((1000 / fps.min(12) as u64).max(80));
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -1029,6 +1038,7 @@ fn spawn_live_stream_worker(
                 fps,
                 max_dim,
                 bitrate_kbps,
+                monitor_index as u32,
                 ws_stop_rx,
             )
             .await;

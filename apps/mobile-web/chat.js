@@ -2326,7 +2326,8 @@ if (byId('compose')) (() => {
     }
 
     let pendingUpdateVersion = ''
-    const showUpdateOffer = info => {
+    let lastNotifiedUpdateVersion = ''
+    const showUpdateOffer = (info, fromPush = false) => {
       if (!info || !info.available || !info.version) {
         pendingUpdateVersion = ''
         updateBtn.hidden = true
@@ -2334,9 +2335,13 @@ if (byId('compose')) (() => {
       }
       pendingUpdateVersion = info.version
       updateBtn.disabled = false
-      updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>新版本 v${info.version} · 点击更新</span>`
+      updateBtn.innerHTML = DESKTOP_ICONS.update + `<span>发现新版本 v${info.version} · 点击更新</span>`
       updateBtn.title = info.notes || `下载并安装 v${info.version} 后自动重启`
       updateBtn.hidden = false
+      if (fromPush && lastNotifiedUpdateVersion !== info.version) {
+        lastNotifiedUpdateVersion = info.version
+        showToast(`发现 Famila 新版本 v${info.version}，点左下角即可一键更新`, 4500)
+      }
     }
     updateBtn.onclick = async () => {
       if (!pendingUpdateVersion) {
@@ -2504,7 +2509,7 @@ if (byId('compose')) (() => {
       syncDesktopUi()
     })
     void listen('famila-update-available', event => {
-      showUpdateOffer(event?.payload)
+      showUpdateOffer(event?.payload, true)
     })
     void listen('famila-update-status', event => {
       const msg = typeof event?.payload === 'string' ? event.payload : ''
@@ -2552,10 +2557,18 @@ if (byId('compose')) (() => {
         showToast('该设备的远端看屏授权已移除', 3500)
       })
     }
-    // Quietly check for a newer desktop shell once per window load.
-    setTimeout(() => {
-      invoke('check_desktop_update').then(showUpdateOffer).catch(() => {})
-    }, 3000)
+    // Quietly check for a newer desktop shell once on app startup, and again if resumed after 30+ min.
+    let lastUpdateCheckAt = Date.now()
+    const runQuietUpdateCheck = () => {
+      lastUpdateCheckAt = Date.now()
+      invoke('check_desktop_update').then(info => showUpdateOffer(info, false)).catch(() => {})
+    }
+    setTimeout(runQuietUpdateCheck, 2800)
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - lastUpdateCheckAt > 30 * 60 * 1000) {
+        runQuietUpdateCheck()
+      }
+    })
 
     desktopBridge = {
       isScreenAware: () => screenAware,

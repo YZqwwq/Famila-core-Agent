@@ -1852,30 +1852,31 @@ dialog img {max-width:90vw;max-height:85vh}
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
+  gap: .42rem;
   width: 100%;
   margin-top: auto;
-  padding: .46rem .65rem;
+  margin-bottom: .35rem;
+  padding: .52rem .7rem;
   border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  color: var(--text-secondary);
+  border: 1px solid rgba(59, 91, 219, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent);
   font: inherit;
   font-size: .76rem;
-  font-weight: 520;
+  font-weight: 600;
   cursor: pointer;
-  transition: background .15s ease, color .15s ease, border-color .15s ease;
+  transition: background .15s ease, color .15s ease, border-color .15s ease, transform .12s ease;
 }
 .sidebar-update-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   color: var(--accent);
   flex-shrink: 0;
 }
 .sidebar-update-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-  background: var(--surface-hover);
+  border-color: rgba(59, 91, 219, 0.45);
+  color: var(--accent-hover);
+  background: rgba(59, 91, 219, 0.16);
 }
 .sidebar-update-btn:disabled {
   opacity: .6;

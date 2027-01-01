@@ -30,15 +30,151 @@ pub struct DesktopControlAction {
     pub ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub index: usize,
+    pub name: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+#[cfg(target_os = "windows")]
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct WinMonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumDisplayMonitors(
+            hdc: *mut c_void,
+            lprc_clip: *const Rect,
+            lpfn_enum: extern "system" fn(*mut c_void, *mut c_void, *const Rect, isize) -> i32,
+            dw_data: isize,
+        ) -> i32;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut WinMonitorInfo) -> i32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+    }
+
+    extern "system" fn enum_proc(
+        hmon: *mut c_void,
+        _hdc: *mut c_void,
+        _lprc: *const Rect,
+        lparam: isize,
+    ) -> i32 {
+        let list = unsafe { &mut *(lparam as *mut Vec<MonitorInfo>) };
+        let mut info = WinMonitorInfo {
+            cb_size: std::mem::size_of::<WinMonitorInfo>() as u32,
+            rc_monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+            rc_work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+            dw_flags: 0,
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut info) } != 0 {
+            let w = (info.rc_monitor.right - info.rc_monitor.left).max(0);
+            let h = (info.rc_monitor.bottom - info.rc_monitor.top).max(0);
+            if w > 0 && h > 0 {
+                list.push(MonitorInfo {
+                    index: 0,
+                    name: String::new(),
+                    left: info.rc_monitor.left,
+                    top: info.rc_monitor.top,
+                    width: w,
+                    height: h,
+                    primary: (info.dw_flags & MONITORINFOF_PRIMARY) != 0,
+                });
+            }
+        }
+        1
+    }
+
+    let mut list: Vec<MonitorInfo> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            ptr::null_mut(),
+            ptr::null(),
+            enum_proc,
+            (&mut list as *mut Vec<MonitorInfo>) as isize,
+        );
+    }
+    if list.is_empty() {
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        if w > 0 && h > 0 {
+            list.push(MonitorInfo {
+                index: 0,
+                name: "主屏".to_string(),
+                left: 0,
+                top: 0,
+                width: w,
+                height: h,
+                primary: true,
+            });
+        }
+        return list;
+    }
+
+    list.sort_by(|a, b| {
+        b.primary
+            .cmp(&a.primary)
+            .then_with(|| a.left.cmp(&b.left))
+            .then_with(|| a.top.cmp(&b.top))
+    });
+    for (i, m) in list.iter_mut().enumerate() {
+        m.index = i;
+        m.name = if m.primary {
+            "主屏".to_string()
+        } else {
+            format!("副屏 {}", i + 1)
+        };
+    }
+    list
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    Vec::new()
+}
+
 /// Fast in-memory screen capture returning JPEG bytes + a lightweight content hash
 /// so live streaming skips identical frames without burning bandwidth.
 #[cfg(target_os = "windows")]
 pub fn capture_screen_fast_jpeg(max_dim: u32, quality: u8) -> Result<(Vec<u8>, u32, u32, u64), String> {
+    capture_monitor_fast_jpeg(0, max_dim, quality)
+}
+
+#[cfg(target_os = "windows")]
+pub fn capture_monitor_fast_jpeg(
+    monitor_index: usize,
+    max_dim: u32,
+    quality: u8,
+) -> Result<(Vec<u8>, u32, u32, u64), String> {
     use std::ffi::c_void;
     use std::ptr;
 
-    const SM_CXSCREEN: i32 = 0;
-    const SM_CYSCREEN: i32 = 1;
     const SRCCOPY: u32 = 0x00CC0020;
     const CAPTUREBLT: u32 = 0x40000000;
     const BI_RGB: u32 = 0;
@@ -67,7 +203,6 @@ pub fn capture_screen_fast_jpeg(max_dim: u32, quality: u8) -> Result<(Vec<u8>, u
 
     #[link(name = "user32")]
     extern "system" {
-        fn GetSystemMetrics(n_index: i32) -> i32;
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
     }
@@ -101,9 +236,14 @@ pub fn capture_screen_fast_jpeg(max_dim: u32, quality: u8) -> Result<(Vec<u8>, u
         ) -> i32;
     }
 
+    let monitors = enumerate_monitors();
+    let mon = monitors
+        .get(monitor_index)
+        .or_else(|| monitors.first())
+        .ok_or_else(|| "无法获取有效屏幕尺寸（可能已锁屏）".to_string())?;
+    let (mon_left, mon_top, w, h) = (mon.left, mon.top, mon.width, mon.height);
+
     let (src_w, src_h, bgra) = unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN);
-        let h = GetSystemMetrics(SM_CYSCREEN);
         if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
             return Err("无法获取有效屏幕尺寸（可能已锁屏）".to_string());
         }
@@ -123,7 +263,7 @@ pub fn capture_screen_fast_jpeg(max_dim: u32, quality: u8) -> Result<(Vec<u8>, u
             return Err("无法创建屏幕位图".to_string());
         }
         let old = SelectObject(hdc_mem, hbm);
-        let blt_ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY | CAPTUREBLT);
+        let blt_ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, mon_left, mon_top, SRCCOPY | CAPTUREBLT);
         if blt_ok == 0 {
             SelectObject(hdc_mem, old);
             DeleteObject(hbm);
@@ -250,9 +390,18 @@ pub fn capture_screen_fast_jpeg(_max_dim: u32, _quality: u8) -> Result<(Vec<u8>,
     }
 }
 
-/// Fast Win32 native mouse/keyboard injection via SendInput (normalized 0..1 coordinates).
+#[cfg(not(target_os = "windows"))]
+pub fn capture_monitor_fast_jpeg(
+    _monitor_index: usize,
+    max_dim: u32,
+    quality: u8,
+) -> Result<(Vec<u8>, u32, u32, u64), String> {
+    capture_screen_fast_jpeg(max_dim, quality)
+}
+
+/// Fast Win32 native mouse/keyboard injection via SendInput (normalized 0..1 on target monitor).
 #[cfg(target_os = "windows")]
-pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize, String> {
+pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: usize) -> Result<usize, String> {
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
 
@@ -265,7 +414,13 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
     const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
     const MOUSEEVENTF_WHEEL: u32 = 0x0800;
     const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+    const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
     const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
 
     const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -321,6 +476,7 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
     #[link(name = "user32")]
     extern "system" {
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
     }
 
     let send_inputs = |inputs: &[Input]| {
@@ -362,7 +518,31 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
         },
     };
 
-    let norm_coord = |v: f64| -> i32 { (v.clamp(0.0, 1.0) * 65535.0).round() as i32 };
+    let monitors = enumerate_monitors();
+    let target_mon = monitors.get(monitor_index).or_else(|| monitors.first()).cloned();
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+        )
+    };
+    let abs_flags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+
+    let map_xy = |x: f64, y: f64| -> (i32, i32) {
+        let cx = x.clamp(0.0, 1.0);
+        let cy = y.clamp(0.0, 1.0);
+        if let Some(ref m) = target_mon {
+            let px = m.left as f64 + cx * (m.width - 1).max(1) as f64;
+            let py = m.top as f64 + cy * (m.height - 1).max(1) as f64;
+            let nx = (((px - vx as f64) * 65535.0) / (vw - 1).max(1) as f64).round() as i32;
+            let ny = (((py - vy as f64) * 65535.0) / (vh - 1).max(1) as f64).round() as i32;
+            (nx.clamp(0, 65535), ny.clamp(0, 65535))
+        } else {
+            ((cx * 65535.0).round() as i32, (cy * 65535.0).round() as i32)
+        }
+    };
 
     let button_flags = |btn: Option<&str>| -> (u32, u32) {
         match btn.unwrap_or("left").to_ascii_lowercase().as_str() {
@@ -378,12 +558,8 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
         match kind.as_str() {
             "move" => {
                 if let (Some(x), Some(y)) = (act.x, act.y) {
-                    send_inputs(&[mouse_ev(
-                        norm_coord(x),
-                        norm_coord(y),
-                        0,
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                    )]);
+                    let (nx, ny) = map_xy(x, y);
+                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
                     executed += 1;
                 }
             }
@@ -394,19 +570,18 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
                     button_flags(act.button.as_deref())
                 };
                 if let (Some(x), Some(y)) = (act.x, act.y) {
-                    let nx = norm_coord(x);
-                    let ny = norm_coord(y);
-                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)]);
+                    let (nx, ny) = map_xy(x, y);
+                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
                     std::thread::sleep(Duration::from_millis(12));
                     send_inputs(&[
-                        mouse_ev(nx, ny, 0, down | MOUSEEVENTF_ABSOLUTE),
-                        mouse_ev(nx, ny, 0, up | MOUSEEVENTF_ABSOLUTE),
+                        mouse_ev(nx, ny, 0, down | abs_flags),
+                        mouse_ev(nx, ny, 0, up | abs_flags),
                     ]);
                     if kind == "double_click" || act.double.unwrap_or(false) {
                         std::thread::sleep(Duration::from_millis(45));
                         send_inputs(&[
-                            mouse_ev(nx, ny, 0, down | MOUSEEVENTF_ABSOLUTE),
-                            mouse_ev(nx, ny, 0, up | MOUSEEVENTF_ABSOLUTE),
+                            mouse_ev(nx, ny, 0, down | abs_flags),
+                            mouse_ev(nx, ny, 0, up | abs_flags),
                         ]);
                     }
                     executed += 1;
@@ -415,31 +590,26 @@ pub fn execute_control_actions(actions: &[DesktopControlAction]) -> Result<usize
             "drag" => {
                 if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (act.x, act.y, act.to_x, act.to_y) {
                     let (down, up) = button_flags(act.button.as_deref());
-                    let nx1 = norm_coord(x1);
-                    let ny1 = norm_coord(y1);
-                    send_inputs(&[mouse_ev(nx1, ny1, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)]);
+                    let (nx1, ny1) = map_xy(x1, y1);
+                    send_inputs(&[mouse_ev(nx1, ny1, 0, MOUSEEVENTF_MOVE | abs_flags)]);
                     std::thread::sleep(Duration::from_millis(15));
-                    send_inputs(&[mouse_ev(nx1, ny1, 0, down | MOUSEEVENTF_ABSOLUTE)]);
+                    send_inputs(&[mouse_ev(nx1, ny1, 0, down | abs_flags)]);
                     let steps = 8;
                     for step in 1..=steps {
                         let t = (step as f64) / (steps as f64);
-                        let nx = norm_coord(x1 + (x2 - x1) * t);
-                        let ny = norm_coord(y1 + (y2 - y1) * t);
-                        send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)]);
+                        let (nx, ny) = map_xy(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                        send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
                         std::thread::sleep(Duration::from_millis(12));
                     }
-                    send_inputs(&[mouse_ev(norm_coord(x2), norm_coord(y2), 0, up | MOUSEEVENTF_ABSOLUTE)]);
+                    let (nx2, ny2) = map_xy(x2, y2);
+                    send_inputs(&[mouse_ev(nx2, ny2, 0, up | abs_flags)]);
                     executed += 1;
                 }
             }
             "scroll" => {
                 if let (Some(x), Some(y)) = (act.x, act.y) {
-                    send_inputs(&[mouse_ev(
-                        norm_coord(x),
-                        norm_coord(y),
-                        0,
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                    )]);
+                    let (nx, ny) = map_xy(x, y);
+                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 if let Some(dy) = act.delta_y {
@@ -583,6 +753,6 @@ fn map_key_to_vk(raw: &str) -> Option<(u16, bool)> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn execute_control_actions(_actions: &[DesktopControlAction]) -> Result<usize, String> {
+pub fn execute_control_actions(_actions: &[DesktopControlAction], _monitor_index: usize) -> Result<usize, String> {
     Err("当前系统暂不支持内置键鼠远控（目前原生支持 Windows 端）".to_string())
 }
