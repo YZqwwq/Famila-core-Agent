@@ -847,6 +847,11 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
         const r = await upstream('/api/devices/' + id + '/live/status' + qs, { signal: AbortSignal.timeout(6000) }, req.identity)
         return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
       }
+      if (route === '/api/devices/codex-jobs/:jobId/cancel' && req.method === 'POST') {
+        const jobId = encodeURIComponent(String(req.params.jobId || ''))
+        const r = await upstream('/api/devices/codex-jobs/' + jobId + '/cancel', { method: 'POST', body: '{}', signal: AbortSignal.timeout(8000) }, req.identity)
+        return res.code(r.status).header('Cache-Control', 'private, no-store').type('application/json').send(await r.text())
+      }
       return res.code(404).send({ error: 'Not found' })
     } catch {
       return res.code(503).send({ error: '远端设备服务暂不可用' })
@@ -861,6 +866,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.post('/api/devices/:id/live/start', devicesProxy)
   app.post('/api/devices/:id/live/stop', devicesProxy)
   app.get('/api/devices/:id/live/status', devicesProxy)
+  app.post('/api/devices/codex-jobs/:jobId/cancel', devicesProxy)
   app.get('/api/devices/:id/live/stream', async (req, res) => {
     if (req.identity?.role !== 'owner' || req.identity.userId !== 'yz') return res.code(403).send({ error: 'Forbidden' })
     if (legacy) return res.code(503).send({ error: 'Remote devices unavailable' })

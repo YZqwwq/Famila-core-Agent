@@ -2657,4 +2657,84 @@ if (byId('compose')) (() => {
     }
     finally { button.disabled = input.disabled = false }
   }
+
+  // Listen for "Try-It" prompt chips from the Remote Devices page
+  window.addEventListener('famila-fill-prompt', ev => {
+    const text = String(ev?.detail?.text || '').trim()
+    if (!text) return
+    input.value = text
+    autoResize()
+    syncSendButton()
+    input.focus()
+  })
+
+  // Owner-only subtle live status bar when a Local Codex job is actively running
+  if (list.dataset.role === 'owner') {
+    const liveBar = document.createElement('div')
+    liveBar.className = 'remote-live-banner'
+    liveBar.hidden = true
+    const msgList = byId('messages')
+    msgList?.parentNode?.insertBefore(liveBar, msgList)
+
+    let activeJobId = ''
+    const renderRemoteBanner = job => {
+      if (!job) {
+        activeJobId = ''
+        liveBar.hidden = true
+        return
+      }
+      activeJobId = job.id
+      const target = [job.deviceName || '电脑', job.workspaceAlias || ''].filter(Boolean).join(' · ')
+      const prog = job.progress ? `：${String(job.progress).slice(0, 44)}` : '…'
+      liveBar.innerHTML = ''
+      const left = document.createElement('span')
+      left.className = 'remote-live-text'
+      left.textContent = `● 本地编程助手正在「${target}」执行${prog}`
+      const acts = document.createElement('span')
+      acts.className = 'remote-live-acts'
+      const viewBtn = document.createElement('button')
+      viewBtn.type = 'button'
+      viewBtn.className = 'remote-live-btn'
+      viewBtn.textContent = '查看设备'
+      viewBtn.onclick = () => {
+        const nav = document.querySelector('[data-nav="devices"]')
+        if (nav) nav.click()
+        else location.href = '/dashboard#devices'
+      }
+      const stopBtn = document.createElement('button')
+      stopBtn.type = 'button'
+      stopBtn.className = 'remote-live-btn is-stop'
+      stopBtn.textContent = '停止'
+      stopBtn.onclick = async () => {
+        if (!activeJobId) return
+        stopBtn.disabled = true
+        stopBtn.textContent = '停止中…'
+        try {
+          await post('/api/devices/codex-jobs/' + encodeURIComponent(activeJobId) + '/cancel', {})
+          showToast('已发送停止指令', 2400)
+          setTimeout(() => void pollRemoteActivity(), 800)
+        } catch {
+          showToast('停止请求失败，请重试', 2600)
+          stopBtn.disabled = false
+          stopBtn.textContent = '停止'
+        }
+      }
+      acts.append(viewBtn, stopBtn)
+      liveBar.append(left, acts)
+      liveBar.hidden = false
+    }
+
+    const pollRemoteActivity = async () => {
+      if (document.hidden) return
+      try {
+        const r = await fetch('/api/devices', { cache: 'no-store' })
+        if (!r.ok) return
+        const data = await r.json()
+        const running = (data?.codexJobs || []).find(j => j.status === 'queued' || j.status === 'running')
+        renderRemoteBanner(running || null)
+      } catch {}
+    }
+    setTimeout(() => void pollRemoteActivity(), 2500)
+    setInterval(() => void pollRemoteActivity(), 6000)
+  }
 })()

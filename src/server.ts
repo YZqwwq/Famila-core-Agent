@@ -325,6 +325,10 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
       activeWindowTitle: typeof req.query?.title === 'string' ? req.query.title : undefined
     })
   })
+  app.post<{ Params: { jobId: string } }>('/api/devices/codex-jobs/:jobId/cancel', async (req, res) => {
+    res.header('Cache-Control', 'private, no-store')
+    return (await remoteDevicesFor(req)).cancelLocalCodexJob(req.params.jobId)
+  })
   app.post<{ Body: import('./runtime/hdsi/remoteDevices').DeviceCodexSyncInput }>('/api/devices/codex-sync', { bodyLimit: 256 * 1024 }, async (req, res) => {
     res.header('Cache-Control', 'private, no-store')
     const hub = await remoteDevicesFor(req)

@@ -2637,3 +2637,47 @@ dialog img {max-width:90vw;max-height:85vh}
     min-width: 44px;
   }
 }
+
+.remote-live-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px auto 0;
+  width: min(56rem, calc(100% - 1.5rem));
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, .12);
+  border: 1px solid rgba(245, 158, 11, .28);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.remote-live-banner[hidden] {
+  display: none;
+}
+.remote-live-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-live-acts {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.remote-live-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.remote-live-btn.is-stop {
+  border-color: rgba(220, 38, 38, .35);
+  color: #dc2626;
+}

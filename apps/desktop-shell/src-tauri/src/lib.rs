@@ -77,10 +77,18 @@ pub struct LocalFilePayload {
     pub error: String,
 }
 
+struct TrayMenuHandles {
+    remote_screen: MenuItem<tauri::Wry>,
+    remote_control: MenuItem<tauri::Wry>,
+    codex_toggle: MenuItem<tauri::Wry>,
+    codex_mode: MenuItem<tauri::Wry>,
+}
+
 struct DesktopState {
     quitting: AtomicBool,
     always_on_top: AtomicBool,
     last_external_window: Mutex<ActiveWindowInfo>,
+    tray_handles: Mutex<Option<TrayMenuHandles>>,
 }
 
 impl Default for DesktopState {
@@ -89,6 +97,37 @@ impl Default for DesktopState {
             quitting: AtomicBool::new(false),
             always_on_top: AtomicBool::new(false),
             last_external_window: Mutex::new(ActiveWindowInfo::default()),
+            tray_handles: Mutex::new(None),
+        }
+    }
+}
+
+fn sync_tray_labels(app: &AppHandle) {
+    let state = app.state::<Arc<DesktopState>>();
+    let remote = app.state::<Arc<RemoteScreenManager>>();
+    let codex = app.state::<Arc<LocalCodexManager>>();
+    if let Ok(guard) = state.tray_handles.lock() {
+        if let Some(ref h) = *guard {
+            let _ = h.remote_screen.set_text(if remote.is_enabled() {
+                "✓ 允许看屏幕：已开启"
+            } else {
+                "○ 允许看屏幕：已关闭"
+            });
+            let _ = h.remote_control.set_text(if remote.is_control_enabled() {
+                "✓ 允许操作电脑：已开启 (Ctrl+Alt+Shift+Esc 急停)"
+            } else {
+                "○ 允许操作电脑：已关闭"
+            });
+            let _ = h.codex_toggle.set_text(if codex.is_enabled() {
+                "✓ 本地编程助手 (Codex)：已开启"
+            } else {
+                "○ 本地编程助手 (Codex)：已关闭"
+            });
+            let _ = h.codex_mode.set_text(if codex.is_write_allowed() {
+                "✎ 权限：允许修改文件"
+            } else {
+                "👁 权限：仅查看分析（安全）"
+            });
         }
     }
 }
@@ -509,6 +548,7 @@ fn set_remote_screen_enabled(
 ) -> Result<RemoteScreenStatus, String> {
     assert_trusted_window(&window)?;
     let status = remote.set_enabled(enabled);
+    sync_tray_labels(&app);
     let _ = app.emit("famila-remote-screen-changed", status.clone());
     Ok(status)
 }
@@ -522,6 +562,7 @@ fn set_remote_control_enabled(
 ) -> Result<RemoteScreenStatus, String> {
     assert_trusted_window(&window)?;
     let status = remote.set_control_enabled(enabled);
+    sync_tray_labels(&app);
     let _ = app.emit("famila-remote-control-changed", status.clone());
     Ok(status)
 }
@@ -546,6 +587,7 @@ fn set_local_codex_enabled(
     assert_trusted_window(&window)?;
     let status = codex.set_enabled(enabled);
     remote.wake_worker();
+    sync_tray_labels(&app);
     let _ = app.emit("famila-local-codex-changed", status.clone());
     Ok(status)
 }
@@ -561,6 +603,7 @@ fn set_local_codex_write_allowed(
     assert_trusted_window(&window)?;
     let status = codex.set_write_allowed(allowed);
     remote.wake_worker();
+    sync_tray_labels(&app);
     let _ = app.emit("famila-local-codex-changed", status.clone());
     Ok(status)
 }
@@ -576,7 +619,7 @@ async fn pick_local_codex_workspace(
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("选择允许 Famila 本地 Codex 操作的项目文件夹")
+        .set_title("选择允许 Famila 本地编程助手操作的工作文件夹")
         .pick_folder(move |folder| {
             let _ = tx.send(folder);
         });
@@ -587,6 +630,7 @@ async fn pick_local_codex_workspace(
     let path = fp.into_path().map_err(|e| format!("无法读取目录路径：{e}"))?;
     let (_alias, status) = codex.add_workspace_path(&path)?;
     remote.wake_worker();
+    sync_tray_labels(&app);
     let _ = app.emit("famila-local-codex-changed", status.clone());
     Ok(status)
 }
@@ -602,6 +646,7 @@ fn remove_local_codex_workspace(
     assert_trusted_window(&window)?;
     let status = codex.remove_workspace(&alias);
     remote.wake_worker();
+    sync_tray_labels(&app);
     let _ = app.emit("famila-local-codex-changed", status.clone());
     Ok(status)
 }
@@ -838,6 +883,7 @@ pub fn run() {
                         let remote = app.state::<Arc<RemoteScreenManager>>();
                         let status = remote.set_control_enabled(false);
                         remote.stop_live_stream(None);
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-remote-control-changed", status);
                         let _ = app
                             .notification()
@@ -912,43 +958,36 @@ pub fn run() {
 
             // System Tray / Menu Bar
             let remote_label = if remote_manager.is_enabled() {
-                "✓ 远端只读看屏：已开启"
+                "✓ 允许看屏幕：已开启"
             } else {
-                "○ 远端只读看屏：已暂停"
+                "○ 允许看屏幕：已关闭"
             };
             let remote_ctrl_label = if remote_manager.is_control_enabled() {
-                "✓ 远端桌面操控：已开启 (Ctrl+Alt+Shift+Esc 急停)"
+                "✓ 允许操作电脑：已开启 (Ctrl+Alt+Shift+Esc 急停)"
             } else {
-                "○ 远端桌面操控：已暂停"
+                "○ 允许操作电脑：已关闭"
             };
             let codex_toggle_label = if codex_manager.is_enabled() {
-                "✓ 远端本地 Codex：已开启"
+                "✓ 本地编程助手 (Codex)：已开启"
             } else {
-                "○ 远端本地 Codex：已暂停"
+                "○ 本地编程助手 (Codex)：已关闭"
             };
             let codex_mode_label = if codex_manager.is_write_allowed() {
-                "✎ 权限：允许改代码 (workspace-write)"
+                "✎ 权限：允许修改文件"
             } else {
-                "👁 权限：仅只读分析 (read-only)"
+                "👁 权限：仅查看分析（安全）"
             };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
-            let remote_item_for_cb = remote_item.clone();
             let remote_ctrl_item = MenuItem::with_id(app, "remote_control", remote_ctrl_label, true, None::<&str>)?;
-            let remote_ctrl_for_cb = remote_ctrl_item.clone();
-            let remote_ctrl_for_screen = remote_ctrl_item.clone();
-            let remote_screen_for_ctrl = remote_item.clone();
 
             let codex_toggle_item = MenuItem::with_id(app, "codex_toggle", codex_toggle_label, true, None::<&str>)?;
-            let codex_toggle_for_cb = codex_toggle_item.clone();
-            let codex_toggle_for_add = codex_toggle_item.clone();
             let codex_mode_item = MenuItem::with_id(app, "codex_mode", codex_mode_label, true, None::<&str>)?;
-            let codex_mode_for_cb = codex_mode_item.clone();
-            let codex_add_ws_item = MenuItem::with_id(app, "codex_add_ws", "＋ 添加白名单项目目录…", true, None::<&str>)?;
-            let codex_clear_ws_item = MenuItem::with_id(app, "codex_clear_ws", "✕ 清空白名单项目目录", true, None::<&str>)?;
-            let codex_cancel_item = MenuItem::with_id(app, "codex_cancel", "■ 停止当前本地 Codex 任务", true, None::<&str>)?;
-            let codex_submenu = SubmenuBuilder::new(app, "本地 Codex 桥接")
+            let codex_add_ws_item = MenuItem::with_id(app, "codex_add_ws", "＋ 选择工作文件夹…", true, None::<&str>)?;
+            let codex_clear_ws_item = MenuItem::with_id(app, "codex_clear_ws", "✕ 清空工作文件夹", true, None::<&str>)?;
+            let codex_cancel_item = MenuItem::with_id(app, "codex_cancel", "■ 停止当前任务", true, None::<&str>)?;
+            let codex_submenu = SubmenuBuilder::new(app, "本地编程助手 (Codex)")
                 .item(&codex_toggle_item)
                 .item(&codex_mode_item)
                 .separator()
@@ -957,6 +996,15 @@ pub fn run() {
                 .separator()
                 .item(&codex_cancel_item)
                 .build()?;
+
+            if let Ok(mut guard) = shared_state.tray_handles.lock() {
+                *guard = Some(TrayMenuHandles {
+                    remote_screen: remote_item.clone(),
+                    remote_control: remote_ctrl_item.clone(),
+                    codex_toggle: codex_toggle_item.clone(),
+                    codex_mode: codex_mode_item.clone(),
+                });
+            }
 
             let shot_item = MenuItem::with_id(app, "shot", "一键截屏发给 Famila", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "切换窗口置顶", true, None::<&str>)?;
@@ -987,28 +1035,14 @@ pub fn run() {
                         let remote = app.state::<Arc<RemoteScreenManager>>();
                         let next = !remote.is_enabled();
                         let status = remote.set_enabled(next);
-                        let _ = remote_item_for_cb.set_text(if next {
-                            "✓ 远端只读看屏：已开启"
-                        } else {
-                            "○ 远端只读看屏：已暂停"
-                        });
-                        if !next {
-                            let _ = remote_ctrl_for_screen.set_text("○ 远端桌面操控：已暂停");
-                        }
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-remote-screen-changed", status);
                     }
                     "remote_control" => {
                         let remote = app.state::<Arc<RemoteScreenManager>>();
                         let next = !remote.is_control_enabled();
                         let status = remote.set_control_enabled(next);
-                        let _ = remote_ctrl_for_cb.set_text(if next {
-                            "✓ 远端桌面操控：已开启 (Ctrl+Alt+Shift+Esc 急停)"
-                        } else {
-                            "○ 远端桌面操控：已暂停"
-                        });
-                        if next {
-                            let _ = remote_screen_for_ctrl.set_text("✓ 远端只读看屏：已开启");
-                        }
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-remote-control-changed", status);
                     }
                     "codex_toggle" => {
@@ -1017,11 +1051,7 @@ pub fn run() {
                         let next = !codex.is_enabled();
                         let status = codex.set_enabled(next);
                         remote.wake_worker();
-                        let _ = codex_toggle_for_cb.set_text(if next {
-                            "✓ 远端本地 Codex：已开启"
-                        } else {
-                            "○ 远端本地 Codex：已暂停"
-                        });
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-local-codex-changed", status);
                     }
                     "codex_mode" => {
@@ -1030,19 +1060,14 @@ pub fn run() {
                         let next = !codex.is_write_allowed();
                         let status = codex.set_write_allowed(next);
                         remote.wake_worker();
-                        let _ = codex_mode_for_cb.set_text(if next {
-                            "✎ 权限：允许改代码 (workspace-write)"
-                        } else {
-                            "👁 权限：仅只读分析 (read-only)"
-                        });
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-local-codex-changed", status);
                     }
                     "codex_add_ws" => {
                         let app_handle = app.clone();
-                        let toggle_item = codex_toggle_for_add.clone();
                         app.dialog()
                             .file()
-                            .set_title("选择允许 Famila 本地 Codex 操作的项目文件夹")
+                            .set_title("选择允许 Famila 本地编程助手操作的工作文件夹")
                             .pick_folder(move |folder| {
                                 let Some(fp) = folder else { return };
                                 let Ok(path) = fp.into_path() else { return };
@@ -1051,20 +1076,20 @@ pub fn run() {
                                 match codex.add_workspace_path(&path) {
                                     Ok((alias, status)) => {
                                         remote.wake_worker();
-                                        let _ = toggle_item.set_text("✓ 远端本地 Codex：已开启");
+                                        sync_tray_labels(&app_handle);
                                         let _ = app_handle.emit("famila-local-codex-changed", status);
                                         let _ = app_handle
                                             .notification()
                                             .builder()
-                                            .title("已添加本地 Codex 白名单项目")
-                                            .body(format!("别名「{alias}」已登记并同步给 Famila"))
+                                            .title("已添加工作文件夹")
+                                            .body(format!("文件夹「{alias}」已授权并同步给 Famila"))
                                             .show();
                                     }
                                     Err(err) => {
                                         let _ = app_handle
                                             .notification()
                                             .builder()
-                                            .title("添加白名单项目失败")
+                                            .title("添加文件夹失败")
                                             .body(err)
                                             .show();
                                     }
@@ -1076,12 +1101,13 @@ pub fn run() {
                         let remote = app.state::<Arc<RemoteScreenManager>>();
                         let status = codex.clear_workspaces();
                         remote.wake_worker();
+                        sync_tray_labels(app);
                         let _ = app.emit("famila-local-codex-changed", status);
                         let _ = app
                             .notification()
                             .builder()
-                            .title("已清空白名单项目")
-                            .body("Famila 将无法在本机启动新的 Codex 项目任务。")
+                            .title("已清空工作文件夹")
+                            .body("Famila 将无法在本机启动新的编程助手任务。")
                             .show();
                     }
                     "codex_cancel" => {
