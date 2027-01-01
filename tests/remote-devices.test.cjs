@@ -57,6 +57,32 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
       )
       return
     }
+    if (lastText.includes('截张图发我看看')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_shot_1',
+                    type: 'function',
+                    function: {
+                      name: 'send_device_screenshot',
+                      arguments: JSON.stringify({ device: 'Mac', monitorIndex: 1, reason: '截取副屏发给主人看', caption: '副屏截图' })
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        })
+      )
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({
         choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '看到了，你 Mac 屏幕上开着 Cursor。' } }]
@@ -178,6 +204,49 @@ test('RemoteDeviceHub: registration, long-poll ephemeral screen capture, privacy
     const chatRes = await chatPromise
     assert.equal(chatRes.bubbles[0], '看到了，你 Mac 屏幕上开着 Cursor。')
     assert.equal(modelTurn, 1)
+
+    // 4b. send_device_screenshot saves screenshot into generatedMedia and attaches deliveredImageIds to chat bubble
+    const shotPoll = fetch(`${baseUrl}/api/devices/poll?allow=1&app=Edge&title=GitHub&version=0.2.7&waitMs=5000`, {
+      headers: { ...ownerHeaders, 'x-famila-device-token': `Bearer ${regData.deviceToken}` }
+    }).then((r) => r.json())
+    await new Promise((r) => setTimeout(r, 80))
+    const shotChatPromise = rt.directEngine.runBatch({
+      id: 'batch-remote-shot',
+      events: [
+        {
+          id: 'ev-remote-shot',
+          eventId: 'ev-remote-shot',
+          type: 'user_message',
+          source: 'mobile',
+          payload: { text: '帮我截张图发我看看' },
+          occurredAt: new Date().toISOString(),
+          receivedAt: Date.now(),
+          status: 'processing',
+          batchId: 'batch-remote-shot'
+        }
+      ],
+      anchorId: 'ev-remote-shot',
+      recovering: false
+    })
+    const shotPollResp = await shotPoll
+    assert.equal(shotPollResp.command?.command, 'capture_screen')
+    assert.equal(shotPollResp.command?.monitorIndex, 1)
+    await fetch(`${baseUrl}/api/devices/result`, {
+      method: 'POST',
+      headers: { ...ownerHeaders, 'x-famila-device-token': `Bearer ${regData.deviceToken}` },
+      body: JSON.stringify({
+        requestId: shotPollResp.command.requestId,
+        ok: true,
+        status: 'ok',
+        mime: 'image/jpeg',
+        base64: jpegBuf.toString('base64'),
+        activeApp: 'Edge',
+        activeWindowTitle: 'GitHub'
+      })
+    })
+    const shotChatRes = await shotChatPromise
+    assert.equal(shotChatRes.deliveredImageIds.length, 1)
+    assert.match(shotChatRes.deliveredImageIds[0], /^genimg_[0-9a-f]{32}$/)
 
     // Verify Gemini received the exact JPEG bytes ephemerally as image_url
     const secondCall = observedModelBodies[observedModelBodies.length - 1]

@@ -759,10 +759,19 @@ if (byId('compose')) (() => {
     if (jumpDot) jumpDot.hidden = true
   }
 
+  const appendToList = (el) => {
+    if (thinkingBar && thinkingBar.parentNode === list) list.insertBefore(el, thinkingBar)
+    else list.append(el)
+  }
+
   const setThinking = (visible, text) => {
     if (!thinkingBar) return
+    const wasHidden = thinkingBar.hidden
+    const shouldStick = visible && nearBottom()
+    if (visible && thinkingBar.parentNode === list) list.append(thinkingBar)
     thinkingBar.hidden = !visible
     if (visible && thinkingText && text) thinkingText.textContent = text
+    if (shouldStick && (wasHidden || visible)) scrollToBottom(false)
   }
 
   const buildFamilaActions = (item, created, meta) => {
@@ -830,7 +839,7 @@ if (byId('compose')) (() => {
     divider.className = 'day-divider'
     divider.textContent = formatDayLabel(key)
     if (beforeNode) list.insertBefore(divider, beforeNode)
-    else list.append(divider)
+    else appendToList(divider)
     return true
   }
 
@@ -935,7 +944,7 @@ if (byId('compose')) (() => {
 
     if(extra.meta?.sticker)renderSticker(node,extra.meta.sticker)
     if(extra.meta?.images)renderGeneratedImages(node,extra.meta.images)
-    list.append(node)
+    appendToList(node)
     if (shouldStick) scrollToBottom(false)
     else if (jumpBtn) {
       jumpBtn.hidden = false

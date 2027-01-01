@@ -721,19 +721,27 @@ li.me .msg-meta {
 
 /* In-Chat Thinking / Typing Bar */
 .thinking-bar {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  margin: .75rem 0 .25rem;
+  padding: 0;
+  flex-shrink: 0;
+}
+.thinking-bar[hidden] { display: none; }
+.thinking-pill {
   display: inline-flex;
   align-items: center;
   gap: .52rem;
-  align-self: flex-start;
-  margin: 0 1rem .4rem;
-  padding: .36rem .78rem;
+  padding: .38rem .82rem;
   border-radius: 999px;
   background: var(--surface-soft);
   color: var(--text-muted);
   font-size: .8rem;
   font-weight: 500;
 }
-.thinking-bar[hidden] { display: none; }
 .thinking-dots {
   display: inline-flex;
   align-items: center;
@@ -2193,7 +2201,8 @@ dialog img {max-width:90vw;max-height:85vh}
   }
   ol#messages > li.msg,
   ol#messages > li.empty-stage,
-  ol#messages > li.system-notice {
+  ol#messages > li.system-notice,
+  ol#messages > li.thinking-bar {
     width: 100%;
     max-width: 52rem;
     margin-left: auto;
@@ -2209,9 +2218,8 @@ dialog img {max-width:90vw;max-height:85vh}
     max-height: 180px;
     max-width: 240px;
   }
-  .thinking-bar {
-    width: fit-content;
-    margin: 0 auto .55rem;
+  ol#messages > li.thinking-bar {
+    margin: .75rem auto .2rem;
   }
 
   #image-tray,

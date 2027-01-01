@@ -7,7 +7,7 @@ import type { DocumentStore } from './documentStore'
 import { extractDocumentHeadings } from './documentStore'
 import type { ExplorationStore } from './exploration'
 import type { ExplorationResearch } from './explorationResearch'
-import { GENERATED_IMAGE_ID_RE, type BackgroundImageGenerator, type GeneratedImageCard } from './imageGeneration'
+import { GENERATED_IMAGE_ID_RE, type BackgroundImageGenerator, type GeneratedImageCard, type GeneratedMediaStore } from './imageGeneration'
 import type { MediaStore } from './mediaStore'
 import type { ModelProviderPool, ModelPoolResponse } from './modelPool'
 import { ActivitySuspended, normalized, type RuntimeOperations } from './runtimeOperations'
@@ -200,6 +200,7 @@ export interface DirectChatEngineDeps {
   exploration?: ExplorationStore
   research?: ExplorationResearch
   imageGen?: BackgroundImageGenerator
+  generatedMedia?: GeneratedMediaStore
   remoteDevices?: RemoteDeviceHub
   getStancePrompt?: () => string | undefined
   getPortraitPrompt?: () => string | undefined
@@ -478,6 +479,8 @@ export class DirectChatEngine {
       })
       const selectedDocs = new Set<string>()
       const deliveredImages = new Set<string>()
+      const outMediaStore = this.deps.generatedMedia ?? this.deps.imageGen?.store
+      let sentScreenshotThisTurn = false
       const discardedImages = new Set<string>()
       const handledImages = new Set<string>()
       let avatarUpdated = false
@@ -775,7 +778,7 @@ export class DirectChatEngine {
           role: 'system',
           content:
             messages[0].content +
-            '\n\n【远端设备只读看屏】YZ 绑定了桌面设备；当 YZ 让你帮忙看某台电脑屏幕上正在显示什么时，可调用 list_my_devices / view_device_screen 按需查看（仅在 YZ 明确需要时调用，阅后即焚，若命中隐私黑名单或离线请如实说明）。' +
+            '\n\n【远端设备看屏与截屏发图】YZ 绑定了桌面设备；平时让你帮忙看屏幕时调用 list_my_devices / view_device_screen（默认阅后即焚）；当 YZ 让你「截张图发过来看看」或你需要直接展示电脑画面时，调用 send_device_screenshot（支持 monitorIndex 截主屏/副屏），截图会直接作为图片发进聊天框（若命中隐私黑名单或离线请如实说明）。' +
             ctrlHint +
             codexHint
         }
@@ -1048,14 +1051,33 @@ export class DirectChatEngine {
               type: 'function',
               function: {
                 name: 'view_device_screen',
-                description: '按需查看 YZ 在线电脑当前屏幕（支持多屏 monitorIndex，同时附带显示器列表、打开窗口和前台可点击 UI 控件树 #ref 编号）。',
+                description: '按需查看 YZ 在线电脑当前屏幕（支持多屏 monitorIndex，附带显示器列表、打开窗口和前台 UI 控件树 #ref）；默认仅自己阅后即焚查看，如需把截图直接发到聊天框给 YZ 看，可传 sendToChat=true 或调用 send_device_screenshot。',
                 parameters: {
                   type: 'object',
                   properties: {
                     device: { type: 'string', description: '可选：设备名或 Mac/Windows' },
                     reason: { type: 'string', description: '查看原因（会提示在对方设备上）' },
                     monitorIndex: { type: 'integer', minimum: 0, maximum: 7, description: '可选：显示器序号（0=主屏，1=副屏2）' },
-                    includeUiTree: { type: 'boolean', description: '可选：是否附带前台 UIA 可点击控件树 #ref（默认 true）' }
+                    includeUiTree: { type: 'boolean', description: '可选：是否附带前台 UIA 可点击控件树 #ref（默认 true）' },
+                    sendToChat: { type: 'boolean', description: '可选：true 时同时把本次截图直接发到聊天框给 YZ 看，默认 false' }
+                  },
+                  required: ['reason'],
+                  additionalProperties: false
+                }
+              }
+            },
+            {
+              type: 'function',
+              function: {
+                name: 'send_device_screenshot',
+                description: '截取 YZ 在线电脑指定屏幕（支持主屏/副屏 monitorIndex）并直接作为图片发送到聊天框给 YZ 查看，同时你也能看到这张图（仍严格受隐私黑名单与总开关保护）。',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    device: { type: 'string', description: '可选：设备名或 Windows/Mac' },
+                    monitorIndex: { type: 'integer', minimum: 0, maximum: 7, description: '可选：显示器序号（0=主屏，1=副屏2）' },
+                    reason: { type: 'string', description: '截屏说明（如“截取副屏 GitHub 页面给主人看”）' },
+                    caption: { type: 'string', description: '可选：简短截图备注' }
                   },
                   required: ['reason'],
                   additionalProperties: false
@@ -1745,11 +1767,15 @@ export class DirectChatEngine {
               )
               if (!res.ok) failed = true
               result = res
-            } else if (name === 'view_device_screen') {
+            } else if (name === 'view_device_screen' || name === 'send_device_screenshot') {
               if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端看屏能力仅对主人开放')
+              const wantSendToChat = name === 'send_device_screenshot' || args.sendToChat === true
+              const reasonText = typeof args.reason === 'string' && args.reason.trim()
+                ? args.reason.trim()
+                : wantSendToChat ? '主人请求截屏发送到聊天' : '主人请求查看当前屏幕'
               const res = await this.deps.remoteDevices.requestScreenCapture(
                 typeof args.device === 'string' ? args.device : undefined,
-                typeof args.reason === 'string' ? args.reason : '主人请求查看当前屏幕',
+                reasonText,
                 controller.signal,
                 {
                   monitorIndex: typeof args.monitorIndex === 'number' ? args.monitorIndex : 0,
@@ -1763,9 +1789,32 @@ export class DirectChatEngine {
                   buffer: res.buffer,
                   mime: res.mime || 'image/jpeg'
                 })
+                let sentToChat = false
+                let sentMediaId = ''
+                if (wantSendToChat && outMediaStore) {
+                  const capNote = typeof args.caption === 'string' && args.caption.trim()
+                    ? args.caption.trim().slice(0, 120)
+                    : `${res.deviceName || '电脑'}屏幕截图${appTag}`
+                  const saved = await outMediaStore.save(res.buffer, {
+                    taskId: `scr_${batch.id}`,
+                    prompt: capNote,
+                    model: 'remote_screenshot',
+                    quality: 'hd',
+                    size: 'screen',
+                    format: 'webp',
+                    refIds: [],
+                    note: capNote
+                  })
+                  deliveredImages.add(saved.id)
+                  sentScreenshotThisTurn = true
+                  sentToChat = true
+                  sentMediaId = saved.id
+                }
                 result = {
                   ok: true,
                   shown: true,
+                  sentToChat,
+                  ...(sentMediaId ? { imageRefId: shortRef(sentMediaId), note: '已将截图附带在本轮回复中发给 YZ（无需在文字里输出编号）；如需永久留存进记忆可调 archive_memory_image。' } : {}),
                   deviceName: res.deviceName,
                   platform: res.platform,
                   activeApp: res.activeApp || '',
@@ -2111,7 +2160,7 @@ export class DirectChatEngine {
         bubbles = splitNativeBubbles(outboundRaw, isSelfAwakening ? 1 : 2)
         if (bubbles.length === 0) {
           if (stagedStickerId) bubbles = ['[表情包]']
-          else if (deliveredImages.size > 0) bubbles = ['画好了，你看看。']
+          else if (deliveredImages.size > 0) bubbles = [sentScreenshotThisTurn ? '截好了，你看看。' : '画好了，你看看。']
           else if (selectedDocs.size > 0) bubbles = ['整理好了，放在文档里了。']
           else if (!isSelfAwakening) {
             throw new Error('主模型未生成有效回复')
@@ -2131,8 +2180,8 @@ export class DirectChatEngine {
         if (selectedDocs.size > 0 && this.deps.documents) {
           await this.deps.documents.stage(batch.id, targetBubble, [...selectedDocs])
         }
-        if (deliveredImages.size > 0 && this.deps.imageGen?.store) {
-          await this.deps.imageGen.store.stage(batch.id, targetBubble, [...deliveredImages])
+        if (deliveredImages.size > 0 && outMediaStore) {
+          await outMediaStore.stage(batch.id, targetBubble, [...deliveredImages])
         }
       }
 
@@ -2183,8 +2232,8 @@ export class DirectChatEngine {
                   stagedStickerId && this.deps.stickers
                     ? await this.deps.stickers.bind(q, batch.id, content, key)
                     : undefined
-                const images = this.deps.imageGen?.store
-                  ? await this.deps.imageGen.store.bind(q, batch.id, content, key)
+                const images = outMediaStore
+                  ? await outMediaStore.bind(q, batch.id, content, key)
                   : []
                 if (documents.length || sticker || images.length) {
                   await q(

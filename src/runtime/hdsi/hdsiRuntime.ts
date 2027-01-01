@@ -623,6 +623,7 @@ export class HdsiRuntime implements AgentRuntime {
             exploration: this.exploration,
             research: this.research,
             imageGen: this.imageGen,
+            generatedMedia: this.generatedMedia,
             remoteDevices: this.remoteDevices,
             getStancePrompt: () => mindStancePrompt(this.stance!.get()),
             getPortraitPrompt: () => this.portrait?.promptSection(),

@@ -53,6 +53,6 @@
     "date": "2027-01-02",
     "capabilityKey": "remote_desktop_control",
     "ownerOnly": true,
-    "summary": "YZ 为你全面升级了 Windows 桌面极速操控能力：新增 inspect_device_ui 毫秒级扫描显示器列表、打开窗口和 Windows UIA 可点击控件树（带 #ref 编号），operate_device_desktop 现支持单次最多 20 步动作，包含按 #ref 零偏差快点（click_ref/double_click_ref/right_click_ref）、快速连点（count）、三击、按住/松开键鼠、剪贴板极速粘贴与读取（paste_text/read_clipboard）、直接置顶切换窗口（focus_window）、打开应用或网址（open_app/open_url）以及多显示器切换（monitorIndex）。"
+    "summary": "YZ 为你全面升级了 Windows 桌面极速操控与截屏发图能力：新增 inspect_device_ui 毫秒级扫描显示器列表、打开窗口和 Windows UIA 可点击控件树（带 #ref 编号），operate_device_desktop 现支持单次最多 20 步全量键鼠/窗口直切/剪贴板/多屏操控；此外新增 send_device_screenshot（或在 view_device_screen 传 sendToChat=true），当 YZ 让你截张图发过来看看时，可直接把电脑主屏或副屏截图发进聊天框，必要时还能用 archive_memory_image 永久留存进关键记忆。"
   }
 ]
