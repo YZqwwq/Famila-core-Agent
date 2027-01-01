@@ -2517,10 +2517,20 @@ if (byId('compose')) (() => {
     })
     // Auto-pair this desktop device for owner-only remote read-only screen perception.
     if (list.dataset.role === 'owner') {
+      const cacheSelfDevice = (id, name, platform) => {
+        if (!id) return
+        try {
+          localStorage.setItem('famila_self_device_id', String(id))
+          if (name) localStorage.setItem('famila_self_device_name', String(name))
+          if (platform) localStorage.setItem('famila_self_platform', String(platform))
+        } catch {}
+      }
       const pairDesktopDevice = async () => {
         try {
           const st = await invoke('get_remote_screen_status')
-          if (!st || st.paired || !st.deviceKey) return
+          if (!st) return
+          if (st.deviceId) cacheSelfDevice(st.deviceId, st.deviceName, st.platform)
+          if (st.paired || !st.deviceKey) return
           const r = await post('/api/devices/register', {
             deviceKey: st.deviceKey,
             name: st.deviceName,
@@ -2531,6 +2541,7 @@ if (byId('compose')) (() => {
           if (!r.ok) return
           const data = await r.json()
           if (data?.device?.id && data?.deviceToken) {
+            cacheSelfDevice(data.device.id, data.device.name, st.platform)
             await invoke('configure_remote_screen', {
               deviceId: data.device.id,
               deviceToken: data.deviceToken,

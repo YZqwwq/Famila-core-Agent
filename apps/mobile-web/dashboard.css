@@ -2603,3 +2603,920 @@ body.page-overview[data-page="devices"]::-webkit-scrollbar {
   border-color: rgba(129, 140, 248, .75);
   color: #fff;
 }
+
+/* ==================== SCREENS 5 FOR MAC (LIGHT MODE) PC DESKTOP UI (≥ 900px) ==================== */
+.dv-s5-gate-head-pc {
+  display: none;
+}
+.dv-s5-gate-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+
+@media (min-width: 900px) {
+  body.page-overview[data-page="devices"] {
+    background: #ffffff;
+    overflow: hidden;
+    height: 100dvh;
+  }
+  #dashboard[data-page="devices"] {
+    max-width: none;
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+  }
+  #dashboard[data-page="devices"] #board-screen {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  #dashboard[data-page="devices"] #board-screen .dv-s5-nav {
+    display: none;
+  }
+  #dashboard[data-page="devices"] #devices-page {
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    background: #ffffff;
+    display: flex;
+  }
+
+  /* Two-Column Native macOS Split Shell */
+  #board-screen #devices-page .dv-mac {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background: #ffffff;
+    color: #111318;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  /* Left Translucent Light-Gray Sidebar */
+  #board-screen #devices-page .dv-mac-side {
+    width: 256px;
+    flex-shrink: 0;
+    background: #f5f6f8;
+    border-right: 1px solid rgba(15, 23, 42, 0.08);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #board-screen #devices-page .dv-mac-side-top {
+    height: 58px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 10px 0 6px;
+    border-radius: 9px;
+    color: #374151;
+    font-size: 13px;
+    font-weight: 560;
+    background: transparent;
+    transition: background .15s ease, color .15s ease;
+  }
+  #board-screen #devices-page .dv-mac-back:hover {
+    background: rgba(15, 23, 42, 0.06);
+    color: #111318;
+  }
+  #board-screen #devices-page .dv-mac-back-ico {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #board-screen #devices-page .dv-mac-back-ico svg {
+    width: 16px;
+    height: 16px;
+  }
+  #board-screen #devices-page .dv-mac-overview-link {
+    font-size: 12.5px;
+    font-weight: 540;
+    color: #6b7280;
+    padding: 4px 8px;
+    border-radius: 8px;
+    text-decoration: none;
+    transition: background .15s ease, color .15s ease;
+  }
+  #board-screen #devices-page .dv-mac-overview-link:hover {
+    background: rgba(15, 23, 42, 0.06);
+    color: #111318;
+  }
+
+  #board-screen #devices-page .dv-mac-side-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 10px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  #board-screen #devices-page .dv-mac-sec-lbl {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: #8a909e;
+    letter-spacing: 0.02em;
+    padding: 14px 10px 6px;
+  }
+  #board-screen #devices-page .dv-mac-sec-lbl:first-child {
+    padding-top: 4px;
+  }
+  #board-screen #devices-page .dv-mac-nav-item {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: #1f2430;
+    font-size: 13.5px;
+    font-weight: 530;
+    text-align: left;
+    background: transparent;
+    transition: background .14s ease, color .14s ease;
+  }
+  #board-screen #devices-page .dv-mac-nav-item:hover {
+    background: rgba(15, 23, 42, 0.05);
+  }
+  #board-screen #devices-page .dv-mac-nav-item.is-active {
+    background: rgba(15, 23, 42, 0.085);
+    color: #111318;
+    font-weight: 620;
+  }
+  #board-screen #devices-page .dv-mac-nav-item.is-subtle {
+    color: #4b5563;
+    font-size: 13px;
+    font-weight: 480;
+  }
+  #board-screen #devices-page .dv-mac-nav-ico {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-nav-ico svg {
+    width: 16px;
+    height: 16px;
+  }
+  #board-screen #devices-page .dv-mac-nav-ico.is-purple { color: #9333ea; }
+  #board-screen #devices-page .dv-mac-nav-ico.is-indigo { color: #4f46e5; }
+  #board-screen #devices-page .dv-mac-nav-ico.is-sky { color: #0284c7; }
+  #board-screen #devices-page .dv-mac-nav-ico.is-emerald { color: #059669; }
+  #board-screen #devices-page .dv-mac-nav-ico.is-amber { color: #d97706; }
+  #board-screen #devices-page .dv-mac-nav-ico.is-muted { color: #8a909e; }
+  #board-screen #devices-page .dv-mac-nav-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #board-screen #devices-page .dv-mac-nav-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-nav-dot.is-off {
+    background: #cbd5e1;
+    box-shadow: none;
+  }
+  #board-screen #devices-page .dv-mac-nav-cnt {
+    font-size: 12px;
+    font-weight: 560;
+    color: #8a909e;
+    min-width: 14px;
+    text-align: right;
+  }
+
+  /* Bottom Self-PC Identity Chip in Sidebar */
+  #board-screen #devices-page .dv-mac-self-foot {
+    margin: 8px 10px 12px;
+    padding: 10px 11px;
+    border-radius: 12px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  #board-screen #devices-page .dv-mac-self-foot:hover {
+    border-color: rgba(79, 70, 229, 0.28);
+    box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.1);
+  }
+  #board-screen #devices-page .dv-mac-self-foot.is-active {
+    border-color: rgba(79, 70, 229, 0.45);
+    background: rgba(79, 70, 229, 0.04);
+  }
+  #board-screen #devices-page .dv-mac-self-foot-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  #board-screen #devices-page .dv-mac-self-foot-copy strong {
+    font-size: 12.5px;
+    font-weight: 620;
+    color: #111318;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #board-screen #devices-page .dv-mac-self-foot-copy span {
+    font-size: 11px;
+    color: #6b7280;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Right Pure-White Main Area */
+  #board-screen #devices-page .dv-mac-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+  }
+  #board-screen #devices-page .dv-mac-toolbar {
+    height: 58px;
+    padding: 0 28px;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-tb-left {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+  #board-screen #devices-page .dv-mac-tb-left h1 {
+    font-size: 16px;
+    font-weight: 670;
+    color: #111318;
+    letter-spacing: -0.015em;
+  }
+  #board-screen #devices-page .dv-mac-tb-left span {
+    font-size: 12.5px;
+    color: #787e8c;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #board-screen #devices-page .dv-mac-tb-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-search {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    width: 200px;
+    border-radius: 999px;
+    background: #f3f4f6;
+    border: 1px solid transparent;
+    padding: 0 11px 0 30px;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  #board-screen #devices-page .dv-mac-search:focus-within {
+    background: #ffffff;
+    border-color: rgba(79, 70, 229, 0.45);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
+  }
+  #board-screen #devices-page .dv-mac-search-ico {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    color: #8a909e;
+    display: inline-flex;
+    pointer-events: none;
+  }
+  #board-screen #devices-page .dv-mac-search-ico svg {
+    width: 14px;
+    height: 14px;
+  }
+  #board-screen #devices-page .dv-mac-search input {
+    width: 100%;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 12.5px;
+    color: #111318;
+  }
+  #board-screen #devices-page .dv-mac-view-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 9px;
+    background: #f3f4f6;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  #board-screen #devices-page .dv-mac-view-seg button {
+    width: 30px;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #6b7280;
+    background: transparent;
+    transition: background .14s ease, color .14s ease;
+  }
+  #board-screen #devices-page .dv-mac-view-seg button svg {
+    width: 15px;
+    height: 15px;
+  }
+  #board-screen #devices-page .dv-mac-view-seg button.is-active {
+    background: #ffffff;
+    color: #111318;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  #board-screen #devices-page .dv-mac-tb-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    background: #ffffff;
+    color: #374151;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .14s ease, border-color .14s ease;
+  }
+  #board-screen #devices-page .dv-mac-tb-btn:hover {
+    background: #f3f4f6;
+    border-color: rgba(15, 23, 42, 0.14);
+  }
+  #board-screen #devices-page .dv-mac-tb-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+  #board-screen #devices-page .dv-mac-tb-btn.is-spinning svg {
+    animation: dv-spin .55s linear infinite;
+  }
+
+  #board-screen #devices-page .dv-mac-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 26px 28px 44px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Screens 5 for Mac 16:10 Horizontal Connection Grid */
+  #board-screen #devices-page .dv-mac-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(276px, 324px));
+    gap: 20px;
+  }
+  #board-screen #devices-page .dv-mac-skel {
+    aspect-ratio: 16 / 10;
+    border-radius: 14px;
+    background: #f3f4f6;
+  }
+  #board-screen #devices-page .dv-mac-card {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    border-radius: 14px;
+    overflow: hidden;
+    cursor: pointer;
+    background: #e5e7eb;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow:
+      0 10px 24px -14px rgba(15, 23, 42, 0.28),
+      0 1px 3px rgba(15, 23, 42, 0.06);
+    transition: transform .18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow .18s ease, border-color .18s ease;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #board-screen #devices-page .dv-mac-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(79, 70, 229, 0.32);
+    box-shadow:
+      0 18px 34px -14px rgba(15, 23, 42, 0.34),
+      0 2px 6px rgba(15, 23, 42, 0.08);
+  }
+  #board-screen #devices-page .dv-mac-card.is-offline .dv-s5-art {
+    filter: saturate(0.42) brightness(0.84);
+  }
+  #board-screen #devices-page .dv-mac-card-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(15, 23, 42, 0.14) 0%,
+      rgba(15, 23, 42, 0) 35%,
+      rgba(15, 23, 42, 0.08) 58%,
+      rgba(15, 23, 42, 0.64) 100%
+    );
+    pointer-events: none;
+  }
+  #board-screen #devices-page .dv-mac-card-top {
+    position: absolute;
+    top: 11px;
+    left: 12px;
+    right: 10px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  #board-screen #devices-page .dv-mac-orb {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #94a3b8;
+    border: 1.5px solid rgba(255, 255, 255, 0.85);
+    flex-shrink: 0;
+  }
+  #board-screen #devices-page .dv-mac-orb.is-on {
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+  }
+  #board-screen #devices-page .dv-mac-tag {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.38);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 590;
+    display: inline-flex;
+    align-items: center;
+  }
+  #board-screen #devices-page .dv-mac-more {
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(15, 23, 42, 0.34);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.78;
+    transition: opacity .15s ease, background .15s ease;
+  }
+  #board-screen #devices-page .dv-mac-card:hover .dv-mac-more,
+  #board-screen #devices-page .dv-mac-more:hover {
+    opacity: 1;
+    background: rgba(15, 23, 42, 0.56);
+  }
+  #board-screen #devices-page .dv-mac-more svg {
+    width: 14px;
+    height: 14px;
+  }
+  #board-screen #devices-page .dv-mac-card-foot {
+    position: absolute;
+    left: 13px;
+    right: 13px;
+    bottom: 11px;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    pointer-events: none;
+  }
+  #board-screen #devices-page .dv-mac-card-name {
+    font-size: 14.5px;
+    font-weight: 660;
+    color: #ffffff;
+    letter-spacing: -0.01em;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #board-screen #devices-page .dv-mac-card-sub {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.86);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Desktop List View */
+  #board-screen #devices-page .dv-mac-list {
+    max-width: 920px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 14px;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  #board-screen #devices-page .dv-mac-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    cursor: pointer;
+    transition: background .14s ease;
+  }
+  #board-screen #devices-page .dv-mac-row + .dv-mac-row {
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  #board-screen #devices-page .dv-mac-row:hover {
+    background: #f8f9fb;
+  }
+  #board-screen #devices-page .dv-mac-row-thumb {
+    position: relative;
+    width: 72px;
+    aspect-ratio: 16 / 10;
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  #board-screen #devices-page .dv-mac-row-thumb .dv-mac-orb {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    width: 8px;
+    height: 8px;
+  }
+  #board-screen #devices-page .dv-mac-row-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  #board-screen #devices-page .dv-mac-row-info strong {
+    font-size: 14px;
+    font-weight: 620;
+    color: #111318;
+  }
+  #board-screen #devices-page .dv-mac-row-info span {
+    font-size: 12px;
+    color: #6b7280;
+  }
+  #board-screen #devices-page .dv-mac-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #f3f4f6;
+    color: #6b7280;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  #board-screen #devices-page .dv-mac-pill.is-on {
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+  }
+  #board-screen #devices-page .dv-mac-row-acts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #board-screen #devices-page .dv-mac-btn-primary {
+    height: 30px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: #4f46e5;
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  #board-screen #devices-page .dv-mac-btn-primary:hover {
+    background: #4338ca;
+  }
+  #board-screen #devices-page .dv-mac-btn-primary:disabled {
+    background: #e5e7eb;
+    color: #9ca3af;
+    cursor: default;
+  }
+  #board-screen #devices-page .dv-mac-btn-ghost {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    background: #ffffff;
+    color: #374151;
+    font-size: 12.5px;
+    font-weight: 560;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #board-screen #devices-page .dv-mac-btn-ghost:hover {
+    background: #f3f4f6;
+  }
+  #board-screen #devices-page .dv-mac-btn-ghost svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  /* Desktop Empty & Native Settings Panes (Local / Privacy / Logs) */
+  #board-screen #devices-page .dv-mac-empty {
+    max-width: 480px;
+    margin: 48px auto;
+    padding: 34px 28px;
+    border-radius: 18px;
+    background: #f8f9fb;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  #board-screen #devices-page .dv-mac-empty-ico {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.07);
+    color: #6b7280;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #board-screen #devices-page .dv-mac-empty-ico svg {
+    width: 22px;
+    height: 22px;
+  }
+  #board-screen #devices-page .dv-mac-empty strong {
+    font-size: 15.5px;
+    font-weight: 650;
+    color: #111318;
+  }
+  #board-screen #devices-page .dv-mac-empty p {
+    font-size: 13px;
+    color: #6b7280;
+    line-height: 1.55;
+  }
+
+  #board-screen #devices-page .dv-mac-pane {
+    max-width: 740px;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  #board-screen #devices-page .dv-mac-pane-wide {
+    max-width: 860px;
+  }
+  #board-screen #devices-page .dv-mac-id-card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 16px 18px;
+    border-radius: 16px;
+    background: #f8f9fb;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  #board-screen #devices-page .dv-mac-id-thumb {
+    position: relative;
+    width: 92px;
+    aspect-ratio: 16 / 10;
+    border-radius: 10px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  #board-screen #devices-page .dv-mac-id-thumb .dv-mac-orb {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 8px;
+    height: 8px;
+  }
+  #board-screen #devices-page .dv-mac-id-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  #board-screen #devices-page .dv-mac-id-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  #board-screen #devices-page .dv-mac-id-title strong {
+    font-size: 15.5px;
+    font-weight: 660;
+    color: #111318;
+  }
+  #board-screen #devices-page .dv-mac-self-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(79, 70, 229, 0.1);
+    color: #4f46e5;
+    font-size: 11px;
+    font-weight: 620;
+  }
+  #board-screen #devices-page .dv-mac-id-meta p {
+    font-size: 12.5px;
+    color: #6b7280;
+    line-height: 1.45;
+  }
+  #board-screen #devices-page .dv-mac-panel {
+    background: #f8f9fb;
+    border: 1px solid rgba(15, 23, 42, 0.07);
+    border-radius: 16px;
+    padding: 4px 18px;
+  }
+  #board-screen #devices-page .dv-mac-privacy-body {
+    padding: 14px 0 16px;
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #board-screen #devices-page .dv-mac-logs-panel {
+    padding: 16px 20px;
+  }
+  #board-screen #devices-page .dv-tl-time-inline {
+    margin-left: auto;
+    font-size: 12px;
+    color: #8a909e;
+  }
+
+  /* Desktop Light-Mode Pre-Connect Sheet (Replaces giant dark void!) */
+  .dev-live-modal.dv-s5-session.is-preconnect {
+    background: rgba(244, 245, 248, 0.94);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    color: #111318;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dev-live-bar {
+    background: rgba(255, 255, 255, 0.9);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+    color: #111318;
+    padding: 10px 24px;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dev-live-app {
+    color: #6b7280;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dev-live-btn {
+    border-color: rgba(15, 23, 42, 0.12);
+    background: #ffffff;
+    color: #374151;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dev-live-btn:hover {
+    background: #f3f4f6;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dev-live-close {
+    border-color: rgba(220, 38, 38, 0.25);
+    background: rgba(239, 68, 68, 0.08);
+    color: #dc2626;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-connect-gate {
+    max-width: 780px;
+    width: calc(100% - 48px);
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 22px;
+    padding: 28px;
+    box-shadow:
+      0 30px 64px -24px rgba(15, 23, 42, 0.2),
+      0 4px 14px -4px rgba(15, 23, 42, 0.06);
+    display: grid;
+    grid-template-columns: 1.12fr 1fr;
+    align-items: center;
+    gap: 28px;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-preview {
+    max-width: none;
+    aspect-ratio: 16 / 10;
+    border-radius: 14px;
+    box-shadow: 0 14px 32px -16px rgba(15, 23, 42, 0.35);
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-panel {
+    align-items: stretch;
+    gap: 14px;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-head-pc {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-head-pc strong {
+    font-size: 18px;
+    font-weight: 680;
+    color: #111318;
+    letter-spacing: -0.02em;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-head-pc span {
+    font-size: 12.5px;
+    color: #6b7280;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-caps {
+    justify-content: flex-start;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-cap {
+    background: #f3f4f6;
+    border-color: rgba(15, 23, 42, 0.08);
+    color: #4b5563;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-cap.is-ok {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.28);
+    color: #047857;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-cap.is-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.28);
+    color: #b45309;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-cap.is-purple {
+    background: rgba(124, 58, 237, 0.1);
+    border-color: rgba(124, 58, 237, 0.26);
+    color: #6d28d9;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-mode-btn {
+    background: #f8f9fb;
+    border-color: rgba(15, 23, 42, 0.1);
+    color: #1f2430;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-mode-btn span {
+    color: #6b7280;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-mode-btn.is-active {
+    background: rgba(79, 70, 229, 0.08);
+    border-color: #4f46e5;
+    box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.22);
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-mode-btn.is-active strong {
+    color: #3730a3;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-connect-btn {
+    max-width: none;
+    height: 44px;
+    border-radius: 12px;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-connect-btn.is-disabled {
+    background: #f3f4f6;
+    color: #9ca3af;
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow: none;
+  }
+  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-gate-tip {
+    text-align: left;
+    color: #6b7280;
+  }
+
+  /* Centered macOS Modal Dialog for Manage Sheet on PC */
+  .dv-sheet-backdrop {
+    align-items: center;
+    padding: 24px;
+  }
+  .dv-sheet {
+    max-width: 480px;
+    border-radius: 20px;
+    padding: 20px 22px 22px;
+    box-shadow: 0 28px 64px -18px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.06);
+    transform: translateY(8px) scale(0.97);
+    transition: transform .18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .dv-sheet-backdrop.is-open .dv-sheet {
+    transform: translateY(0) scale(1);
+  }
+  .dv-sheet-grab {
+    display: none;
+  }
+}
