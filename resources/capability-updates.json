@@ -47,5 +47,12 @@
     "capabilityKey": "remote_desktop_control",
     "ownerOnly": true,
     "summary": "YZ 在 Famila 桌面端为你新增了受控远端桌面键鼠操控能力：当 YZ 在电脑托盘打开「远端桌面操控」并明确让你帮忙点窗口、输入文字、滚屏或按快捷键时，你可以先用 view_device_screen 看清屏幕，再调用 operate_device_desktop 按归一化坐标（0~1）执行操作并自动回看操作后的画面（严格受隐私黑名单与急停热键保护）。"
+  },
+  {
+    "id": "2027-01-02-full-desktop-uia-fast-control",
+    "date": "2027-01-02",
+    "capabilityKey": "remote_desktop_control",
+    "ownerOnly": true,
+    "summary": "YZ 为你全面升级了 Windows 桌面极速操控能力：新增 inspect_device_ui 毫秒级扫描显示器列表、打开窗口和 Windows UIA 可点击控件树（带 #ref 编号），operate_device_desktop 现支持单次最多 20 步动作，包含按 #ref 零偏差快点（click_ref/double_click_ref/right_click_ref）、快速连点（count）、三击、按住/松开键鼠、剪贴板极速粘贴与读取（paste_text/read_clipboard）、直接置顶切换窗口（focus_window）、打开应用或网址（open_app/open_url）以及多显示器切换（monitorIndex）。"
   }
 ]

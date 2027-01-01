@@ -71,19 +71,86 @@ export interface RemoteDeviceRecord {
   effectiveCodexEnabled: boolean
 }
 
+export interface DesktopMonitorInfo {
+  index: number
+  name: string
+  left: number
+  top: number
+  width: number
+  height: number
+  primary: boolean
+}
+
+export interface DesktopWindowEntry {
+  hwnd: number
+  title: string
+  app: string
+  minimized: boolean
+  active: boolean
+  monitorIndex: number
+}
+
+export interface DesktopUiElementInfo {
+  ref: number
+  role: string
+  name: string
+  value?: string
+  x: number
+  y: number
+  w: number
+  h: number
+  px?: number
+  py?: number
+  monitorIndex: number
+}
+
 export interface DesktopControlAction {
-  type: 'move' | 'click' | 'double_click' | 'right_click' | 'drag' | 'scroll' | 'type_text' | 'hotkey' | 'wait'
+  type:
+    | 'move'
+    | 'click'
+    | 'double_click'
+    | 'triple_click'
+    | 'right_click'
+    | 'mouse_down'
+    | 'mouse_up'
+    | 'drag'
+    | 'scroll'
+    | 'click_ref'
+    | 'double_click_ref'
+    | 'right_click_ref'
+    | 'hover_ref'
+    | 'type_text'
+    | 'paste_text'
+    | 'hotkey'
+    | 'key'
+    | 'key_down'
+    | 'key_up'
+    | 'focus_window'
+    | 'open_app'
+    | 'open_url'
+    | 'read_clipboard'
+    | 'set_clipboard'
+    | 'wait'
   x?: number
   y?: number
   toX?: number
   toY?: number
   button?: 'left' | 'right' | 'middle'
   double?: boolean
+  count?: number
+  intervalMs?: number
+  ref?: number
+  refId?: number
   deltaX?: number
   deltaY?: number
   text?: string
   keys?: string[]
   ms?: number
+  windowTitle?: string
+  appName?: string
+  hwnd?: number
+  target?: string
+  restoreClipboard?: boolean
 }
 
 export interface DeviceControlSubmission {
@@ -93,6 +160,10 @@ export interface DeviceControlSubmission {
   executed?: number
   mime?: string
   base64?: string
+  monitors?: DesktopMonitorInfo[]
+  openWindows?: DesktopWindowEntry[]
+  uiElements?: DesktopUiElementInfo[]
+  clipboardText?: string
   activeApp?: string
   activeWindowTitle?: string
   message?: string
@@ -109,6 +180,10 @@ export interface RemoteDesktopControlResult {
   activeWindowTitle?: string
   mime?: string
   buffer?: Buffer
+  monitors?: DesktopMonitorInfo[]
+  openWindows?: DesktopWindowEntry[]
+  uiElements?: DesktopUiElementInfo[]
+  clipboardText?: string
   message: string
 }
 
@@ -160,6 +235,9 @@ export type DevicePollCommand =
       command: 'capture_screen'
       requestId: string
       reason: string
+      monitorIndex?: number
+      includeUiTree?: boolean
+      inspectOnly?: boolean
       createdAt: number
     }
   | {
@@ -191,6 +269,7 @@ export type DevicePollCommand =
       reason: string
       actions: DesktopControlAction[]
       captureAfter: boolean
+      includeUiTree?: boolean
       monitorIndex?: number
       createdAt: number
     }
@@ -273,6 +352,9 @@ export interface DeviceCaptureSubmission {
   status?: string
   mime?: string
   base64?: string
+  monitors?: DesktopMonitorInfo[]
+  openWindows?: DesktopWindowEntry[]
+  uiElements?: DesktopUiElementInfo[]
   activeApp?: string
   activeWindowTitle?: string
   message?: string
@@ -296,6 +378,9 @@ export interface RemoteScreenCaptureResult {
   activeWindowTitle?: string
   mime?: string
   buffer?: Buffer
+  monitors?: DesktopMonitorInfo[]
+  openWindows?: DesktopWindowEntry[]
+  uiElements?: DesktopUiElementInfo[]
   message: string
 }
 
@@ -465,6 +550,7 @@ interface PendingCapture {
   deviceName: string
   platform: DevicePlatform
   reason: string
+  inspectOnly?: boolean
   createdAt: number
   dispatched: boolean
   resolve: (result: RemoteScreenCaptureResult) => void
@@ -524,9 +610,95 @@ const LIVE_SESSION_IDLE_MS = 45_000
 const LIVE_SESSION_MAX_MS = 10 * 60_000
 const CONTROL_WAIT_TIMEOUT_MS = 18_000
 
+function sanitizeMonitors(raw: unknown): DesktopMonitorInfo[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const out: DesktopMonitorInfo[] = []
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue
+    const m = item as Record<string, unknown>
+    out.push({
+      index: Math.max(0, Math.round(Number(m.index ?? out.length))),
+      name: clip(m.name, 40) || `屏幕 ${out.length + 1}`,
+      left: Math.round(Number(m.left ?? 0)),
+      top: Math.round(Number(m.top ?? 0)),
+      width: Math.max(1, Math.round(Number(m.width ?? 0))),
+      height: Math.max(1, Math.round(Number(m.height ?? 0))),
+      primary: Boolean(m.primary)
+    })
+  }
+  return out.length ? out : undefined
+}
+
+function sanitizeWindows(raw: unknown): DesktopWindowEntry[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const out: DesktopWindowEntry[] = []
+  for (const item of raw.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue
+    const w = item as Record<string, unknown>
+    out.push({
+      hwnd: Math.max(0, Math.round(Number(w.hwnd ?? 0))),
+      title: clip(redactText(String(w.title ?? '')), 90),
+      app: clip(w.app, 48),
+      minimized: Boolean(w.minimized),
+      active: Boolean(w.active),
+      monitorIndex: Math.max(0, Math.min(7, Math.round(Number(w.monitorIndex ?? 0))))
+    })
+  }
+  return out.length ? out : undefined
+}
+
+function sanitizeUiElements(raw: unknown): DesktopUiElementInfo[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const out: DesktopUiElementInfo[] = []
+  for (const item of raw.slice(0, 90)) {
+    if (!item || typeof item !== 'object') continue
+    const e = item as Record<string, unknown>
+    const ref = Math.round(Number(e.ref ?? 0))
+    if (ref <= 0) continue
+    out.push({
+      ref,
+      role: clip(e.role, 24) || 'Control',
+      name: clip(redactText(String(e.name ?? '')), 64),
+      ...(typeof e.value === 'string' && e.value ? { value: clip(redactText(e.value), 64) } : {}),
+      x: Number(Math.max(0, Math.min(1, Number(e.x ?? 0))).toFixed(3)),
+      y: Number(Math.max(0, Math.min(1, Number(e.y ?? 0))).toFixed(3)),
+      w: Number(Math.max(0, Math.min(1, Number(e.w ?? 0))).toFixed(3)),
+      h: Number(Math.max(0, Math.min(1, Number(e.h ?? 0))).toFixed(3)),
+      monitorIndex: Math.max(0, Math.min(7, Math.round(Number(e.monitorIndex ?? 0))))
+    })
+  }
+  return out.length ? out : undefined
+}
+
 function sanitizeControlActions(raw: unknown): DesktopControlAction[] {
   if (!Array.isArray(raw)) return []
-  const allowed = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'type_text', 'hotkey', 'wait'])
+  const allowed = new Set([
+    'move',
+    'click',
+    'double_click',
+    'triple_click',
+    'right_click',
+    'mouse_down',
+    'mouse_up',
+    'drag',
+    'scroll',
+    'click_ref',
+    'double_click_ref',
+    'right_click_ref',
+    'hover_ref',
+    'type_text',
+    'paste_text',
+    'hotkey',
+    'key',
+    'key_down',
+    'key_up',
+    'focus_window',
+    'open_app',
+    'open_url',
+    'read_clipboard',
+    'set_clipboard',
+    'wait'
+  ])
   const out: DesktopControlAction[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
@@ -540,16 +712,25 @@ function sanitizeControlActions(raw: unknown): DesktopControlAction[] {
     if (typeof a.toY === 'number' && Number.isFinite(a.toY)) clean.toY = Math.max(0, Math.min(1, a.toY))
     if (a.button === 'left' || a.button === 'right' || a.button === 'middle') clean.button = a.button
     if (typeof a.double === 'boolean') clean.double = a.double
-    if (typeof a.deltaX === 'number' && Number.isFinite(a.deltaX)) clean.deltaX = Math.max(-10, Math.min(10, Math.round(a.deltaX)))
-    if (typeof a.deltaY === 'number' && Number.isFinite(a.deltaY)) clean.deltaY = Math.max(-10, Math.min(10, Math.round(a.deltaY)))
-    if (typeof a.text === 'string' && a.text.length > 0) clean.text = a.text.slice(0, 1000)
+    if (typeof a.count === 'number' && Number.isFinite(a.count)) clean.count = Math.max(1, Math.min(20, Math.round(a.count)))
+    if (typeof a.intervalMs === 'number' && Number.isFinite(a.intervalMs)) clean.intervalMs = Math.max(15, Math.min(500, Math.round(a.intervalMs)))
+    const rawRef = typeof a.ref === 'number' ? a.ref : typeof a.refId === 'number' ? a.refId : undefined
+    if (typeof rawRef === 'number' && Number.isFinite(rawRef) && rawRef > 0) clean.refId = Math.round(rawRef)
+    if (typeof a.deltaX === 'number' && Number.isFinite(a.deltaX)) clean.deltaX = Math.max(-15, Math.min(15, Math.round(a.deltaX)))
+    if (typeof a.deltaY === 'number' && Number.isFinite(a.deltaY)) clean.deltaY = Math.max(-15, Math.min(15, Math.round(a.deltaY)))
+    if (typeof a.text === 'string' && a.text.length > 0) clean.text = a.text.slice(0, 8000)
     if (Array.isArray(a.keys)) {
       const ks = a.keys.map((k) => clip(k, 24)).filter(Boolean).slice(0, 6)
       if (ks.length) clean.keys = ks
     }
-    if (typeof a.ms === 'number' && Number.isFinite(a.ms)) clean.ms = Math.max(50, Math.min(3000, Math.round(a.ms)))
+    if (typeof a.ms === 'number' && Number.isFinite(a.ms)) clean.ms = Math.max(30, Math.min(5000, Math.round(a.ms)))
+    if (typeof a.windowTitle === 'string' && a.windowTitle.trim()) clean.windowTitle = clip(a.windowTitle, 100)
+    if (typeof a.appName === 'string' && a.appName.trim()) clean.appName = clip(a.appName, 64)
+    if (typeof a.hwnd === 'number' && Number.isFinite(a.hwnd) && a.hwnd > 0) clean.hwnd = Math.round(a.hwnd)
+    if (typeof a.target === 'string' && a.target.trim()) clean.target = clip(a.target, 500)
+    if (typeof a.restoreClipboard === 'boolean') clean.restoreClipboard = a.restoreClipboard
     out.push(clean)
-    if (out.length >= 12) break
+    if (out.length >= 20) break
   }
   return out
 }
@@ -1264,6 +1445,27 @@ export class RemoteDeviceHub {
       return { ok: true, accepted: true }
     }
 
+    const monitors = sanitizeMonitors(submission.monitors)
+    const openWindows = sanitizeWindows(submission.openWindows)
+    const uiElements = sanitizeUiElements(submission.uiElements)
+
+    if (pending.inspectOnly) {
+      pending.resolve({
+        ok: true,
+        status: 'ok',
+        deviceId,
+        deviceName: pending.deviceName,
+        platform: pending.platform,
+        activeApp: rawApp,
+        activeWindowTitle: rawTitle,
+        monitors,
+        openWindows,
+        uiElements,
+        message: '已扫描桌面窗口与前台可交互 UI 控件树。'
+      })
+      return { ok: true, accepted: true }
+    }
+
     const b64 = typeof submission.base64 === 'string' ? submission.base64.trim() : ''
     if (!b64 || b64.length > Math.ceil((MAX_SCREENSHOT_BYTES * 4) / 3) + 64) {
       const msg = '设备返回的截图数据无效或超过大小限制。'
@@ -1327,6 +1529,9 @@ export class RemoteDeviceHub {
       activeWindowTitle: rawTitle,
       mime: detectedMime,
       buffer,
+      monitors,
+      openWindows,
+      uiElements,
       message: '已取得当前屏幕画面（仅本轮临时查看，未落盘）。'
     })
     return { ok: true, accepted: true }
@@ -1366,7 +1571,8 @@ export class RemoteDeviceHub {
   async requestScreenCapture(
     deviceQuery?: string,
     reason = '主人请求查看当前屏幕',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    opts?: { monitorIndex?: number; includeUiTree?: boolean; inspectOnly?: boolean }
   ): Promise<RemoteScreenCaptureResult> {
     if (!this.owner) {
       return { ok: false, status: 'disabled', message: '远端屏幕感知仅对主人开放。' }
@@ -1441,6 +1647,7 @@ export class RemoteDeviceHub {
         deviceName: dev.name,
         platform: dev.platform,
         reason: cleanReason,
+        inspectOnly: Boolean(opts?.inspectOnly),
         createdAt,
         dispatched: false,
         resolve: finish,
@@ -1450,10 +1657,14 @@ export class RemoteDeviceHub {
       this.pendingByRequest.set(requestId, pending)
       signal?.addEventListener('abort', onAbort, { once: true })
 
+      const monitorIndex = Number.isFinite(opts?.monitorIndex) ? Math.max(0, Math.min(7, Math.round(Number(opts?.monitorIndex)))) : 0
       const dispatched = this.enqueueCommand(dev.id, {
         command: 'capture_screen',
         requestId,
         reason: cleanReason,
+        monitorIndex,
+        includeUiTree: opts?.includeUiTree !== false,
+        inspectOnly: Boolean(opts?.inspectOnly),
         createdAt
       })
       if (dispatched) pending.dispatched = true
@@ -1861,7 +2072,7 @@ export class RemoteDeviceHub {
   async requestDesktopControl(
     deviceQuery: string | undefined,
     rawActions: unknown,
-    options?: { reason?: string; captureAfter?: boolean; signal?: AbortSignal; auditLog?: boolean; monitorIndex?: number }
+    options?: { reason?: string; captureAfter?: boolean; includeUiTree?: boolean; signal?: AbortSignal; auditLog?: boolean; monitorIndex?: number }
   ): Promise<RemoteDesktopControlResult> {
     if (!this.owner) {
       return { ok: false, status: 'disabled', message: '远端桌面操控仅对主人开放。' }
@@ -1954,6 +2165,7 @@ export class RemoteDeviceHub {
         reason: cleanReason,
         actions,
         captureAfter,
+        includeUiTree: options?.includeUiTree !== false,
         monitorIndex,
         createdAt: Date.now()
       })
@@ -2001,6 +2213,14 @@ export class RemoteDeviceHub {
       }
     }
 
+    const monitors = sanitizeMonitors(submission.monitors)
+    const openWindows = sanitizeWindows(submission.openWindows)
+    const uiElements = blocked ? undefined : sanitizeUiElements(submission.uiElements)
+    const clipboardText =
+      !blocked && typeof submission.clipboardText === 'string'
+        ? clip(redactText(submission.clipboardText), 8000)
+        : undefined
+
     pending.resolve({
       ok: true,
       status: 'ok',
@@ -2012,6 +2232,10 @@ export class RemoteDeviceHub {
       activeWindowTitle: blocked ? '' : rawTitle,
       mime,
       buffer,
+      monitors,
+      openWindows,
+      uiElements,
+      clipboardText,
       message: clip(redactText(submission.message ?? ''), 240) || '已完成桌面操控。'
     })
     return { ok: true, accepted: true }

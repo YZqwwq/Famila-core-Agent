@@ -1,6 +1,6 @@
 [package]
 name = "famila-desktop"
-version = "0.2.6"
+version = "0.2.7"
 description = "Famila cross-platform desktop companion shell"
 authors = ["YZ"]
 edition = "2021"
@@ -31,3 +31,11 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+] }

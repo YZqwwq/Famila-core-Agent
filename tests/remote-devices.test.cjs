@@ -829,6 +829,81 @@ test('RemoteDeviceHub: native desktop control (AI operate_device_desktop) and MJ
     const injected = secondCall.messages.find((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
     assert.ok(injected, 'expected post-action screenshot injection for operate_device_desktop')
 
+    // 2b. Fast UIA inspectOnly capture (zero image bytes) + click_ref / paste_text / focus_window / read_clipboard roundtrip
+    const inspectPoll = fetch(`${baseUrl}/api/devices/poll?allow=1&control=1&waitMs=4000`, { headers: devHeaders }).then((r) => r.json())
+    await new Promise((r) => setTimeout(r, 60))
+    const inspectReq = rt.remoteDevices.requestScreenCapture('Windows', '快速扫描控件树', undefined, {
+      monitorIndex: 1,
+      includeUiTree: true,
+      inspectOnly: true
+    })
+    const inspectCmd = await inspectPoll
+    assert.equal(inspectCmd.command?.command, 'capture_screen')
+    assert.equal(inspectCmd.command?.inspectOnly, true)
+    assert.equal(inspectCmd.command?.monitorIndex, 1)
+    await fetch(`${baseUrl}/api/devices/result`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        requestId: inspectCmd.command.requestId,
+        ok: true,
+        status: 'ok',
+        activeApp: 'Code',
+        activeWindowTitle: 'main.ts',
+        monitors: [
+          { index: 0, name: '主屏', left: 0, top: 0, width: 2560, height: 1440, primary: true },
+          { index: 1, name: '副屏 2', left: 2560, top: 0, width: 2560, height: 1440, primary: false }
+        ],
+        openWindows: [{ hwnd: 12345, title: 'main.ts - Code', app: 'Code', minimized: false, active: true, monitorIndex: 1 }],
+        uiElements: [{ ref: 7, role: 'Button', name: '发布', x: 0.85, y: 0.12, w: 0.05, h: 0.03, monitorIndex: 1 }]
+      })
+    })
+    const inspectRes = await inspectReq
+    assert.equal(inspectRes.ok, true)
+    assert.equal(inspectRes.buffer, undefined)
+    assert.equal(inspectRes.monitors?.length, 2)
+    assert.equal(inspectRes.openWindows?.[0]?.app, 'Code')
+    assert.equal(inspectRes.uiElements?.[0]?.ref, 7)
+    assert.equal(inspectRes.uiElements?.[0]?.name, '发布')
+
+    const refPoll = fetch(`${baseUrl}/api/devices/poll?allow=1&control=1&waitMs=4000`, { headers: devHeaders }).then((r) => r.json())
+    await new Promise((r) => setTimeout(r, 60))
+    const refCtrlReq = rt.remoteDevices.requestDesktopControl(
+      'Windows',
+      [
+        { type: 'focus_window', appName: 'Code' },
+        { type: 'click_ref', ref: 7, count: 2 },
+        { type: 'paste_text', text: '极速粘贴中文', restoreClipboard: true },
+        { type: 'read_clipboard' }
+      ],
+      { reason: '快速点击控件并粘贴', captureAfter: false, includeUiTree: true, monitorIndex: 1 }
+    )
+    const refCmd = await refPoll
+    assert.equal(refCmd.command?.command, 'desktop_control')
+    assert.equal(refCmd.command?.actions?.length, 4)
+    assert.equal(refCmd.command?.actions?.[1]?.type, 'click_ref')
+    assert.equal(refCmd.command?.actions?.[1]?.refId, 7)
+    assert.equal(refCmd.command?.actions?.[1]?.count, 2)
+    assert.equal(refCmd.command?.actions?.[2]?.type, 'paste_text')
+    await fetch(`${baseUrl}/api/devices/control-result`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        requestId: refCmd.command.requestId,
+        ok: true,
+        status: 'ok',
+        executed: 4,
+        clipboardText: '已读取剪贴板内容',
+        activeApp: 'Code',
+        activeWindowTitle: 'main.ts',
+        message: '已执行 4 步桌面操作'
+      })
+    })
+    const refCtrlRes = await refCtrlReq
+    assert.equal(refCtrlRes.ok, true)
+    assert.equal(refCtrlRes.executed, 4)
+    assert.equal(refCtrlRes.clipboardText, '已读取剪贴板内容')
+
     // 3. Live takeover stream lifecycle: start -> live_start -> binary JPEG frame -> MJPEG stream -> stop -> 410
     const liveStartRes = await fetch(`${baseUrl}/api/devices/${regData.device.id}/live/start`, {
       method: 'POST',

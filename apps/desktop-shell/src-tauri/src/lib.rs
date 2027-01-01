@@ -1,6 +1,7 @@
 mod desktop_control;
 mod local_codex;
 mod remote_screen;
+mod ui_automation;
 mod video_stream;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};

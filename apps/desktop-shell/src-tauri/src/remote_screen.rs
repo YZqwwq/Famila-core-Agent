@@ -138,6 +138,10 @@ pub(crate) struct PollCommand {
     pub bitrate_kbps: u32,
     #[serde(default)]
     pub monitor_index: usize,
+    #[serde(default)]
+    pub include_ui_tree: bool,
+    #[serde(default)]
+    pub inspect_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +172,14 @@ struct ControlResultSubmission {
     mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monitors: Option<Vec<crate::desktop_control::MonitorInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_windows: Option<Vec<crate::ui_automation::WindowEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_elements: Option<Vec<crate::ui_automation::UiElementInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clipboard_text: Option<String>,
     active_app: String,
     active_window_title: String,
     message: String,
@@ -183,6 +195,12 @@ struct CaptureSubmission {
     mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monitors: Option<Vec<crate::desktop_control::MonitorInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_windows: Option<Vec<crate::ui_automation::WindowEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_elements: Option<Vec<crate::ui_automation::UiElementInfo>>,
     active_app: String,
     active_window_title: String,
     message: String,
@@ -744,6 +762,9 @@ async fn handle_capture_command(
             status: "disabled_by_user".into(),
             mime: None,
             base64: None,
+            monitors: None,
+            open_windows: None,
+            ui_elements: None,
             active_app: String::new(),
             active_window_title: String::new(),
             message: "该设备已暂停远端看屏，未执行截屏。".into(),
@@ -762,61 +783,100 @@ async fn handle_capture_command(
                 status: "blocked_blacklist".into(),
                 mime: None,
                 base64: None,
+                monitors: None,
+                open_windows: None,
+                ui_elements: None,
                 active_app: "隐私保护中".into(),
                 active_window_title: String::new(),
                 message: format!("本地隐私保护已拦截：{block_reason}，未拍摄屏幕。"),
             }
         } else {
-            let shot = tokio::task::spawn_blocking(|| {
-                match capture_screen_fast_jpeg(1600, 82) {
-                    Ok((bytes, _, _, _)) => Some((bytes, "image/jpeg")),
-                    Err(_) => capture_screen_bytes(false).ok().flatten(),
-                }
+            let mon_idx = cmd.monitor_index;
+            let want_ui = cmd.include_ui_tree || cmd.inspect_only || manager.is_control_enabled();
+            let inspect_only = cmd.inspect_only;
+            let (monitors, open_windows, ui_elements, shot) = tokio::task::spawn_blocking(move || {
+                let mons = crate::desktop_control::enumerate_monitors();
+                let wins = crate::ui_automation::list_open_windows();
+                let ui = if want_ui {
+                    crate::ui_automation::scan_foreground_ui_elements(mon_idx, 80)
+                } else {
+                    Vec::new()
+                };
+                let img = if inspect_only {
+                    None
+                } else {
+                    match capture_monitor_fast_jpeg(mon_idx, 1600, 82) {
+                        Ok((bytes, _, _, _)) => Some((bytes, "image/jpeg")),
+                        Err(_) => capture_screen_bytes(false).ok().flatten(),
+                    }
+                };
+                (mons, wins, ui, img)
             })
             .await
-            .ok()
-            .flatten();
+            .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new(), None));
 
-            match shot {
-                Some((bytes, mime)) => {
-                    let reason_text = if cmd.reason.trim().is_empty() {
-                        "远端只读查看当前屏幕".to_string()
-                    } else {
-                        cmd.reason.trim().chars().take(60).collect()
-                    };
-                    let app_note = if front.app_name.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!("（{}）", front.app_name.trim())
-                    };
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Famila 刚查看了你的屏幕")
-                        .body(format!("{reason_text}{app_note} · 仅本轮只读查看"))
-                        .show();
-
-                    CaptureSubmission {
-                        request_id: cmd.request_id,
-                        ok: true,
-                        status: "ok".into(),
-                        mime: Some(mime.to_string()),
-                        base64: Some(BASE64.encode(&bytes)),
-                        active_app: front.app_name.chars().take(80).collect(),
-                        active_window_title: front.window_title.chars().take(120).collect(),
-                        message: "已回传屏幕画面".into(),
-                    }
-                }
-                None => CaptureSubmission {
+            if inspect_only {
+                CaptureSubmission {
                     request_id: cmd.request_id,
-                    ok: false,
-                    status: "permission_denied".into(),
+                    ok: true,
+                    status: "ok".into(),
                     mime: None,
                     base64: None,
+                    monitors: if monitors.is_empty() { None } else { Some(monitors) },
+                    open_windows: if open_windows.is_empty() { None } else { Some(open_windows) },
+                    ui_elements: if ui_elements.is_empty() { None } else { Some(ui_elements) },
                     active_app: front.app_name.chars().take(80).collect(),
-                    active_window_title: String::new(),
-                    message: "未能截取屏幕（可能屏幕已锁屏，或尚未在系统设置里授予 Famila 屏幕录制权限）。".into(),
-                },
+                    active_window_title: front.window_title.chars().take(120).collect(),
+                    message: "已扫描桌面窗口与前台 UI 控件树".into(),
+                }
+            } else {
+                match shot {
+                    Some((bytes, mime)) => {
+                        let reason_text = if cmd.reason.trim().is_empty() {
+                            "远端只读查看当前屏幕".to_string()
+                        } else {
+                            cmd.reason.trim().chars().take(60).collect()
+                        };
+                        let app_note = if front.app_name.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!("（{}）", front.app_name.trim())
+                        };
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("Famila 刚查看了你的屏幕")
+                            .body(format!("{reason_text}{app_note} · 仅本轮只读查看"))
+                            .show();
+
+                        CaptureSubmission {
+                            request_id: cmd.request_id,
+                            ok: true,
+                            status: "ok".into(),
+                            mime: Some(mime.to_string()),
+                            base64: Some(BASE64.encode(&bytes)),
+                            monitors: if monitors.is_empty() { None } else { Some(monitors) },
+                            open_windows: if open_windows.is_empty() { None } else { Some(open_windows) },
+                            ui_elements: if ui_elements.is_empty() { None } else { Some(ui_elements) },
+                            active_app: front.app_name.chars().take(80).collect(),
+                            active_window_title: front.window_title.chars().take(120).collect(),
+                            message: "已回传屏幕画面".into(),
+                        }
+                    }
+                    None => CaptureSubmission {
+                        request_id: cmd.request_id,
+                        ok: false,
+                        status: "permission_denied".into(),
+                        mime: None,
+                        base64: None,
+                        monitors: if monitors.is_empty() { None } else { Some(monitors) },
+                        open_windows: if open_windows.is_empty() { None } else { Some(open_windows) },
+                        ui_elements: None,
+                        active_app: front.app_name.chars().take(80).collect(),
+                        active_window_title: String::new(),
+                        message: "未能截取屏幕（可能屏幕已锁屏，或尚未在系统设置里授予 Famila 屏幕录制权限）。".into(),
+                    },
+                }
             }
         }
     };
@@ -847,6 +907,10 @@ async fn handle_desktop_control_command(
             executed: 0,
             mime: None,
             base64: None,
+            monitors: None,
+            open_windows: None,
+            ui_elements: None,
+            clipboard_text: None,
             active_app: String::new(),
             active_window_title: String::new(),
             message: "该设备未开启「远端桌面操控」权限（可在托盘开启）。".into(),
@@ -859,6 +923,10 @@ async fn handle_desktop_control_command(
             executed: 0,
             mime: None,
             base64: None,
+            monitors: None,
+            open_windows: None,
+            ui_elements: None,
+            clipboard_text: None,
             active_app: String::new(),
             active_window_title: String::new(),
             message: "缺少可执行的键鼠动作。".into(),
@@ -878,6 +946,10 @@ async fn handle_desktop_control_command(
                 executed: 0,
                 mime: None,
                 base64: None,
+                monitors: None,
+                open_windows: None,
+                ui_elements: None,
+                clipboard_text: None,
                 active_app: "隐私保护中".into(),
                 active_window_title: String::new(),
                 message: format!("本地隐私保护已拦截：{block_reason}，已拒绝注入键鼠操作。"),
@@ -903,15 +975,22 @@ async fn handle_desktop_control_command(
             manager.kick_live_frame();
 
             match exec_res {
-                Ok(Ok(executed)) => {
+                Ok(Ok(exec_out)) => {
                     let mut post_mime: Option<String> = None;
                     let mut post_base64: Option<String> = None;
+                    let mut post_monitors: Option<Vec<crate::desktop_control::MonitorInfo>> = None;
+                    let mut post_windows: Option<Vec<crate::ui_automation::WindowEntry>> = None;
+                    let mut post_ui: Option<Vec<crate::ui_automation::UiElementInfo>> = None;
                     let mut post_app = front.app_name.chars().take(80).collect::<String>();
                     let mut post_title = front.window_title.chars().take(120).collect::<String>();
-                    let mut extra_note = String::new();
+                    let mut extra_note = if exec_out.notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!("（{}）", exec_out.notes.join("；"))
+                    };
 
-                    if cmd.capture_after {
-                        tokio::time::sleep(Duration::from_millis(220)).await;
+                    if cmd.capture_after || cmd.include_ui_tree {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
                         let after_front = tokio::task::spawn_blocking(query_frontmost_window_os)
                             .await
                             .ok()
@@ -922,15 +1001,42 @@ async fn handle_desktop_control_command(
                         {
                             post_app = "隐私保护中".into();
                             post_title = String::new();
-                            extra_note = "（操作后前台切入了隐私保护窗口，已省略回传截图）".into();
+                            extra_note.push_str("（操作后前台切入了隐私保护窗口，已省略回传截图）");
                         } else {
                             post_app = after_front.app_name.chars().take(80).collect();
                             post_title = after_front.window_title.chars().take(120).collect();
-                            if let Ok(Ok((bytes, _, _, _))) =
-                                tokio::task::spawn_blocking(move || capture_monitor_fast_jpeg(mon_idx, 1440, 78)).await
+                            let cap_after = cmd.capture_after;
+                            let want_ui = cmd.include_ui_tree || cap_after;
+                            if let Ok((mons, wins, ui, img)) = tokio::task::spawn_blocking(move || {
+                                let mons = crate::desktop_control::enumerate_monitors();
+                                let wins = crate::ui_automation::list_open_windows();
+                                let ui = if want_ui {
+                                    crate::ui_automation::scan_foreground_ui_elements(mon_idx, 80)
+                                } else {
+                                    Vec::new()
+                                };
+                                let img = if cap_after {
+                                    capture_monitor_fast_jpeg(mon_idx, 1440, 78).ok().map(|(b, _, _, _)| b)
+                                } else {
+                                    None
+                                };
+                                (mons, wins, ui, img)
+                            })
+                            .await
                             {
-                                post_mime = Some("image/jpeg".into());
-                                post_base64 = Some(BASE64.encode(&bytes));
+                                if !mons.is_empty() {
+                                    post_monitors = Some(mons);
+                                }
+                                if !wins.is_empty() {
+                                    post_windows = Some(wins);
+                                }
+                                if !ui.is_empty() {
+                                    post_ui = Some(ui);
+                                }
+                                if let Some(bytes) = img {
+                                    post_mime = Some("image/jpeg".into());
+                                    post_base64 = Some(BASE64.encode(&bytes));
+                                }
                             }
                         }
                     }
@@ -939,12 +1045,16 @@ async fn handle_desktop_control_command(
                         request_id: cmd.request_id,
                         ok: true,
                         status: "ok".into(),
-                        executed,
+                        executed: exec_out.executed,
                         mime: post_mime,
                         base64: post_base64,
+                        monitors: post_monitors,
+                        open_windows: post_windows,
+                        ui_elements: post_ui,
+                        clipboard_text: exec_out.clipboard_text,
                         active_app: post_app,
                         active_window_title: post_title,
-                        message: format!("已执行 {executed} 步桌面操作{extra_note}"),
+                        message: format!("已执行 {} 步桌面操作{extra_note}", exec_out.executed),
                     }
                 }
                 Ok(Err(err)) => ControlResultSubmission {
@@ -954,6 +1064,10 @@ async fn handle_desktop_control_command(
                     executed: 0,
                     mime: None,
                     base64: None,
+                    monitors: None,
+                    open_windows: None,
+                    ui_elements: None,
+                    clipboard_text: None,
                     active_app: front.app_name.chars().take(80).collect(),
                     active_window_title: String::new(),
                     message: err,
@@ -965,6 +1079,10 @@ async fn handle_desktop_control_command(
                     executed: 0,
                     mime: None,
                     base64: None,
+                    monitors: None,
+                    open_windows: None,
+                    ui_elements: None,
+                    clipboard_text: None,
                     active_app: front.app_name.chars().take(80).collect(),
                     active_window_title: String::new(),
                     message: "桌面操控任务异常中断。".into(),

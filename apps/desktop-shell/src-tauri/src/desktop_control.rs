@@ -19,6 +19,12 @@ pub struct DesktopControlAction {
     #[serde(default)]
     pub double: Option<bool>,
     #[serde(default)]
+    pub count: Option<u32>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+    #[serde(default, alias = "ref")]
+    pub ref_id: Option<u32>,
+    #[serde(default)]
     pub delta_x: Option<i32>,
     #[serde(default)]
     pub delta_y: Option<i32>,
@@ -28,6 +34,23 @@ pub struct DesktopControlAction {
     pub keys: Option<Vec<String>>,
     #[serde(default)]
     pub ms: Option<u64>,
+    #[serde(default)]
+    pub window_title: Option<String>,
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub hwnd: Option<u64>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub restore_clipboard: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ControlExecOutput {
+    pub executed: usize,
+    pub clipboard_text: Option<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -401,7 +424,7 @@ pub fn capture_monitor_fast_jpeg(
 
 /// Fast Win32 native mouse/keyboard injection via SendInput (normalized 0..1 on target monitor).
 #[cfg(target_os = "windows")]
-pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: usize) -> Result<usize, String> {
+pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: usize) -> Result<ControlExecOutput, String> {
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
 
@@ -530,6 +553,12 @@ pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: 
     };
     let abs_flags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 
+    let map_px = |px: i32, py: i32| -> (i32, i32) {
+        let nx = (((px as f64 - vx as f64) * 65535.0) / (vw - 1).max(1) as f64).round() as i32;
+        let ny = (((py as f64 - vy as f64) * 65535.0) / (vh - 1).max(1) as f64).round() as i32;
+        (nx.clamp(0, 65535), ny.clamp(0, 65535))
+    };
+
     let map_xy = |x: f64, y: f64| -> (i32, i32) {
         let cx = x.clamp(0.0, 1.0);
         let cy = y.clamp(0.0, 1.0);
@@ -552,18 +581,21 @@ pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: 
         }
     };
 
-    let mut executed = 0usize;
-    for act in actions.iter().take(12) {
+    let mut out = ControlExecOutput::default();
+    let mut held_keys: Vec<(u16, bool)> = Vec::new();
+    let mut held_mouse_up: Vec<u32> = Vec::new();
+
+    for act in actions.iter().take(20) {
         let kind = act.action_type.trim().to_ascii_lowercase();
         match kind.as_str() {
             "move" => {
                 if let (Some(x), Some(y)) = (act.x, act.y) {
                     let (nx, ny) = map_xy(x, y);
                     send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
-                    executed += 1;
+                    out.executed += 1;
                 }
             }
-            "click" | "double_click" | "right_click" => {
+            "click" | "double_click" | "triple_click" | "right_click" => {
                 let (down, up) = if kind == "right_click" {
                     (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
                 } else {
@@ -571,65 +603,137 @@ pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: 
                 };
                 if let (Some(x), Some(y)) = (act.x, act.y) {
                     let (nx, ny) = map_xy(x, y);
+                    let clicks = if let Some(c) = act.count {
+                        c.clamp(1, 20)
+                    } else if kind == "triple_click" {
+                        3
+                    } else if kind == "double_click" || act.double.unwrap_or(false) {
+                        2
+                    } else {
+                        1
+                    };
+                    let gap = act.interval_ms.unwrap_or(40).clamp(15, 500);
                     send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
-                    std::thread::sleep(Duration::from_millis(12));
-                    send_inputs(&[
-                        mouse_ev(nx, ny, 0, down | abs_flags),
-                        mouse_ev(nx, ny, 0, up | abs_flags),
-                    ]);
-                    if kind == "double_click" || act.double.unwrap_or(false) {
-                        std::thread::sleep(Duration::from_millis(45));
+                    std::thread::sleep(Duration::from_millis(10));
+                    for idx in 0..clicks {
                         send_inputs(&[
                             mouse_ev(nx, ny, 0, down | abs_flags),
                             mouse_ev(nx, ny, 0, up | abs_flags),
                         ]);
+                        if idx + 1 < clicks {
+                            std::thread::sleep(Duration::from_millis(gap));
+                        }
                     }
-                    executed += 1;
+                    out.executed += 1;
                 }
+            }
+            "click_ref" | "double_click_ref" | "right_click_ref" | "hover_ref" => {
+                if let Some(ref_id) = act.ref_id {
+                    if let Some(el) = crate::ui_automation::lookup_cached_ui_ref(ref_id) {
+                        let (nx, ny) = map_px(el.px, el.py);
+                        send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
+                        if kind != "hover_ref" {
+                            let (down, up) = if kind == "right_click_ref" {
+                                (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+                            } else {
+                                button_flags(act.button.as_deref())
+                            };
+                            let clicks = if let Some(c) = act.count {
+                                c.clamp(1, 20)
+                            } else if kind == "double_click_ref" || act.double.unwrap_or(false) {
+                                2
+                            } else {
+                                1
+                            };
+                            let gap = act.interval_ms.unwrap_or(40).clamp(15, 500);
+                            std::thread::sleep(Duration::from_millis(8));
+                            for idx in 0..clicks {
+                                send_inputs(&[
+                                    mouse_ev(nx, ny, 0, down | abs_flags),
+                                    mouse_ev(nx, ny, 0, up | abs_flags),
+                                ]);
+                                if idx + 1 < clicks {
+                                    std::thread::sleep(Duration::from_millis(gap));
+                                }
+                            }
+                        }
+                        out.notes.push(format!("命中控件 #{ref_id}({})", el.name));
+                        out.executed += 1;
+                    } else {
+                        out.notes.push(format!("未找到控件编号 #{ref_id}（请先刷新 UI 控件树）"));
+                    }
+                }
+            }
+            "mouse_down" => {
+                let (down, up) = button_flags(act.button.as_deref());
+                if let (Some(x), Some(y)) = (act.x, act.y) {
+                    let (nx, ny) = map_xy(x, y);
+                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
+                    std::thread::sleep(Duration::from_millis(8));
+                    send_inputs(&[mouse_ev(nx, ny, 0, down | abs_flags)]);
+                } else {
+                    send_inputs(&[mouse_ev(0, 0, 0, down)]);
+                }
+                if !held_mouse_up.contains(&up) {
+                    held_mouse_up.push(up);
+                }
+                out.executed += 1;
+            }
+            "mouse_up" => {
+                let (_down, up) = button_flags(act.button.as_deref());
+                if let (Some(x), Some(y)) = (act.x, act.y) {
+                    let (nx, ny) = map_xy(x, y);
+                    send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
+                    std::thread::sleep(Duration::from_millis(8));
+                    send_inputs(&[mouse_ev(nx, ny, 0, up | abs_flags)]);
+                } else {
+                    send_inputs(&[mouse_ev(0, 0, 0, up)]);
+                }
+                held_mouse_up.retain(|&f| f != up);
+                out.executed += 1;
             }
             "drag" => {
                 if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (act.x, act.y, act.to_x, act.to_y) {
                     let (down, up) = button_flags(act.button.as_deref());
                     let (nx1, ny1) = map_xy(x1, y1);
                     send_inputs(&[mouse_ev(nx1, ny1, 0, MOUSEEVENTF_MOVE | abs_flags)]);
-                    std::thread::sleep(Duration::from_millis(15));
+                    std::thread::sleep(Duration::from_millis(12));
                     send_inputs(&[mouse_ev(nx1, ny1, 0, down | abs_flags)]);
-                    let steps = 8;
+                    let steps = act.count.unwrap_or(10).clamp(4, 24);
                     for step in 1..=steps {
                         let t = (step as f64) / (steps as f64);
                         let (nx, ny) = map_xy(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
                         send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
-                        std::thread::sleep(Duration::from_millis(12));
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                     let (nx2, ny2) = map_xy(x2, y2);
                     send_inputs(&[mouse_ev(nx2, ny2, 0, up | abs_flags)]);
-                    executed += 1;
+                    out.executed += 1;
                 }
             }
             "scroll" => {
                 if let (Some(x), Some(y)) = (act.x, act.y) {
                     let (nx, ny) = map_xy(x, y);
                     send_inputs(&[mouse_ev(nx, ny, 0, MOUSEEVENTF_MOVE | abs_flags)]);
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(8));
                 }
                 if let Some(dy) = act.delta_y {
                     if dy != 0 {
-                        // Convention: positive deltaY scrolls down (negative Win32 wheel delta).
-                        let clicks = (-dy).clamp(-10, 10) * 120;
+                        let clicks = (-dy).clamp(-15, 15) * 120;
                         send_inputs(&[mouse_ev(0, 0, clicks as u32, MOUSEEVENTF_WHEEL)]);
                     }
                 }
                 if let Some(dx) = act.delta_x {
                     if dx != 0 {
-                        let clicks = dx.clamp(-10, 10) * 120;
+                        let clicks = dx.clamp(-15, 15) * 120;
                         send_inputs(&[mouse_ev(0, 0, clicks as u32, MOUSEEVENTF_HWHEEL)]);
                     }
                 }
-                executed += 1;
+                out.executed += 1;
             }
             "type_text" => {
                 if let Some(ref text) = act.text {
-                    let clipped: String = text.chars().take(1000).collect();
+                    let clipped: String = text.chars().take(2000).collect();
                     let mut batch = Vec::with_capacity(clipped.len() * 2);
                     for ch in clipped.chars() {
                         if ch == '\r' {
@@ -646,12 +750,54 @@ pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: 
                             batch.push(key_ev(0, code_unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
                         }
                     }
-                    // Send in small chunks so target apps never drop keystrokes.
                     for chunk in batch.chunks(32) {
                         send_inputs(chunk);
-                        std::thread::sleep(Duration::from_millis(6));
+                        std::thread::sleep(Duration::from_millis(5));
                     }
-                    executed += 1;
+                    out.executed += 1;
+                }
+            }
+            "paste_text" => {
+                if let Some(ref text) = act.text {
+                    let clipped: String = text.chars().take(8000).collect();
+                    let restore = act.restore_clipboard.unwrap_or(true);
+                    let prev = if restore {
+                        crate::ui_automation::read_clipboard_text().ok()
+                    } else {
+                        None
+                    };
+                    if crate::ui_automation::write_clipboard_text(&clipped).is_ok() {
+                        std::thread::sleep(Duration::from_millis(18));
+                        send_inputs(&[
+                            key_ev(0x11, 0, 0),
+                            key_ev(0x56, 0, 0),
+                            key_ev(0x56, 0, KEYEVENTF_KEYUP),
+                            key_ev(0x11, 0, KEYEVENTF_KEYUP),
+                        ]);
+                        std::thread::sleep(Duration::from_millis(65));
+                        if let Some(old_txt) = prev {
+                            let _ = crate::ui_automation::write_clipboard_text(&old_txt);
+                        }
+                        out.executed += 1;
+                    }
+                }
+            }
+            "read_clipboard" => {
+                match crate::ui_automation::read_clipboard_text() {
+                    Ok(txt) => {
+                        out.clipboard_text = Some(txt);
+                        out.executed += 1;
+                    }
+                    Err(e) => out.notes.push(e),
+                }
+            }
+            "set_clipboard" => {
+                if let Some(ref text) = act.text {
+                    let clipped: String = text.chars().take(8000).collect();
+                    match crate::ui_automation::write_clipboard_text(&clipped) {
+                        Ok(()) => out.executed += 1,
+                        Err(e) => out.notes.push(e),
+                    }
                 }
             }
             "hotkey" | "key" => {
@@ -663,32 +809,124 @@ pub fn execute_control_actions(actions: &[DesktopControlAction], monitor_index: 
                         }
                     }
                     if !vks.is_empty() {
-                        let mut seq = Vec::with_capacity(vks.len() * 2);
-                        for &(vk, ext) in &vks {
-                            seq.push(key_ev(vk, 0, if ext { KEYEVENTF_EXTENDEDKEY } else { 0 }));
+                        let repeats = act.count.unwrap_or(1).clamp(1, 20);
+                        let gap = act.interval_ms.unwrap_or(30).clamp(15, 400);
+                        for idx in 0..repeats {
+                            let mut seq = Vec::with_capacity(vks.len() * 2);
+                            for &(vk, ext) in &vks {
+                                seq.push(key_ev(vk, 0, if ext { KEYEVENTF_EXTENDEDKEY } else { 0 }));
+                            }
+                            for &(vk, ext) in vks.iter().rev() {
+                                seq.push(key_ev(
+                                    vk,
+                                    0,
+                                    KEYEVENTF_KEYUP | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 },
+                                ));
+                            }
+                            send_inputs(&seq);
+                            if idx + 1 < repeats {
+                                std::thread::sleep(Duration::from_millis(gap));
+                            }
                         }
-                        for &(vk, ext) in vks.iter().rev() {
+                        out.executed += 1;
+                    }
+                }
+            }
+            "key_down" => {
+                if let Some(ref keys) = act.keys {
+                    let mut seq = Vec::new();
+                    for k in keys.iter().take(6) {
+                        if let Some((vk, ext)) = map_key_to_vk(k) {
+                            seq.push(key_ev(vk, 0, if ext { KEYEVENTF_EXTENDEDKEY } else { 0 }));
+                            if !held_keys.contains(&(vk, ext)) {
+                                held_keys.push((vk, ext));
+                            }
+                        }
+                    }
+                    if !seq.is_empty() {
+                        send_inputs(&seq);
+                        out.executed += 1;
+                    }
+                }
+            }
+            "key_up" => {
+                if let Some(ref keys) = act.keys {
+                    let mut seq = Vec::new();
+                    for k in keys.iter().take(6) {
+                        if let Some((vk, ext)) = map_key_to_vk(k) {
                             seq.push(key_ev(
                                 vk,
                                 0,
                                 KEYEVENTF_KEYUP | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 },
                             ));
+                            held_keys.retain(|&p| p != (vk, ext));
                         }
+                    }
+                    if !seq.is_empty() {
                         send_inputs(&seq);
-                        executed += 1;
+                        out.executed += 1;
                     }
                 }
             }
+            "focus_window" => {
+                let q = act
+                    .window_title
+                    .as_deref()
+                    .or(act.app_name.as_deref())
+                    .or(act.target.as_deref())
+                    .unwrap_or("");
+                match crate::ui_automation::focus_window_by_query(q, act.hwnd) {
+                    Ok(matched) => {
+                        out.notes.push(format!("已切换窗口：{matched}"));
+                        std::thread::sleep(Duration::from_millis(120));
+                        out.executed += 1;
+                    }
+                    Err(e) => out.notes.push(e),
+                }
+            }
+            "open_app" | "open_url" => {
+                let target = act
+                    .target
+                    .as_deref()
+                    .or(act.text.as_deref())
+                    .or(act.app_name.as_deref())
+                    .unwrap_or("");
+                match crate::ui_automation::open_shell_target(target) {
+                    Ok(opened) => {
+                        out.notes.push(format!("已打开：{opened}"));
+                        std::thread::sleep(Duration::from_millis(180));
+                        out.executed += 1;
+                    }
+                    Err(e) => out.notes.push(e),
+                }
+            }
             "wait" => {
-                let ms = act.ms.unwrap_or(400).clamp(50, 3000);
+                let ms = act.ms.unwrap_or(400).clamp(30, 5000);
                 std::thread::sleep(Duration::from_millis(ms));
-                executed += 1;
+                out.executed += 1;
             }
             _ => {}
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(15));
     }
-    Ok(executed)
+
+    // Safety cleanup: always release any keys or mouse buttons left held at end of batch
+    for up in held_mouse_up.drain(..) {
+        send_inputs(&[mouse_ev(0, 0, 0, up)]);
+    }
+    if !held_keys.is_empty() {
+        let mut rel = Vec::with_capacity(held_keys.len());
+        for (vk, ext) in held_keys.drain(..).rev() {
+            rel.push(key_ev(
+                vk,
+                0,
+                KEYEVENTF_KEYUP | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 },
+            ));
+        }
+        send_inputs(&rel);
+    }
+
+    Ok(out)
 }
 
 #[cfg(target_os = "windows")]
@@ -753,6 +991,6 @@ fn map_key_to_vk(raw: &str) -> Option<(u16, bool)> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn execute_control_actions(_actions: &[DesktopControlAction], _monitor_index: usize) -> Result<usize, String> {
+pub fn execute_control_actions(_actions: &[DesktopControlAction], _monitor_index: usize) -> Result<ControlExecOutput, String> {
     Err("当前系统暂不支持内置键鼠远控（目前原生支持 Windows 端）".to_string())
 }

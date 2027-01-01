@@ -766,7 +766,7 @@ export class DirectChatEngine {
           hasLocalCodexFocus)
       if (hasRemoteDevices && typeof messages[0]?.content === 'string') {
         const ctrlHint = hasRemoteControlTool
-          ? '\n【远端桌面键鼠代操作】当 YZ 明确让你直接操作他电脑界面（点按钮、输入文字、滚屏、快捷键等）时，先用 view_device_screen 看清当前画面，再用 operate_device_desktop 按归一化坐标（x/y ∈ 0..1，左上角 0,0，右下角 1,1）执行操作；每次操作默认会自动回传操作后的截图供你确认结果（若托盘未开启「远端桌面操控」或命中隐私黑名单请如实告知，不可盲点）。'
+          ? '\n【远端桌面全量键鼠极速操控】当 YZ 让你操作他电脑时，优先用 inspect_device_ui（毫秒级极速扫描窗口列表与前台 Windows UIA 可点击控件 #ref，不传大图）或 view_device_screen（看图+控件树，支持 monitorIndex 切主/副屏），再用 operate_device_desktop 批量执行最多 20 步动作：优先用 click_ref/double_click_ref/right_click_ref 直接按控件编号 #ref 精准命中（像浏览器 ref 一样零偏差），大段中文/代码用 paste_text 瞬间粘贴，切软件用 focus_window / open_app / open_url，也支持 click(可传 count 连点)、triple_click、mouse_down/up、drag、scroll、type_text、hotkey(可传 count 重复)、key_down/up、read_clipboard/set_clipboard 与多屏 monitorIndex（受托盘开关与隐私黑名单保护）。'
           : ''
         const codexHint = hasLocalCodexTools
           ? '\n【本机 Codex 委派】当 YZ 让你操作或查看他电脑上的本地 Codex 时，可用 list_local_codex 查看白名单项目与最近会话，用 read_local_codex 读取会话/任务进展，用 dispatch_local_codex 在白名单项目里后台发起或续跑任务（受设备托盘「只读/允许改代码」权限与总开关约束），用 cancel_local_codex 随时中止。'
@@ -1048,12 +1048,14 @@ export class DirectChatEngine {
               type: 'function',
               function: {
                 name: 'view_device_screen',
-                description: '按需只读查看 YZ 在线电脑当前屏幕（阅后即焚，受黑名单保护；仅在对方需要时调用）。',
+                description: '按需查看 YZ 在线电脑当前屏幕（支持多屏 monitorIndex，同时附带显示器列表、打开窗口和前台可点击 UI 控件树 #ref 编号）。',
                 parameters: {
                   type: 'object',
                   properties: {
                     device: { type: 'string', description: '可选：设备名或 Mac/Windows' },
-                    reason: { type: 'string', description: '查看原因（会提示在对方设备上）' }
+                    reason: { type: 'string', description: '查看原因（会提示在对方设备上）' },
+                    monitorIndex: { type: 'integer', minimum: 0, maximum: 7, description: '可选：显示器序号（0=主屏，1=副屏2）' },
+                    includeUiTree: { type: 'boolean', description: '可选：是否附带前台 UIA 可点击控件树 #ref（默认 true）' }
                   },
                   required: ['reason'],
                   additionalProperties: false
@@ -1062,49 +1064,102 @@ export class DirectChatEngine {
             }
           )
           if (hasRemoteControlTool) {
-            tools.push({
-              type: 'function',
-              function: {
-                name: 'operate_device_desktop',
-                description: '在 YZ 托盘开启「远端桌面操控」后，向其在线电脑发送键鼠动作（坐标均为 0..1 归一化比例），并默认自动回传操作后的最新屏幕截图。',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    device: { type: 'string', description: '可选：设备名或 Windows/Mac' },
-                    reason: { type: 'string', description: '简短操作说明（会提示并记入审计）' },
-                    captureAfter: { type: 'boolean', description: '操作后是否回传新截图核对结果，默认 true' },
-                    actions: {
-                      type: 'array',
-                      minItems: 1,
-                      maxItems: 8,
-                      items: {
-                        type: 'object',
-                        properties: {
-                          type: {
-                            type: 'string',
-                            enum: ['click', 'double_click', 'right_click', 'move', 'drag', 'scroll', 'type_text', 'hotkey', 'wait']
+            tools.push(
+              {
+                type: 'function',
+                function: {
+                  name: 'inspect_device_ui',
+                  description: '极速扫描在线 Windows 电脑的显示器列表、已打开窗口清单和当前前台 Windows UIA 可点击控件树（带 #ref 编号与精确坐标），不传大图，适合快速连点与定位控件。',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      device: { type: 'string', description: '可选：设备名或 Windows' },
+                      monitorIndex: { type: 'integer', minimum: 0, maximum: 7, description: '可选：显示器序号（默认 0 主屏）' }
+                    },
+                    additionalProperties: false
+                  }
+                }
+              },
+              {
+                type: 'function',
+                function: {
+                  name: 'operate_device_desktop',
+                  description: '在 YZ 开启「允许远程操控」后，向其在线电脑批量发送全量键鼠/窗口/剪贴板/UIA 控件快点动作（单次最多 20 步），默认回传操作后最新截图与刷新后的 UI 控件树。',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      device: { type: 'string', description: '可选：设备名或 Windows/Mac' },
+                      reason: { type: 'string', description: '简短操作说明（会提示并记入审计）' },
+                      monitorIndex: { type: 'integer', minimum: 0, maximum: 7, description: '可选：目标显示器序号（0=主屏，1=副屏2）' },
+                      captureAfter: { type: 'boolean', description: '操作后是否回传新截图核对结果，默认 true' },
+                      includeUiTree: { type: 'boolean', description: '操作后是否附带刷新后的 UI 控件树 #ref，默认 true' },
+                      actions: {
+                        type: 'array',
+                        minItems: 1,
+                        maxItems: 20,
+                        items: {
+                          type: 'object',
+                          properties: {
+                            type: {
+                              type: 'string',
+                              enum: [
+                                'click_ref',
+                                'double_click_ref',
+                                'right_click_ref',
+                                'hover_ref',
+                                'click',
+                                'double_click',
+                                'triple_click',
+                                'right_click',
+                                'move',
+                                'mouse_down',
+                                'mouse_up',
+                                'drag',
+                                'scroll',
+                                'paste_text',
+                                'type_text',
+                                'hotkey',
+                                'key',
+                                'key_down',
+                                'key_up',
+                                'focus_window',
+                                'open_app',
+                                'open_url',
+                                'read_clipboard',
+                                'set_clipboard',
+                                'wait'
+                              ]
+                            },
+                            ref: { type: 'integer', minimum: 1, description: '用于 click_ref/double_click_ref/right_click_ref/hover_ref 的 UIA 控件编号' },
+                            x: { type: 'number', minimum: 0, maximum: 1 },
+                            y: { type: 'number', minimum: 0, maximum: 1 },
+                            toX: { type: 'number', minimum: 0, maximum: 1 },
+                            toY: { type: 'number', minimum: 0, maximum: 1 },
+                            button: { type: 'string', enum: ['left', 'right', 'middle'] },
+                            count: { type: 'integer', minimum: 1, maximum: 20, description: '点击或按键重复次数（快速连点/多次按键）' },
+                            intervalMs: { type: 'integer', minimum: 15, maximum: 500, description: '重复点击或按键间隔毫秒' },
+                            deltaX: { type: 'integer', minimum: -15, maximum: 15 },
+                            deltaY: { type: 'integer', minimum: -15, maximum: 15 },
+                            text: { type: 'string', maxLength: 8000 },
+                            keys: { type: 'array', items: { type: 'string' }, maxItems: 6 },
+                            ms: { type: 'integer', minimum: 30, maximum: 5000 },
+                            windowTitle: { type: 'string', maxLength: 100, description: 'focus_window 目标窗口标题关键词' },
+                            appName: { type: 'string', maxLength: 64, description: 'focus_window 目标进程/应用名' },
+                            hwnd: { type: 'integer', description: 'focus_window 精确窗口句柄' },
+                            target: { type: 'string', maxLength: 500, description: 'open_app / open_url 目标应用、路径或网址' },
+                            restoreClipboard: { type: 'boolean', description: 'paste_text 后是否恢复原剪贴板，默认 true' }
                           },
-                          x: { type: 'number', minimum: 0, maximum: 1 },
-                          y: { type: 'number', minimum: 0, maximum: 1 },
-                          toX: { type: 'number', minimum: 0, maximum: 1 },
-                          toY: { type: 'number', minimum: 0, maximum: 1 },
-                          button: { type: 'string', enum: ['left', 'right', 'middle'] },
-                          deltaX: { type: 'integer', minimum: -10, maximum: 10 },
-                          deltaY: { type: 'integer', minimum: -10, maximum: 10 },
-                          text: { type: 'string', maxLength: 1000 },
-                          keys: { type: 'array', items: { type: 'string' }, maxItems: 6 },
-                          ms: { type: 'integer', minimum: 50, maximum: 3000 }
-                        },
-                        required: ['type'],
-                        additionalProperties: false
+                          required: ['type'],
+                          additionalProperties: false
+                        }
                       }
-                    }
-                  },
-                  required: ['reason', 'actions'],
-                  additionalProperties: false
+                    },
+                    required: ['reason', 'actions'],
+                    additionalProperties: false
+                  }
                 }
               }
-            })
+            )
           }
           if (hasLocalCodexTools) {
             tools.push(
@@ -1695,7 +1750,11 @@ export class DirectChatEngine {
               const res = await this.deps.remoteDevices.requestScreenCapture(
                 typeof args.device === 'string' ? args.device : undefined,
                 typeof args.reason === 'string' ? args.reason : '主人请求查看当前屏幕',
-                controller.signal
+                controller.signal,
+                {
+                  monitorIndex: typeof args.monitorIndex === 'number' ? args.monitorIndex : 0,
+                  includeUiTree: args.includeUiTree !== false
+                }
               )
               if (res.ok && res.buffer) {
                 const appTag = res.activeApp ? ` · 当前应用：${res.activeApp}` : ''
@@ -1710,7 +1769,42 @@ export class DirectChatEngine {
                   deviceName: res.deviceName,
                   platform: res.platform,
                   activeApp: res.activeApp || '',
-                  activeWindowTitle: res.activeWindowTitle || ''
+                  activeWindowTitle: res.activeWindowTitle || '',
+                  ...(res.monitors?.length ? { monitors: res.monitors.map((m) => ({ index: m.index, name: m.name, size: `${m.width}x${m.height}`, primary: m.primary })) } : {}),
+                  ...(res.openWindows?.length ? { openWindows: res.openWindows.slice(0, 15).map((w) => ({ hwnd: w.hwnd, app: w.app, title: w.title, active: w.active, mon: w.monitorIndex })) } : {}),
+                  ...(res.uiElements?.length ? { uiElements: res.uiElements.slice(0, 60).map((e) => `#${e.ref} [${e.role}] "${e.name}" (${e.x},${e.y})`) } : {})
+                }
+              } else {
+                failed = true
+                result = {
+                  ok: false,
+                  status: res.status,
+                  deviceName: res.deviceName,
+                  message: res.message
+                }
+              }
+            } else if (name === 'inspect_device_ui') {
+              if (!this.deps.isOwner || !this.deps.remoteDevices) throw new Error('远端桌面感知仅对主人开放')
+              const res = await this.deps.remoteDevices.requestScreenCapture(
+                typeof args.device === 'string' ? args.device : undefined,
+                '快速扫描桌面窗口与 UI 控件树',
+                controller.signal,
+                {
+                  monitorIndex: typeof args.monitorIndex === 'number' ? args.monitorIndex : 0,
+                  includeUiTree: true,
+                  inspectOnly: true
+                }
+              )
+              if (res.ok) {
+                result = {
+                  ok: true,
+                  deviceName: res.deviceName,
+                  platform: res.platform,
+                  activeApp: res.activeApp || '',
+                  activeWindowTitle: res.activeWindowTitle || '',
+                  monitors: res.monitors?.map((m) => ({ index: m.index, name: m.name, size: `${m.width}x${m.height}`, primary: m.primary })) ?? [],
+                  openWindows: res.openWindows?.slice(0, 20).map((w) => ({ hwnd: w.hwnd, app: w.app, title: w.title, active: w.active, mon: w.monitorIndex })) ?? [],
+                  uiElements: res.uiElements?.slice(0, 80).map((e) => `#${e.ref} [${e.role}] "${e.name}" (${e.x},${e.y})`) ?? []
                 }
               } else {
                 failed = true
@@ -1729,6 +1823,8 @@ export class DirectChatEngine {
                 {
                   reason: typeof args.reason === 'string' ? args.reason : '主人指令执行桌面操作',
                   captureAfter: args.captureAfter !== false,
+                  includeUiTree: args.includeUiTree !== false,
+                  monitorIndex: typeof args.monitorIndex === 'number' ? args.monitorIndex : 0,
                   signal: controller.signal
                 }
               )
@@ -1748,6 +1844,9 @@ export class DirectChatEngine {
                   deviceName: res.deviceName,
                   activeApp: res.activeApp || '',
                   activeWindowTitle: res.activeWindowTitle || '',
+                  ...(res.clipboardText !== undefined ? { clipboardText: res.clipboardText } : {}),
+                  ...(res.openWindows?.length ? { openWindows: res.openWindows.slice(0, 12).map((w) => ({ hwnd: w.hwnd, app: w.app, title: w.title, active: w.active, mon: w.monitorIndex })) } : {}),
+                  ...(res.uiElements?.length ? { uiElements: res.uiElements.slice(0, 60).map((e) => `#${e.ref} [${e.role}] "${e.name}" (${e.x},${e.y})`) } : {}),
                   message: res.message
                 }
               } else {
