@@ -328,10 +328,16 @@
       if (typeof onBind === 'function') onBind(wrap.querySelector('.dv-sheet'), closeSheet)
     }
 
+    const isSelfDevice = (dev) => Boolean(dev && state.localDeviceId && dev.id === state.localDeviceId)
+
     // ─── Screens 5 Style Manual-Connect Screen Session View (WebCodecs H.264 + Adaptive Buffer) ───
     // IMPORTANT: Never auto-connects on open; stream starts ONLY when user taps 「开始连接」!
     const openScreenStage = (dev) => {
       if (!dev) return
+      if (isSelfDevice(dev)) {
+        openDeviceMenuSheet(dev)
+        return
+      }
       const existing = document.querySelector('.dev-live-modal')
       if (existing) existing.remove()
 
@@ -1069,12 +1075,13 @@
     // ─── Device Details & Actions Bottom Sheet ───
     const openDeviceMenuSheet = (dev) => {
       let confirmDelete = false
+      const isSelf = isSelfDevice(dev)
       const devWs = state.codexWorkspaces.filter((w) => w.deviceId === dev.id)
       const viewOn = Boolean(dev.effectiveViewEnabled)
       const ctrlOn = Boolean(dev.effectiveControlEnabled)
       const codexOn = Boolean(dev.effectiveCodexEnabled)
       openSheet({
-        title: dev.name,
+        title: isSelf ? `${dev.name}（本机）` : dev.name,
         subtitle: `${platformLabel(dev.platform)} · v${dev.appVersion || '—'} · ${dev.online ? formatAgo(dev.lastSeenAt) : '离线 · ' + formatStamp(dev.lastSeenAt)}`,
         bodyHtml: `
           <div class="dv-sheet-caps-grid">
@@ -1099,9 +1106,11 @@
               </div>
             </div>
           ` : ''}
-          ${!ctrlOn && dev.online ? `
+          ${isSelf ? `
+            <div class="dv-sheet-tip">当前正使用这台设备，已自动排除本机远程连接；可在页面下方「本机权限开关」直接管理看屏、操控与编程助手权限。</div>
+          ` : (!ctrlOn && dev.online ? `
             <div class="dv-sheet-tip">如需远程点击或打字，请在电脑端 Famila → 远端设备里打开「允许远程操控」（随时可按 <code>Ctrl+Alt+Shift+Esc</code> 急停）。</div>
-          ` : ''}
+          ` : '')}
           <div class="dv-sheet-group">
             <label class="dv-sheet-label" for="dv-sheet-rename-input">设备名称</label>
             <div class="dv-sheet-input-row">
@@ -1110,7 +1119,7 @@
             </div>
           </div>
           <div class="dv-sheet-actions">
-            ${dev.online && viewOn ? `
+            ${!isSelf && dev.online && viewOn ? `
               <button type="button" class="dv-sheet-row" data-sheet="open-stage">
                 <span class="dv-sheet-row-ico is-purple">${ICONS.play}</span>
                 <span class="dv-sheet-row-text">进入连接画面</span>
@@ -1297,13 +1306,18 @@
     const renderSelfCard = () => {
       const ls = state.localStatus
       if (!isDesktopShell() || !ls) return ''
+      const selfDev = state.devices.find(isSelfDevice)
+      const selfName = selfDev?.name || ls.deviceName || '当前电脑'
       const viewOn = Boolean(ls.allowRemoteView)
       const ctrlOn = Boolean(ls.allowRemoteControl)
       const codexOn = Boolean(ls.allowLocalCodex)
       const codexMode = ls.codexMode === 'read_write' ? 'read_write' : 'read_only'
       const folders = Array.isArray(ls.codexWorkspaces) ? ls.codexWorkspaces : []
       return `
-        <div class="dv-s5-sec">本机权限开关</div>
+        <div class="dv-s5-sec-row">
+          <div class="dv-s5-sec">本机权限开关 · ${escapeHtml(selfName)}</div>
+          ${selfDev ? `<button type="button" class="dv-s5-sec-act" data-more-dev="${escapeHtml(selfDev.id)}">管理</button>` : ''}
+        </div>
         <section class="dv-s5-group">
           <div class="dv-sw-row">
             <div class="dv-sw-copy">
@@ -1409,22 +1423,24 @@
 
       const privacyOn = state.privacy?.enabled !== false
       const privacyCount = Array.isArray(state.privacy?.apps) ? state.privacy.apps.length : 0
+      const remoteDevices = state.devices.filter((d) => !isSelfDevice(d))
+      const hasSelfOnly = Boolean(isDesktopShell() && state.localDeviceId && remoteDevices.length === 0)
 
       container.innerHTML = `
         <div class="dv-s5">
           <div class="dv-toast-slot"></div>
-          <h1 class="dv-s5-title">所有设备</h1>
+          <h1 class="dv-s5-title">${isDesktopShell() ? '其他设备' : '所有设备'}</h1>
           ${renderRunningJobBanner()}
 
-          ${state.devices.length ? `
-            <section class="dv-s5-grid" aria-label="已绑定设备">
-              ${state.devices.map(renderConnectionTile).join('')}
+          ${remoteDevices.length ? `
+            <section class="dv-s5-grid" aria-label="可连接的远端设备">
+              ${remoteDevices.map(renderConnectionTile).join('')}
             </section>
           ` : `
             <section class="dv-s5-empty">
               <div class="dv-s5-empty-ico">${ICONS.monitor}</div>
-              <strong>还没有已连接的电脑</strong>
-              <p>在 Windows 或 Mac 上安装并登录 Famila 桌面端，电脑卡片会自动出现在这里。</p>
+              <strong>${hasSelfOnly ? '暂无其他远端电脑' : '还没有已连接的电脑'}</strong>
+              <p>${hasSelfOnly ? '本机已自动排除远程连接；手机或其他电脑打开 Famila 即可查看或操控这台电脑。' : '在 Windows 或 Mac 上安装并登录 Famila 桌面端，电脑卡片会自动出现在这里。'}</p>
             </section>
           `}
 

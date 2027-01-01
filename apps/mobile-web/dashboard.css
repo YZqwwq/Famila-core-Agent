@@ -1585,6 +1585,31 @@ body.page-overview[data-page="devices"]::-webkit-scrollbar {
 }
 
 /* Clean Minimal iOS Section Header & Grouped List */
+#board-screen #devices-page .dv-s5-sec-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#board-screen #devices-page .dv-s5-sec-row .dv-s5-sec {
+  margin-top: 0;
+}
+#board-screen #devices-page .dv-s5-sec-act {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #4f46e5;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+#board-screen #devices-page .dv-s5-sec-act:hover {
+  background: rgba(79, 70, 229, 0.08);
+}
 #board-screen #devices-page .dv-s5-sec {
   margin-top: 6px;
   font-size: 13px;
