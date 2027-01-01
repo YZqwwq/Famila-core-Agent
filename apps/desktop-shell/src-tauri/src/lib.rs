@@ -129,7 +129,7 @@ fn sync_tray_labels(app: &AppHandle) {
                 "👁 权限：仅查看分析（安全）"
             });
         }
-    }
+    };
 }
 
 fn assert_trusted_window(window: &WebviewWindow) -> Result<(), String> {
