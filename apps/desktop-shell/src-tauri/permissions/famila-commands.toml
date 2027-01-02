@@ -24,6 +24,7 @@ commands.allow = [
   "get_pet_status",
   "set_pet_mode",
   "toggle_pet_mode",
+  "consume_pet_pending_input",
   "show_main_window",
   "set_pet_window_size",
   "start_pet_drag"

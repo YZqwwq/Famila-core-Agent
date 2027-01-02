@@ -99,6 +99,8 @@ struct DesktopState {
     always_on_top: AtomicBool,
     pet_enabled: AtomicBool,
     pet_fullscreen_hidden: AtomicBool,
+    pet_drawer_open: AtomicBool,
+    pet_pending_open_input: AtomicBool,
     last_external_window: Mutex<ActiveWindowInfo>,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
 }
@@ -110,6 +112,8 @@ impl Default for DesktopState {
             always_on_top: AtomicBool::new(false),
             pet_enabled: AtomicBool::new(false),
             pet_fullscreen_hidden: AtomicBool::new(false),
+            pet_drawer_open: AtomicBool::new(false),
+            pet_pending_open_input: AtomicBool::new(false),
             last_external_window: Mutex::new(ActiveWindowInfo::default()),
             tray_handles: Mutex::new(None),
         }
@@ -123,9 +127,9 @@ fn sync_tray_labels(app: &AppHandle) {
     if let Ok(guard) = state.tray_handles.lock() {
         if let Some(ref h) = *guard {
             let _ = h.pet_toggle.set_text(if state.pet_enabled.load(Ordering::Relaxed) {
-                "✓ 桌宠模式：已开启"
+                "✓ 桌宠模式：已开启 (Alt+· 随手聊)"
             } else {
-                "○ 桌宠模式：已关闭"
+                "○ 桌宠模式：已关闭 (Alt+· 随手聊)"
             });
             let _ = h.remote_screen.set_text(if remote.is_enabled() {
                 "✓ 允许看屏幕：已开启"
@@ -848,6 +852,8 @@ fn apply_pet_mode(app: &AppHandle, enabled: bool) -> Result<PetStatus, String> {
         let _ = win.show();
         true
     } else {
+        state.pet_drawer_open.store(false, Ordering::Relaxed);
+        state.pet_pending_open_input.store(false, Ordering::Relaxed);
         if let Some(win) = app.get_webview_window("pet") {
             let _ = win.hide();
         }
@@ -857,6 +863,39 @@ fn apply_pet_mode(app: &AppHandle, enabled: bool) -> Result<PetStatus, String> {
     let status = PetStatus { enabled, visible };
     let _ = app.emit("famila-pet-changed", status.clone());
     Ok(status)
+}
+
+fn trigger_pet_quick_chat(app: &AppHandle) {
+    let state = app.state::<Arc<DesktopState>>();
+    let had_window = app.get_webview_window("pet").is_some();
+    let was_enabled = state.pet_enabled.load(Ordering::Relaxed);
+    let was_visible = app
+        .get_webview_window("pet")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let was_drawer_open = state.pet_drawer_open.load(Ordering::Relaxed);
+
+    if !had_window || !was_enabled || !was_visible || !was_drawer_open {
+        if !had_window {
+            state.pet_pending_open_input.store(true, Ordering::Relaxed);
+        }
+        if apply_pet_mode(app, true).is_ok() {
+            if let Some(win) = app.get_webview_window("pet") {
+                let _ = win.set_focus();
+                if had_window {
+                    let _ = win.emit("famila-pet-quick-chat", "open");
+                }
+            }
+        }
+    } else if let Some(win) = app.get_webview_window("pet") {
+        let _ = win.emit("famila-pet-quick-chat", "close");
+    }
+}
+
+#[tauri::command]
+fn consume_pet_pending_input(window: WebviewWindow, state: State<'_, Arc<DesktopState>>) -> Result<bool, String> {
+    assert_trusted_window(&window)?;
+    Ok(state.pet_pending_open_input.swap(false, Ordering::Relaxed))
 }
 
 #[tauri::command]
@@ -897,11 +936,16 @@ fn start_pet_drag(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_pet_window_size(window: WebviewWindow, expanded: bool) -> Result<(), String> {
+fn set_pet_window_size(
+    window: WebviewWindow,
+    state: State<'_, Arc<DesktopState>>,
+    expanded: bool,
+) -> Result<(), String> {
     assert_trusted_window(&window)?;
     if window.label() != "pet" {
         return Ok(());
     }
+    state.pet_drawer_open.store(expanded, Ordering::Relaxed);
     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
     let old_pos = window
         .outer_position()
@@ -916,6 +960,9 @@ fn set_pet_window_size(window: WebviewWindow, expanded: bool) -> Result<(), Stri
     let new_y = (old_pos.1 + old_size.1 - new_h).max(8.0);
     let _ = window.set_size(tauri::LogicalSize::new(new_w, new_h));
     let _ = window.set_position(tauri::LogicalPosition::new(new_x, new_y));
+    if expanded {
+        let _ = window.set_focus();
+    }
     Ok(())
 }
 
@@ -1127,6 +1174,7 @@ pub fn run() {
                         return;
                     }
                     let toggle_sc = Shortcut::new(Some(Modifiers::ALT), Code::Space);
+                    let pet_input_sc = Shortcut::new(Some(Modifiers::ALT), Code::Backquote);
                     let shot_sc = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS);
                     let shot_sc_ctrl = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS);
                     let kill_sc = Shortcut::new(
@@ -1135,6 +1183,8 @@ pub fn run() {
                     );
                     if shortcut == &toggle_sc {
                         toggle_main_window(app);
+                    } else if shortcut == &pet_input_sc {
+                        trigger_pet_quick_chat(app);
                     } else if shortcut == &shot_sc || shortcut == &shot_sc_ctrl {
                         let _ = app.emit("famila-quick-screenshot", ());
                     } else if shortcut == &kill_sc {
@@ -1236,7 +1286,7 @@ pub fn run() {
                 "👁 权限：仅查看分析（安全）"
             };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
-            let pet_item = MenuItem::with_id(app, "pet_mode", "○ 桌宠模式：已关闭", true, None::<&str>)?;
+            let pet_item = MenuItem::with_id(app, "pet_mode", "○ 桌宠模式：已关闭 (Alt+· 随手聊)", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
             let remote_ctrl_item = MenuItem::with_id(app, "remote_control", remote_ctrl_label, true, None::<&str>)?;
@@ -1435,6 +1485,9 @@ pub fn run() {
             let _ = app
                 .global_shortcut()
                 .register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
+            let _ = app
+                .global_shortcut()
+                .register(Shortcut::new(Some(Modifiers::ALT), Code::Backquote));
             let _ = app.global_shortcut().register(Shortcut::new(
                 Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
                 Code::Escape,
@@ -1466,12 +1519,13 @@ pub fn run() {
                     }
                     let fullscreen = is_foreground_fullscreen();
                     let was_hidden = state.pet_fullscreen_hidden.load(Ordering::Relaxed);
-                    if fullscreen && !was_hidden {
+                    let drawer_open = state.pet_drawer_open.load(Ordering::Relaxed);
+                    if fullscreen && !was_hidden && !drawer_open {
                         if let Some(win) = pet_watch_handle.get_webview_window("pet") {
                             let _ = win.hide();
                             state.pet_fullscreen_hidden.store(true, Ordering::Relaxed);
                         }
-                    } else if !fullscreen && was_hidden {
+                    } else if (!fullscreen || drawer_open) && was_hidden {
                         if let Some(win) = pet_watch_handle.get_webview_window("pet") {
                             let _ = win.show();
                             state.pet_fullscreen_hidden.store(false, Ordering::Relaxed);
@@ -1500,6 +1554,8 @@ pub fn run() {
                     let _ = window.hide();
                     if window.label() == "pet" {
                         state.pet_enabled.store(false, Ordering::Relaxed);
+                        state.pet_drawer_open.store(false, Ordering::Relaxed);
+                        state.pet_pending_open_input.store(false, Ordering::Relaxed);
                         sync_tray_labels(window.app_handle());
                         let _ = window.app_handle().emit("famila-pet-changed", PetStatus { enabled: false, visible: false });
                     }
@@ -1544,6 +1600,7 @@ pub fn run() {
             get_pet_status,
             set_pet_mode,
             toggle_pet_mode,
+            consume_pet_pending_input,
             show_main_window,
             set_pet_window_size,
             start_pet_drag

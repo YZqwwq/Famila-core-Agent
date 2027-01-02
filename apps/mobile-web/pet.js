@@ -51,16 +51,26 @@
   let lastCursor = Number(root?.dataset.cursor || 0)
   let pendingAttachment = null
 
-  const setExpanded = async (open) => {
-    if (drawerOpen === open) return
+  const setExpanded = async (open, forceFocus = false) => {
+    const focusInput = () => {
+      if (!input) return
+      requestAnimationFrame(() => input.focus())
+      setTimeout(() => input.focus(), 75)
+    }
+    if (drawerOpen === open) {
+      if (open && forceFocus) focusInput()
+      return
+    }
     drawerOpen = open
     if (drawer) drawer.hidden = !open
     root?.classList.toggle('is-open', open)
     if (open && bubble) bubble.hidden = true
     try { await invoke('set_pet_window_size', { expanded: open }) } catch {}
     if (open) {
-      setTimeout(() => input?.focus(), 60)
+      focusInput()
       if (drawerFeed) drawerFeed.scrollTop = drawerFeed.scrollHeight
+    } else {
+      input?.blur()
     }
   }
 
@@ -333,4 +343,18 @@
   document.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && drawerOpen) void setExpanded(false)
   })
+
+  // Global hotkey (Alt + `) quick-chat trigger & cold-start auto-open
+  const listenTauri = window.__TAURI__?.event?.listen
+  if (typeof listenTauri === 'function') {
+    void listenTauri('famila-pet-quick-chat', ev => {
+      const action = ev?.payload
+      if (action === 'close') void setExpanded(false)
+      else if (action === 'open') void setExpanded(true, true)
+      else void setExpanded(!drawerOpen, true)
+    })
+  }
+  void invoke('consume_pet_pending_input').then(shouldOpen => {
+    if (shouldOpen) void setExpanded(true, true)
+  }).catch(() => {})
 })()

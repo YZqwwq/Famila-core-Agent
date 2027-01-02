@@ -743,7 +743,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
             <button type="button" id="pet-tool-morph" class="pet-tool-btn" title="切换形态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 12 12 22 2 12 12 2"/><circle cx="12" cy="12" r="3"/></svg></button>
             <button type="button" id="pet-tool-main" class="pet-tool-btn" title="打开主窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
           </div>
-          <div id="pet-body" class="pet-body" data-form="portrait" title="拖拽移动 · 单击随手聊 · 双击开主窗">
+          <div id="pet-body" class="pet-body" data-form="portrait" title="拖拽移动 · 单击或 Alt+· 随手聊 · 双击开主窗">
             <div class="pet-figure">
               <div class="pet-portrait-wrap">
                 <div class="pet-orbit" aria-hidden="true"></div>
