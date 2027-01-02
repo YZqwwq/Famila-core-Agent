@@ -4043,8 +4043,9 @@ body.page-overview[data-page="devices"],
   }
   #board-screen .fm-desk-bar,
   #board-screen #devices-page .dv-mac-toolbar {
-    height: 52px;
-    min-height: 52px;
+    height: auto;
+    min-height: 54px;
+    padding: 0 28px;
     background: var(--base);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
@@ -4057,5 +4058,291 @@ body.page-overview[data-page="devices"],
   #board-screen .fm-home-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 16px;
+  }
+}
+
+/* ==========================================================================
+   SECONDARY PAGES UNIFIED ALIGNMENT (Memory / Persona / Attendance / Tasks / System / Settings)
+   ========================================================================== */
+
+/* Sidebar real avatar matching Chat sidebar pixel-for-pixel */
+#board-screen .fm-side-avatar {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+#board-screen .fm-side-avatar .fm-side-av-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: center 20%;
+}
+#board-screen .fm-side-avatar.has-custom-avatar .famila-mark {
+  opacity: 0;
+}
+#board-screen .fm-side-brand-text strong {
+  font-size: 0.96rem;
+  font-weight: 680;
+  line-height: 1.25;
+}
+#board-screen .fm-side-state {
+  font-size: 0.78rem;
+  color: var(--sub);
+  font-weight: 450;
+}
+
+/* Unified Codex-clean card containers for Tasks, System, Scene, Settings & Metric pages */
+#board-screen .card,
+#board-screen .fm-sect {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin: 0 0 14px;
+  box-shadow: none;
+}
+#board-screen .card h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sub);
+  margin: 0 0 10px;
+}
+#board-screen .card dl,
+#board-screen :is(.task-list, .incident-list, .scene-list) {
+  border-top: 1px solid var(--hair);
+}
+#board-screen .card dl div {
+  padding: 11px 0;
+}
+#board-screen :is(.task-item, .incident-item, .scene-item):last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+#board-screen .fm-group {
+  margin: 18px 0 8px;
+  padding: 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sub);
+}
+#board-screen .fm-group:first-child {
+  margin-top: 0;
+}
+#board-screen .fm-sect .fm-rule:last-child,
+#board-screen .fm-sect .fm-li:last-child {
+  border-bottom: 0;
+}
+#board-screen #logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  background: rgba(220, 38, 38, 0.05);
+  color: var(--error);
+  font-size: 14px;
+  font-weight: 560;
+}
+#board-screen #logout-btn:hover {
+  background: rgba(220, 38, 38, 0.1);
+}
+
+/* Key Memory (#memory) — Clean bordered overview & collapsible entry cards */
+#board-screen #memory-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#board-screen #memory-page > p[role="status"] {
+  font-size: 13px;
+  color: var(--violet);
+  min-height: 0;
+}
+#board-screen #memory-page > p[role="status"]:empty {
+  display: none;
+}
+#board-screen #memory-page > div {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#board-screen #memory-page section.card {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 16px 20px;
+  margin: 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#board-screen #memory-page section.card small {
+  font-size: 12.5px;
+  color: var(--weak);
+}
+#board-screen #memory-page details.card {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin: 0;
+  transition: border-color .14s ease;
+}
+#board-screen #memory-page details.card:hover {
+  border-color: var(--edge);
+}
+#board-screen #memory-page details.card > summary {
+  min-height: 32px;
+  padding: 2px 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+#board-screen #memory-page details.card > p {
+  font-size: 13.5px;
+  color: var(--sub);
+  margin: 6px 0 2px;
+  line-height: 1.65;
+}
+#board-screen #memory-page button.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 13px;
+  margin: 8px 8px 0 0;
+  border-radius: 9px;
+  border: 1px solid var(--edge);
+  background: var(--base);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 540;
+  align-self: flex-start;
+}
+#board-screen #memory-page button.btn:hover {
+  background: var(--quiet);
+}
+#board-screen #memory-page section.card > button.btn {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--base);
+}
+#board-screen #memory-page section.card > button.btn:hover {
+  opacity: 0.88;
+}
+#board-screen #memory-page button.btn:has(img) {
+  height: auto;
+  padding: 3px;
+  border-radius: 10px;
+}
+#board-screen #memory-page textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--base);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  outline: none;
+}
+#board-screen #memory-page textarea:focus {
+  border-color: var(--violet);
+}
+
+/* Persona (#persona) — Consistent bordered section cards */
+#board-screen .fm-per-avatar-card,
+#board-screen #persona-page .fm-per-form {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 16px 20px;
+}
+#board-screen .fm-per-anchor {
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+#board-screen .fm-per-link {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--quiet);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 540;
+}
+#board-screen .fm-per-link:hover {
+  background: var(--dv-surface-hover);
+}
+#board-screen .fm-per-link:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Attendance (#attendance) — Unified Hero & History Cards */
+#board-screen .fm-att-hero {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 18px 20px;
+}
+#board-screen .fm-att-settings {
+  margin-top: 6px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 14px 18px;
+  background: var(--base);
+}
+#board-screen .fm-att-day {
+  padding: 2px 16px;
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  margin-bottom: 8px;
+}
+#board-screen .fm-att-day:last-of-type {
+  margin-bottom: 0;
+}
+
+@media (min-width: 900px) {
+  #board-screen .fm-panel {
+    padding: 24px 32px 56px;
+    max-width: 960px;
+  }
+  #board-screen .fm-sidebar {
+    padding: 0.8rem 0.7rem 0.8rem;
+    gap: 0.75rem;
+  }
+  #board-screen .fm-side-head {
+    padding: 0.1rem 0.2rem 0.45rem;
+  }
+  #board-screen .fm-side-brand {
+    padding: 0.35rem 0.4rem;
+    gap: 0.65rem;
+  }
+  #board-screen .fm-side-nav {
+    gap: 0.22rem;
+  }
+  #board-screen .fm-side-link {
+    padding: 0.48rem 0.68rem;
+    font-size: 0.875rem;
+  }
+  #board-screen #attendance-page .fm-att-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #board-screen #devices-page .dv-mac-tb-left h1 {
+    font-size: 16px;
+    font-weight: 640;
   }
 }

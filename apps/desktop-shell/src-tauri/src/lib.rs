@@ -80,15 +80,25 @@ pub struct LocalFilePayload {
 }
 
 struct TrayMenuHandles {
+    pet_toggle: MenuItem<tauri::Wry>,
     remote_screen: MenuItem<tauri::Wry>,
     remote_control: MenuItem<tauri::Wry>,
     codex_toggle: MenuItem<tauri::Wry>,
     codex_mode: MenuItem<tauri::Wry>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetStatus {
+    pub enabled: bool,
+    pub visible: bool,
+}
+
 struct DesktopState {
     quitting: AtomicBool,
     always_on_top: AtomicBool,
+    pet_enabled: AtomicBool,
+    pet_fullscreen_hidden: AtomicBool,
     last_external_window: Mutex<ActiveWindowInfo>,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
 }
@@ -98,6 +108,8 @@ impl Default for DesktopState {
         Self {
             quitting: AtomicBool::new(false),
             always_on_top: AtomicBool::new(false),
+            pet_enabled: AtomicBool::new(false),
+            pet_fullscreen_hidden: AtomicBool::new(false),
             last_external_window: Mutex::new(ActiveWindowInfo::default()),
             tray_handles: Mutex::new(None),
         }
@@ -110,6 +122,11 @@ fn sync_tray_labels(app: &AppHandle) {
     let codex = app.state::<Arc<LocalCodexManager>>();
     if let Ok(guard) = state.tray_handles.lock() {
         if let Some(ref h) = *guard {
+            let _ = h.pet_toggle.set_text(if state.pet_enabled.load(Ordering::Relaxed) {
+                "✓ 桌宠模式：已开启"
+            } else {
+                "○ 桌宠模式：已关闭"
+            });
             let _ = h.remote_screen.set_text(if remote.is_enabled() {
                 "✓ 允许看屏幕：已开启"
             } else {
@@ -713,6 +730,195 @@ fn cancel_local_codex_job(
     Ok(status)
 }
 
+#[cfg(target_os = "windows")]
+fn is_foreground_fullscreen() -> bool {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, lp_rect: *mut Rect) -> i32;
+        fn GetClassNameW(hwnd: *mut c_void, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn MonitorFromWindow(hwnd: *mut c_void, dw_flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+    }
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+        if cls_len > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+            if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                return false;
+            }
+        }
+        if let Some(info) = query_frontmost_window_os() {
+            if is_self_app(&info.app_name) {
+                return false;
+            }
+        }
+        let mut wrect = Rect::default();
+        if GetWindowRect(hwnd, &mut wrect) == 0 {
+            return false;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_null() {
+            return false;
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: Rect::default(),
+            rc_work: Rect::default(),
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return false;
+        }
+        let mr = mi.rc_monitor;
+        (wrect.right - wrect.left) >= (mr.right - mr.left)
+            && (wrect.bottom - wrect.top) >= (mr.bottom - mr.top)
+            && wrect.left <= mr.left
+            && wrect.top <= mr.top
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_foreground_fullscreen() -> bool {
+    false
+}
+
+fn ensure_pet_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("pet") {
+        return Ok(win);
+    }
+    let url = format!("{TRUSTED_ORIGIN}/pet")
+        .parse()
+        .map_err(|e| format!("Invalid pet URL: {e}"))?;
+    let mut builder = tauri::WebviewWindowBuilder::new(app, "pet", tauri::WebviewUrl::External(url))
+        .title("Famila 桌宠")
+        .inner_size(240.0, 270.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(true);
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let mw = mon.size().width as f64 / scale;
+        let mh = mon.size().height as f64 / scale;
+        let mx = mon.position().x as f64 / scale;
+        let my = mon.position().y as f64 / scale;
+        builder = builder.position((mx + mw - 258.0).max(mx + 16.0), (my + mh - 320.0).max(my + 16.0));
+    }
+    builder.build().map_err(|e| format!("无法创建桌宠窗口：{e}"))
+}
+
+fn apply_pet_mode(app: &AppHandle, enabled: bool) -> Result<PetStatus, String> {
+    let state = app.state::<Arc<DesktopState>>();
+    state.pet_enabled.store(enabled, Ordering::Relaxed);
+    state.pet_fullscreen_hidden.store(false, Ordering::Relaxed);
+    let visible = if enabled {
+        let win = ensure_pet_window(app)?;
+        let _ = win.set_always_on_top(true);
+        let _ = win.show();
+        true
+    } else {
+        if let Some(win) = app.get_webview_window("pet") {
+            let _ = win.hide();
+        }
+        false
+    };
+    sync_tray_labels(app);
+    let status = PetStatus { enabled, visible };
+    let _ = app.emit("famila-pet-changed", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_pet_status(window: WebviewWindow, app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Result<PetStatus, String> {
+    assert_trusted_window(&window)?;
+    let enabled = state.pet_enabled.load(Ordering::Relaxed);
+    let visible = app
+        .get_webview_window("pet")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    Ok(PetStatus { enabled, visible })
+}
+
+#[tauri::command]
+fn set_pet_mode(window: WebviewWindow, app: AppHandle, enabled: bool) -> Result<PetStatus, String> {
+    assert_trusted_window(&window)?;
+    apply_pet_mode(&app, enabled)
+}
+
+#[tauri::command]
+fn toggle_pet_mode(window: WebviewWindow, app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Result<PetStatus, String> {
+    assert_trusted_window(&window)?;
+    let next = !state.pet_enabled.load(Ordering::Relaxed);
+    apply_pet_mode(&app, next)
+}
+
+#[tauri::command]
+fn show_main_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    show_and_focus_main(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn start_pet_drag(window: WebviewWindow) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_pet_window_size(window: WebviewWindow, expanded: bool) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    if window.label() != "pet" {
+        return Ok(());
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let old_pos = window
+        .outer_position()
+        .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
+        .unwrap_or((100.0, 100.0));
+    let old_size = window
+        .outer_size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((240.0, 270.0));
+    let (new_w, new_h) = if expanded { (340.0, 420.0) } else { (240.0, 270.0) };
+    let new_x = (old_pos.0 + old_size.0 - new_w).max(8.0);
+    let new_y = (old_pos.1 + old_size.1 - new_h).max(8.0);
+    let _ = window.set_size(tauri::LogicalSize::new(new_w, new_h));
+    let _ = window.set_position(tauri::LogicalPosition::new(new_x, new_y));
+    Ok(())
+}
+
 #[tauri::command]
 fn reload_window(window: WebviewWindow, _hard: Option<bool>) -> Result<(), String> {
     assert_trusted_window(&window)?;
@@ -812,7 +1018,12 @@ async fn capture_screenshot(
         .map_err(|e| e.to_string())??;
 
     if was_visible {
-        show_and_focus_main(&app);
+        if window.label() == "pet" {
+            let _ = window.show();
+            let _ = window.set_focus();
+        } else {
+            show_and_focus_main(&app);
+        }
     }
 
     match shot {
@@ -1025,6 +1236,7 @@ pub fn run() {
                 "👁 权限：仅查看分析（安全）"
             };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
+            let pet_item = MenuItem::with_id(app, "pet_mode", "○ 桌宠模式：已关闭", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
             let remote_ctrl_item = MenuItem::with_id(app, "remote_control", remote_ctrl_label, true, None::<&str>)?;
@@ -1046,6 +1258,7 @@ pub fn run() {
 
             if let Ok(mut guard) = shared_state.tray_handles.lock() {
                 *guard = Some(TrayMenuHandles {
+                    pet_toggle: pet_item.clone(),
                     remote_screen: remote_item.clone(),
                     remote_control: remote_ctrl_item.clone(),
                     codex_toggle: codex_toggle_item.clone(),
@@ -1059,6 +1272,7 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
             let menu = MenuBuilder::new(app)
                 .item(&show_item)
+                .item(&pet_item)
                 .item(&reload_item)
                 .item(&remote_item)
                 .item(&remote_ctrl_item)
@@ -1074,6 +1288,11 @@ pub fn run() {
                 .tooltip("Famila 桌面伴侣")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => toggle_main_window(app),
+                    "pet_mode" => {
+                        let state = app.state::<Arc<DesktopState>>();
+                        let next = !state.pet_enabled.load(Ordering::Relaxed);
+                        let _ = apply_pet_mode(app, next);
+                    }
                     "reload" => {
                         show_and_focus_main(app);
                         reload_main_window(app);
@@ -1236,6 +1455,31 @@ pub fn run() {
                 trigger_update_check_silent(&startup_handle, true);
             });
 
+            // Auto-hide desktop pet during fullscreen games / videos and restore cleanly after exit.
+            let pet_watch_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let state = pet_watch_handle.state::<Arc<DesktopState>>();
+                    if !state.pet_enabled.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let fullscreen = is_foreground_fullscreen();
+                    let was_hidden = state.pet_fullscreen_hidden.load(Ordering::Relaxed);
+                    if fullscreen && !was_hidden {
+                        if let Some(win) = pet_watch_handle.get_webview_window("pet") {
+                            let _ = win.hide();
+                            state.pet_fullscreen_hidden.store(true, Ordering::Relaxed);
+                        }
+                    } else if !fullscreen && was_hidden {
+                        if let Some(win) = pet_watch_handle.get_webview_window("pet") {
+                            let _ = win.show();
+                            state.pet_fullscreen_hidden.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -1254,6 +1498,11 @@ pub fn run() {
                 if !state.quitting.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                    if window.label() == "pet" {
+                        state.pet_enabled.store(false, Ordering::Relaxed);
+                        sync_tray_labels(window.app_handle());
+                        let _ = window.app_handle().emit("famila-pet-changed", PetStatus { enabled: false, visible: false });
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
@@ -1291,7 +1540,13 @@ pub fn run() {
             set_local_codex_write_allowed,
             pick_local_codex_workspace,
             remove_local_codex_workspace,
-            cancel_local_codex_job
+            cancel_local_codex_job,
+            get_pet_status,
+            set_pet_mode,
+            toggle_pet_mode,
+            show_main_window,
+            set_pet_window_size,
+            start_pet_drag
         ])
         .run(tauri::generate_context!())
         .expect("error while running Famila desktop shell");

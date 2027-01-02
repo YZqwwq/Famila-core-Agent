@@ -132,13 +132,15 @@
     const navItem = (href, icon, label, active, key = '') =>
       `<a class="fm-side-link${active ? ' is-active' : ''}" href="${href}"${key ? ` data-nav="${key}"` : ''}><span class="fm-side-ico">${SIDE_ICONS[icon]}</span><span>${label}</span></a>`
     const dark = resolvedDark()
+    const fallbackSvg = '<svg class="famila-mark" viewBox="0 0 64 64" aria-hidden="true"><path fill="#fff" d="M10 33 12 14q1-3 4-1l11 7q6-1 11 0l10-7q3-2 4 1l2 19C59 59 5 59 10 33Z"/><path fill="#cecaff" d="m16 19 7 4-8 5zm32 0-7 4 8 5z"/><g fill="#303568"><ellipse cx="23" cy="34" rx="2.3" ry="3.5"/><ellipse cx="41" cy="34" rx="2.3" ry="3.5"/></g><path d="M28 39q4 5 8 0" stroke="#303568" fill="none" stroke-width="2" stroke-linecap="round"/><path d="m33 6 2 6 5 2-5 2-2 6-2-6-5-2 5-2Z" fill="#ffe295"/></svg>'
+    const dotClass = statusDot === 'green' ? 'online' : 'offline'
     return `<aside class="fm-sidebar" aria-label="工作区导航">
       <div class="fm-side-head">
         <a class="fm-side-brand" href="/">
-          <span class="fm-side-orb" aria-hidden="true">F</span>
+          <span class="avatar avatar-sm fm-side-avatar" aria-hidden="true">${fallbackSvg}<img class="famila-avatar-img fm-side-av-img" src="/api/avatar" alt=""><span class="presence-dot ${dotClass}"></span></span>
           <span class="fm-side-brand-text">
             <strong>Famila</strong>
-            <span class="fm-side-state fm-${statusDot}"><i></i>${statusLabel}</span>
+            <span class="fm-side-state fm-${statusDot}">${statusLabel}</span>
           </span>
         </a>
       </div>
@@ -151,10 +153,10 @@
         ${owner ? navItem('#attendance', 'attendance', '工时与加班', page === 'attendance', 'attendance') : ''}
         ${owner ? navItem('/radar', 'radar', 'A股雷达', false, 'radar') : ''}
         ${navItem('#tasks', 'tasks', '任务与交付', page === 'tasks', 'tasks')}
+        ${navItem('#settings', 'settings', '设置', page === 'settings', 'settings')}
         <div class="fm-side-sep" aria-hidden="true"></div>
         ${owner ? navItem('#scene', 'scene', '近期动态', page === 'scene', 'scene') : ''}
         ${navItem('#system', 'system', owner ? '运行与异常' : '运行状态', page === 'system', 'system')}
-        ${navItem('#settings', 'settings', '设置', page === 'settings', 'settings')}
       </nav>
       <div class="fm-side-bottom">
         <button type="button" class="fm-side-theme" data-do="theme-cycle" aria-label="切换浅色或深色外观">
@@ -510,6 +512,11 @@
       ? ''
       : `<header class="fm-desk-bar"><div class="fm-desk-bar-left">${isMetric ? `<a href="#home" class="fm-desk-back">${arrow}<span>仪表盘</span></a><span class="fm-desk-crumb-sep">/</span>` : ''}<h1>${escape(deskTitle)}</h1></div><div class="fm-desk-bar-right">${btn('refresh', `${SIDE_ICONS.refresh}<span>刷新</span>`, 'fm-desk-btn', 'aria-label="刷新数据"')}</div></header>`
     screen.innerHTML = `<div class="fm-shell">${renderDesktopSidebar()}<div class="fm-workspace">${nav}${deskTopbar}<div class="fm-panel">${homePage || devicesPage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`}${body}</div></div></div>`
+    const sideAvImg = screen.querySelector('.fm-side-av-img')
+    if (sideAvImg) {
+      sideAvImg.onload = () => { sideAvImg.closest('.fm-side-avatar')?.classList.add('has-custom-avatar') }
+      sideAvImg.onerror = () => { sideAvImg.remove() }
+    }
     if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
     if (page === 'attendance' && owner) void mountAttendance(byId('attendance-page'), headers)
     if (page === 'persona' && owner) void mountPersona(byId('persona-page'), headers)

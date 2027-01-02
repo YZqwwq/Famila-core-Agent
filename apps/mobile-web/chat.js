@@ -2303,6 +2303,7 @@ if (byId('compose')) (() => {
       file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"/></svg>',
       screen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
       pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 17 0 5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+      pet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 20 12 12 21 4 12 12 3"/><circle cx="12" cy="12" r="2.6"/></svg>',
       update: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>',
     }
     const makeIconBtn = (id, svg, label, title) => {
@@ -2320,7 +2321,8 @@ if (byId('compose')) (() => {
     const fileBtn = makeIconBtn('desktop-file', DESKTOP_ICONS.file, '附文件', '附带本地文件或图片')
     const screenBtn = makeIconBtn('desktop-screen', DESKTOP_ICONS.screen, '屏幕感知', '屏幕感知：关闭（点击开启）')
     const pinBtn = makeIconBtn('desktop-pin', DESKTOP_ICONS.pin, '窗口置顶', '窗口置顶')
-    bar.append(shotBtn, fileBtn, screenBtn, pinBtn)
+    const petBtn = makeIconBtn('desktop-pet', DESKTOP_ICONS.pet, '桌宠模式', '开启 / 关闭桌宠模式')
+    bar.append(shotBtn, fileBtn, screenBtn, pinBtn, petBtn)
     composeForm.prepend(bar)
 
     // Unobtrusive update entry: completely hidden unless a newer desktop version exists,
@@ -2380,6 +2382,7 @@ if (byId('compose')) (() => {
     let screenAware = false
     try { screenAware = sessionStorage.getItem('famila_screen_aware') === '1' } catch {}
     let pinned = false
+    let petOn = false
     const syncDesktopUi = () => {
       screenBtn.classList.toggle('active', screenAware)
       screenBtn.setAttribute('aria-pressed', String(screenAware))
@@ -2387,6 +2390,9 @@ if (byId('compose')) (() => {
       pinBtn.classList.toggle('active', pinned)
       pinBtn.setAttribute('aria-pressed', String(pinned))
       pinBtn.title = pinned ? '已置顶（点击取消）' : '窗口置顶'
+      petBtn.classList.toggle('active', petOn)
+      petBtn.setAttribute('aria-pressed', String(petOn))
+      petBtn.title = petOn ? '桌宠模式：已开启（点击关闭）' : '开启桌宠模式'
     }
     syncDesktopUi()
 
@@ -2504,6 +2510,28 @@ if (byId('compose')) (() => {
         showToast(pinned ? '窗口已置顶' : '已取消置顶')
       } catch {}
     }
+
+    petBtn.onclick = async () => {
+      try {
+        const res = await invoke('toggle_pet_mode')
+        petOn = Boolean(res?.enabled)
+        syncDesktopUi()
+        showToast(petOn ? '桌宠模式已开启（拖拽移动 · 单击随手聊 · 双击回主窗）' : '桌宠模式已关闭', 2600)
+      } catch {
+        showToast('请更新桌面端到最新版本后开启桌宠模式', 3000)
+      }
+    }
+
+    invoke('get_pet_status').then(st => {
+      if (st && typeof st.enabled === 'boolean') {
+        petOn = st.enabled
+        syncDesktopUi()
+      }
+    }).catch(() => {})
+    void listen('famila-pet-changed', event => {
+      petOn = Boolean(event?.payload?.enabled)
+      syncDesktopUi()
+    })
 
     invoke('get_desktop_info').then(info => {
       if (!info) return

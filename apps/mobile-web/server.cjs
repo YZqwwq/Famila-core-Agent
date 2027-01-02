@@ -52,6 +52,8 @@ const STATIC_ASSETS = {
   'attendance.js': loadStaticAsset('attendance.js', 'application/javascript; charset=utf-8'),
   'persona.js': loadStaticAsset('persona.js', 'application/javascript; charset=utf-8'),
   'devices.js': loadStaticAsset('devices.js', 'application/javascript; charset=utf-8'),
+  'pet.css': loadStaticAsset('pet.css', 'text/css; charset=utf-8'),
+  'pet.js': loadStaticAsset('pet.js', 'application/javascript; charset=utf-8'),
 }
 const assetUrl = name => '/' + name + '?v=' + STATIC_ASSETS[name].version
 const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
@@ -437,6 +439,8 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.get('/attendance.js', serveStaticAsset('attendance.js', true))
   app.get('/persona.js', serveStaticAsset('persona.js', true))
   app.get('/devices.js', serveStaticAsset('devices.js', true))
+  app.get('/pet.css', serveStaticAsset('pet.css', true))
+  app.get('/pet.js', serveStaticAsset('pet.js', true))
   app.get('/theme.js', serveStaticAsset('theme.js', false))
   app.get('/chat.css', serveStaticAsset('chat.css', false))
   app.get('/chat.js', serveStaticAsset('chat.js', false))
@@ -700,6 +704,77 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
 
   app.get('/', renderChatPage)
   app.get('/chat', renderChatPage)
+
+  app.get('/pet', async (req, res) => {
+    let cursor = 0
+    let avatarVer = 0
+    try {
+      const snap = await loadSnapshot(req.identity)
+      cursor = Number(snap?.cursor) || 0
+      avatarVer = Number(snap?.avatarUpdatedAt) || 0
+    } catch {}
+    const avatarSrc = avatarVer > 0 ? `/api/avatar?v=${avatarVer}` : '/api/avatar'
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Famila 桌宠</title><script src="${assetUrl('theme.js')}"></script><link rel="stylesheet" href="${assetUrl('pet.css')}"></head><body>
+      <div id="pet-root" class="pet-root" data-cursor="${cursor}">
+        <div id="pet-bubble" class="pet-bubble" hidden role="status">
+          <div id="pet-bubble-text" class="pet-bubble-text"></div>
+          <div id="pet-bubble-meta" class="pet-bubble-meta"></div>
+        </div>
+        <section id="pet-drawer" class="pet-drawer" hidden aria-label="快捷对话">
+          <header class="pet-drawer-head">
+            <span class="pet-drawer-title"><i id="pet-drawer-dot" class="pet-drawer-dot"></i><span>Famila</span><span id="pet-drawer-state" class="pet-drawer-state">在线</span></span>
+            <span class="pet-drawer-acts">
+              <button type="button" id="pet-open-main" class="pet-mini-btn">打开主窗</button>
+              <button type="button" id="pet-close-drawer" class="pet-mini-btn" aria-label="收起">收起</button>
+            </span>
+          </header>
+          <div id="pet-drawer-feed" class="pet-drawer-feed"></div>
+          <form id="pet-form" class="pet-drawer-form">
+            <input id="pet-input" class="pet-input" type="text" maxlength="2000" placeholder="说点什么…" autocomplete="off">
+            <button type="button" id="pet-voice-btn" class="pet-ico-btn" aria-label="语音输入" title="语音输入">${ICON_MIC}</button>
+            <button type="submit" class="pet-ico-btn is-send" aria-label="发送">${ICON_SEND}</button>
+          </form>
+        </section>
+        <div class="pet-stage-row">
+          <div class="pet-tools" aria-label="桌宠快捷操作">
+            <button type="button" id="pet-tool-chat" class="pet-tool-btn" title="随手聊"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
+            <button type="button" id="pet-tool-voice" class="pet-tool-btn" title="语音输入">${ICON_MIC}</button>
+            <button type="button" id="pet-tool-shot" class="pet-tool-btn" title="截屏问她"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" id="pet-tool-morph" class="pet-tool-btn" title="切换形态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 12 12 22 2 12 12 2"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" id="pet-tool-main" class="pet-tool-btn" title="打开主窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+          </div>
+          <div id="pet-body" class="pet-body" data-form="portrait" title="拖拽移动 · 单击随手聊 · 双击开主窗">
+            <div class="pet-figure">
+              <div class="pet-portrait-wrap">
+                <div class="pet-orbit" aria-hidden="true"></div>
+                <img id="pet-portrait-img" class="pet-portrait-img${avatarVer > 0 ? '' : ' is-round'}" src="${avatarSrc}" alt="Famila">
+                <div id="pet-portrait-fallback" class="pet-portrait-fallback" hidden>${AVATAR}</div>
+              </div>
+              <div class="pet-geo-wrap" aria-hidden="true">
+                <svg class="pet-geo-svg" viewBox="0 0 100 100">
+                  <defs>
+                    <linearGradient id="petGeoCore" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#3b82f6"/>
+                      <stop offset="100%" stop-color="#1d4ed8"/>
+                    </linearGradient>
+                  </defs>
+                  <circle class="pet-geo-ring-outer" cx="50" cy="50" r="44" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.4" stroke-dasharray="14 8 4 8"/>
+                  <circle class="pet-geo-ring-inner" cx="50" cy="50" r="32" fill="none" stroke="var(--pet-accent)" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="28 14"/>
+                  <polygon class="pet-geo-core" points="50,22 74,50 50,78 26,50" fill="url(#petGeoCore)"/>
+                  <polygon points="50,28 67,50 50,72 33,50" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="1.2"/>
+                  <circle cx="50" cy="50" r="4.5" fill="#ffffff"/>
+                </svg>
+              </div>
+            </div>
+            <div class="pet-shadow" aria-hidden="true"></div>
+            <div class="pet-status-pill"><i></i><span id="pet-status-label">在线</span></div>
+          </div>
+        </div>
+      </div>
+      <script src="${assetUrl('pet.js')}" defer></script>
+    </body></html>`
+    return sendHtml(req, res, 200, html)
+  })
 
   app.get('/dashboard', async (req, res) => {
     const authenticated = Boolean(req.identity)

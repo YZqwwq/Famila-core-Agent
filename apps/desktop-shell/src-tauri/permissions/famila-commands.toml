@@ -20,5 +20,11 @@ commands.allow = [
   "set_local_codex_write_allowed",
   "pick_local_codex_workspace",
   "remove_local_codex_workspace",
-  "cancel_local_codex_job"
+  "cancel_local_codex_job",
+  "get_pet_status",
+  "set_pet_mode",
+  "toggle_pet_mode",
+  "show_main_window",
+  "set_pet_window_size",
+  "start_pet_drag"
 ]
