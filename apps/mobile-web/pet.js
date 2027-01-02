@@ -58,6 +58,9 @@
   let facingLeft = false
   let frameIdx = 0
   let lastFrameAt = performance.now()
+  let blinkUntil = 0
+  let nextBlinkAt = performance.now() + 3800 + Math.random() * 3200
+  let doubleBlinkQueued = false
   let stateUntil = performance.now() + 4500
   let lastInteractAt = performance.now()
   let lastMusicNoteAt = performance.now()
@@ -145,15 +148,33 @@
     return autoState
   }
 
-  const renderSpriteFrame = () => {
+  const OPEN_COLS = {
+    idle: [0],
+    walk: [0, 1, 2, 3],
+    sit: [0],
+    think: [0, 1, 0, 3],
+    work: [0, 1, 2],
+    sleep: [0, 1, 2, 3],
+  }
+  const BLINK_COL = { idle: 2, sit: 2, think: 2, work: 3 }
+
+  const renderSpriteFrame = (now = performance.now()) => {
     if (!spriteEl) return
     const st = activeAnimState()
     const row = ROW[st] ?? 0
-    const col = frameIdx % 4
+    const blinkCol = BLINK_COL[st]
+    const isBlinking = typeof blinkCol === 'number' && now < blinkUntil
+    let col = 0
+    if (isBlinking) {
+      col = blinkCol
+    } else {
+      const seq = OPEN_COLS[st] || [0]
+      col = seq[frameIdx % seq.length]
+    }
     spriteEl.style.backgroundPosition = `${-col * 128}px ${-row * 128}px`
     if (body) body.dataset.state = st
     pixelStage?.classList.toggle('is-left', facingLeft && (st === 'walk' || st === 'idle'))
-    body?.classList.toggle('is-busy', Boolean(runtimeOverride) || performance.now() < instantThinkUntil)
+    body?.classList.toggle('is-busy', Boolean(runtimeOverride) || now < instantThinkUntil)
   }
 
   const setAutoState = (next, durationMs) => {
@@ -297,12 +318,37 @@
     }
 
     const curSt = activeAnimState()
+    let needRender = false
+
+    // Natural independent blink scheduler (every 4.0–7.5s, crisp 140ms blink, occasional cute double-blink)
+    if (typeof BLINK_COL[curSt] === 'number') {
+      if (blinkUntil > 0 && now >= blinkUntil) {
+        blinkUntil = 0
+        needRender = true
+        if (doubleBlinkQueued) {
+          doubleBlinkQueued = false
+          nextBlinkAt = now + 150
+        } else {
+          nextBlinkAt = now + 4000 + Math.random() * 3600
+        }
+      } else if (blinkUntil === 0 && now >= nextBlinkAt) {
+        blinkUntil = now + 140
+        if (!doubleBlinkQueued && Math.random() < 0.18) doubleBlinkQueued = true
+        needRender = true
+      }
+    } else if (blinkUntil > 0) {
+      blinkUntil = 0
+      doubleBlinkQueued = false
+      needRender = true
+    }
+
     const stepMs = FRAME_MS[curSt] || 550
     if (now - lastFrameAt >= stepMs) {
       frameIdx = (frameIdx + 1) % 4
       lastFrameAt = now
-      renderSpriteFrame()
+      needRender = true
     }
+    if (needRender) renderSpriteFrame(now)
 
     // Destination-driven eased stroll along Windows taskbar
     if (
