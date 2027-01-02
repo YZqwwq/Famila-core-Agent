@@ -3828,72 +3828,86 @@ body.page-overview[data-page="devices"]::-webkit-scrollbar {
 }
 
 /* ==========================================================================
-   KINETIC GLASS SERIES — Dashboard & Remote Devices Unified Layer
+   CODEX-CLEAN MINIMAL STUDIO — Unified Dashboard & Devices (Light & Dark)
    ========================================================================== */
 :root {
-  --kinetic-orange: #ff451a;
-  --kinetic-orange-hover: #e53912;
-  --kinetic-orange-soft: rgba(255, 69, 26, 0.12);
-  --kinetic-cyan: #06b6d4;
-  --kinetic-cyan-soft: rgba(6, 182, 212, 0.12);
-  --wave: #06b6d4;
-  --violet: #ff451a;
-  --dv-accent: #ff451a;
-  --dv-accent-hover: #e53912;
-  --dv-accent-soft: rgba(255, 69, 26, 0.12);
-  --dv-glass-panel: rgba(255, 255, 255, 0.68);
-  --dv-glass-strong: rgba(255, 255, 255, 0.84);
-  --dv-glass-sidebar: rgba(250, 251, 254, 0.62);
-  --dv-glass-bar: rgba(255, 255, 255, 0.66);
-  --dv-glass-rim: rgba(255, 255, 255, 0.92);
-  --dv-glass-shadow: rgba(15, 23, 42, 0.11);
+  --ink: #111318;
+  --sub: #5f6675;
+  --weak: #7c8494;
+  --base: #ffffff;
+  --hair: rgba(15, 23, 42, 0.075);
+  --edge: rgba(15, 23, 42, 0.13);
+  --quiet: #f7f8fa;
+  --sidebar-bg: #f9fafb;
+  --on: #ffffff;
+  --violet: #2563eb;
+  --wave: #2563eb;
+  --dv-bg: #ffffff;
+  --dv-surface: #ffffff;
+  --dv-surface-soft: #f7f8fa;
+  --dv-surface-hover: #eff1f5;
+  --dv-border: rgba(15, 23, 42, 0.075);
+  --dv-border-strong: rgba(15, 23, 42, 0.13);
+  --dv-glass: rgba(255, 255, 255, 0.94);
+  --dv-pill-bg: rgba(255, 255, 255, 0.95);
+  --dv-accent: #2563eb;
+  --dv-accent-hover: #1d4ed8;
+  --dv-accent-soft: rgba(37, 99, 235, 0.1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --base: #0b0d12;
-    --kinetic-orange: #ff4d24;
-    --kinetic-orange-hover: #ff6340;
-    --kinetic-orange-soft: rgba(255, 77, 36, 0.18);
-    --kinetic-cyan: #22d3ee;
-    --kinetic-cyan-soft: rgba(34, 211, 238, 0.16);
-    --wave: #22d3ee;
-    --violet: #ff4d24;
-    --dv-bg: #0b0d12;
-    --dv-accent: #ff4d24;
-    --dv-accent-hover: #ff6340;
-    --dv-accent-soft: rgba(255, 77, 36, 0.18);
-    --dv-glass-panel: rgba(18, 22, 32, 0.68);
-    --dv-glass-strong: rgba(26, 31, 44, 0.84);
-    --dv-glass-sidebar: rgba(13, 16, 23, 0.64);
-    --dv-glass-bar: rgba(13, 16, 23, 0.68);
-    --dv-glass-rim: rgba(255, 255, 255, 0.1);
-    --dv-glass-shadow: rgba(0, 0, 0, 0.45);
+    --ink: #f3f5f8;
+    --sub: #a3acb9;
+    --weak: #8690a0;
+    --base: #111318;
+    --hair: rgba(255, 255, 255, 0.08);
+    --edge: rgba(255, 255, 255, 0.14);
+    --quiet: #1a1e26;
+    --sidebar-bg: #151820;
+    --on: #242934;
+    --violet: #60a5fa;
+    --wave: #60a5fa;
+    --dv-bg: #111318;
+    --dv-surface: #181b22;
+    --dv-surface-soft: #1d212a;
+    --dv-surface-hover: #242934;
+    --dv-border: rgba(255, 255, 255, 0.08);
+    --dv-border-strong: rgba(255, 255, 255, 0.14);
+    --dv-glass: rgba(17, 19, 24, 0.94);
+    --dv-pill-bg: rgba(24, 27, 34, 0.95);
+    --dv-accent: #60a5fa;
+    --dv-accent-hover: #93c5fd;
+    --dv-accent-soft: rgba(96, 165, 250, 0.16);
   }
 }
 
 :root[data-theme='dark'] {
-  --base: #0b0d12;
-  --kinetic-orange: #ff4d24;
-  --kinetic-orange-hover: #ff6340;
-  --kinetic-orange-soft: rgba(255, 77, 36, 0.18);
-  --kinetic-cyan: #22d3ee;
-  --kinetic-cyan-soft: rgba(34, 211, 238, 0.16);
-  --wave: #22d3ee;
-  --violet: #ff4d24;
-  --dv-bg: #0b0d12;
-  --dv-accent: #ff4d24;
-  --dv-accent-hover: #ff6340;
-  --dv-accent-soft: rgba(255, 77, 36, 0.18);
-  --dv-glass-panel: rgba(18, 22, 32, 0.68);
-  --dv-glass-strong: rgba(26, 31, 44, 0.84);
-  --dv-glass-sidebar: rgba(13, 16, 23, 0.64);
-  --dv-glass-bar: rgba(13, 16, 23, 0.68);
-  --dv-glass-rim: rgba(255, 255, 255, 0.1);
-  --dv-glass-shadow: rgba(0, 0, 0, 0.45);
+  --ink: #f3f5f8;
+  --sub: #a3acb9;
+  --weak: #8690a0;
+  --base: #111318;
+  --hair: rgba(255, 255, 255, 0.08);
+  --edge: rgba(255, 255, 255, 0.14);
+  --quiet: #1a1e26;
+  --sidebar-bg: #151820;
+  --on: #242934;
+  --violet: #60a5fa;
+  --wave: #60a5fa;
+  --dv-bg: #111318;
+  --dv-surface: #181b22;
+  --dv-surface-soft: #1d212a;
+  --dv-surface-hover: #242934;
+  --dv-border: rgba(255, 255, 255, 0.08);
+  --dv-border-strong: rgba(255, 255, 255, 0.14);
+  --dv-glass: rgba(17, 19, 24, 0.94);
+  --dv-pill-bg: rgba(24, 27, 34, 0.95);
+  --dv-accent: #60a5fa;
+  --dv-accent-hover: #93c5fd;
+  --dv-accent-soft: rgba(96, 165, 250, 0.16);
 }
 
-/* Transparent page & shell layers so full-viewport kinetic geometry flows seamlessly everywhere */
+/* Clean solid high-contrast surfaces */
 body.page-overview,
 body.page-overview[data-page="devices"],
 #dashboard,
@@ -3903,61 +3917,19 @@ body.page-overview[data-page="devices"],
 #dashboard[data-page="devices"] #devices-page,
 #board-screen #devices-page .dv-mac,
 #board-screen #devices-page .dv-mac-main {
-  background: transparent;
+  background: var(--base);
 }
 
-/* Mobile sticky nav as Liquid Glass */
-#board-screen .fm-nav,
-#dashboard[data-page="devices"] #board-screen .fm-nav.dv-s5-nav {
-  background: var(--dv-glass-bar);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border-bottom: 1px solid var(--dv-border);
-}
-
-/* Cyan square status marks everywhere */
-#board-screen .fm-stat.fm-green,
-#board-screen .fm-side-state.fm-green {
-  color: var(--kinetic-cyan);
-}
-#board-screen .fm-status,
-#board-screen .fm-side-state i {
-  border-radius: 2px;
-}
-#board-screen #devices-page .dv-s5-state.is-on .dv-s5-dot,
-#board-screen #devices-page .dv-mac-orb.is-on,
-#board-screen #devices-page .dv-mac-tab-dot {
-  background: var(--kinetic-cyan);
-  border-radius: 2px;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.55);
-}
-
-/* Brand superscript & home overview glass cards (mobile + desktop) */
-#board-screen .fm-brand {
-  letter-spacing: 0.04em;
-}
-#board-screen .fm-brand sup {
-  color: var(--kinetic-orange);
-  font-size: 0.44em;
-  font-weight: 700;
-  margin-left: 3px;
-  font-family: ui-monospace, "SF Mono", Consolas, monospace;
-}
 #board-screen .fm-home-wrap {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 #board-screen .fm-home-hero-bar {
-  background: var(--dv-glass-panel);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border: 1px solid var(--dv-border-strong);
-  border-radius: 18px;
-  padding: 6px 20px 6px;
-  box-shadow:
-    inset 0 1px 0 var(--dv-glass-rim),
-    0 12px 30px -16px var(--dv-glass-shadow);
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 4px 18px;
 }
 #board-screen .fm-stocks {
   display: grid;
@@ -3968,117 +3940,54 @@ body.page-overview[data-page="devices"],
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  padding: 15px 18px 13px;
-  border-radius: 16px;
-  background: var(--dv-glass-panel);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border: 1px solid var(--dv-border-strong);
-  box-shadow:
-    inset 0 1px 0 var(--dv-glass-rim),
-    0 10px 26px -14px var(--dv-glass-shadow);
-  transition: transform .16s ease, border-color .16s ease, background .16s ease;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--base);
+  border: 1px solid var(--hair);
+  transition: border-color .14s ease, background .14s ease;
 }
 #board-screen .fm-stock:hover {
-  transform: translateY(-1px);
-  border-color: rgba(255, 69, 26, 0.32);
-  background: var(--dv-glass-strong);
+  border-color: var(--edge);
+  background: var(--quiet);
 }
 #board-screen .fm-stock-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   font-size: 13px;
-  font-weight: 560;
+  font-weight: 540;
   color: var(--sub);
 }
-#board-screen .fm-stock-idx {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--kinetic-orange);
-  font-family: ui-monospace, "SF Mono", Consolas, monospace;
-}
 #board-screen .fm-stock .fm-value {
-  font-size: 26px;
-  font-weight: 680;
-  letter-spacing: -0.025em;
+  font-size: 24px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
   color: var(--ink);
   text-align: left;
   order: 2;
 }
 #board-screen .fm-stock .fm-wave {
   width: 100%;
-  height: 44px;
+  height: 40px;
   order: 3;
 }
-#board-screen .fm-stock-ruler {
-  order: 4;
-  display: block;
-  width: 100%;
-  height: 8px;
-  position: relative;
-  opacity: 0.65;
-  background:
-    repeating-linear-gradient(
-      90deg,
-      var(--dv-border-strong) 0 1px,
-      transparent 1px 7px
-    ) left bottom / 100% 4px no-repeat,
-    repeating-linear-gradient(
-      90deg,
-      var(--dv-border-strong) 0 1px,
-      transparent 1px 28px
-    ) left bottom / 100% 7px no-repeat;
-}
-#board-screen .fm-stock-ruler::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  width: 1.5px;
-  height: 8px;
-  background: var(--kinetic-orange);
-}
 #board-screen .fm-bento-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 0 10px;
-  border-bottom: 1px solid var(--dv-border);
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--hair);
   margin-bottom: 4px;
-}
-#board-screen .fm-bento-head span {
   font-size: 13px;
-  font-weight: 640;
-  color: var(--ink);
-}
-#board-screen .fm-bento-head em {
-  font-style: normal;
-  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--weak);
-  font-family: ui-monospace, "SF Mono", Consolas, monospace;
-}
-#board-screen .fm-home-col-main,
-#board-screen .fm-home-col-side,
-#board-screen .fm-sect {
-  background: var(--dv-glass-panel);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border: 1px solid var(--dv-border-strong);
-  border-radius: 18px;
-  padding: 14px 18px;
-  box-shadow:
-    inset 0 1px 0 var(--dv-glass-rim),
-    0 10px 26px -14px var(--dv-glass-shadow);
+  color: var(--sub);
 }
 #board-screen .fm-home-grid {
   display: grid;
   grid-template-columns: 1fr;
   gap: 14px;
+}
+#board-screen .fm-home-col-main,
+#board-screen .fm-home-col-side {
+  background: var(--base);
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  padding: 14px 18px;
 }
 #board-screen .fm-home-col-main .fm-navlist,
 #board-screen .fm-home-col-side .fm-navlist {
@@ -4086,175 +3995,67 @@ body.page-overview[data-page="devices"],
   border-top: 0;
 }
 
-/* Mobile Devices Liquid Glass cards & parallelogram dock */
-#board-screen #devices-page .dv-s5-group,
-#board-screen #devices-page .dv-s5-empty {
-  background: var(--dv-glass-panel);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid var(--dv-border-strong);
-  box-shadow: inset 0 1px 0 var(--dv-glass-rim);
-}
-#board-screen #devices-page .dv-s5-pill-bar,
-#board-screen #devices-page .dv-s5-chat-orb {
-  background: var(--dv-glass-strong);
-  backdrop-filter: blur(24px) saturate(175%);
-  -webkit-backdrop-filter: blur(24px) saturate(175%);
-  border: 1px solid var(--dv-border-strong);
-  box-shadow:
-    inset 0 1px 0 var(--dv-glass-rim),
-    0 14px 34px -10px var(--dv-glass-shadow);
-}
-#board-screen #devices-page .dv-s5-tab.is-active {
-  background: var(--kinetic-orange);
-  color: #ffffff;
-}
-.dv-sheet {
-  background: var(--dv-glass-strong);
-  backdrop-filter: blur(26px) saturate(175%);
-  -webkit-backdrop-filter: blur(26px) saturate(175%);
-  border: 1px solid var(--dv-border-strong);
-  box-shadow:
-    inset 0 1px 0 var(--dv-glass-rim),
-    0 24px 60px -16px var(--dv-glass-shadow);
-}
-
-/* Desktop Widescreen (>= 900px) — Seamless Glass Sidebar + 3-Col KPI + Bento */
 @media (min-width: 900px) {
   #board-screen .fm-sidebar {
-    background: var(--dv-glass-sidebar);
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    border-right: 1px solid var(--dv-border);
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--hair);
+    padding: 12px 11px;
+    gap: 10px;
+  }
+  #board-screen .fm-side-head {
+    padding: 2px 4px 8px;
+    border-bottom: 0;
   }
   #board-screen .fm-side-orb {
     background: var(--ink);
     color: var(--base);
-    border-radius: 9px;
+    border-radius: 8px;
   }
   #board-screen .fm-side-link {
-    border: 1px solid transparent;
+    padding: 7.5px 10px;
+    border-radius: 9px;
+    font-size: 14px;
+    color: var(--sub);
   }
-  #board-screen .fm-side-idx {
-    font-style: normal;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--weak);
-    font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
-    min-width: 18px;
-    opacity: 0.8;
+  #board-screen .fm-side-link:hover {
+    background: var(--dv-surface-hover);
+    color: var(--ink);
   }
   #board-screen .fm-side-link.is-active {
-    background: var(--dv-glass-strong);
-    border-color: var(--dv-border-strong);
-    box-shadow:
-      inset 0 1px 0 var(--dv-glass-rim),
-      0 6px 18px -10px var(--dv-glass-shadow);
-  }
-  #board-screen .fm-side-link.is-active .fm-side-idx {
+    background: var(--dv-surface-hover);
     color: var(--ink);
-    opacity: 1;
+    font-weight: 600;
+    box-shadow: none;
   }
   #board-screen .fm-side-link.is-active .fm-side-ico {
     color: var(--ink);
-  }
-  #board-screen .fm-side-para {
-    margin-left: auto;
-    width: 11px;
-    height: 6px;
-    border-radius: 1.5px;
-    background: var(--kinetic-orange);
-    transform: skewX(-24deg);
-    flex-shrink: 0;
-  }
-  #board-screen .fm-side-bottom-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    opacity: 0.95;
   }
   #board-screen .fm-side-theme {
-    flex: 1;
-    min-width: 0;
-    border-radius: 999px;
-    background: var(--dv-glass-panel);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid var(--dv-border-strong);
-    box-shadow: inset 0 1px 0 var(--dv-glass-rim);
+    border-radius: 9px;
+    background: transparent;
+    border: 1px solid var(--hair);
+    color: var(--sub);
   }
-  #board-screen .fm-desk-bar {
-    background: var(--dv-glass-bar);
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    border-bottom: 1px solid var(--dv-border);
+  #board-screen .fm-side-theme:hover {
+    background: var(--dv-surface-hover);
+    color: var(--ink);
   }
-  #board-screen .fm-desk-mod {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--weak);
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
-    letter-spacing: 0.04em;
-  }
-  #board-screen .fm-desk-btn {
-    background: var(--dv-glass-panel);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid var(--dv-border-strong);
-    box-shadow: inset 0 1px 0 var(--dv-glass-rim);
+  #board-screen .fm-desk-bar,
+  #board-screen #devices-page .dv-mac-toolbar {
+    height: 52px;
+    min-height: 52px;
+    background: var(--base);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-bottom: 1px solid var(--hair);
   }
   #board-screen .fm-stocks {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
+    gap: 14px;
   }
   #board-screen .fm-home-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 18px;
-  }
-  #board-screen #devices-page .dv-mac-toolbar {
-    background: var(--dv-glass-bar);
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    border-bottom: 1px solid var(--dv-border);
-  }
-  #board-screen #devices-page .dv-mac-tabs,
-  #board-screen #devices-page .dv-mac-view-seg,
-  #board-screen #devices-page .dv-mac-search,
-  #board-screen #devices-page .dv-mac-tb-btn,
-  #board-screen #devices-page .dv-mac-quick-chip,
-  #board-screen #devices-page .dv-mac-self-chip,
-  #board-screen #devices-page .dv-mac-list,
-  #board-screen #devices-page .dv-mac-panel,
-  #board-screen #devices-page .dv-mac-id-card,
-  #board-screen #devices-page .dv-mac-empty {
-    background: var(--dv-glass-panel);
-    backdrop-filter: blur(20px) saturate(165%);
-    -webkit-backdrop-filter: blur(20px) saturate(165%);
-    border: 1px solid var(--dv-border-strong);
-    box-shadow: inset 0 1px 0 var(--dv-glass-rim);
-  }
-  #board-screen #devices-page .dv-mac-tab.is-active,
-  #board-screen #devices-page .dv-mac-view-seg button.is-active {
-    background: var(--dv-glass-strong);
-    color: var(--ink);
-  }
-  #board-screen #devices-page .dv-mac-tab.is-active::after {
-    content: '';
-    display: inline-block;
-    width: 7px;
-    height: 4px;
-    margin-left: 3px;
-    border-radius: 1px;
-    background: var(--kinetic-orange);
-    transform: skewX(-24deg);
-  }
-  .dev-live-modal.dv-s5-session.is-preconnect .dv-s5-connect-gate {
-    background: var(--dv-glass-strong);
-    backdrop-filter: blur(26px) saturate(175%);
-    -webkit-backdrop-filter: blur(26px) saturate(175%);
-    border: 1px solid var(--dv-border-strong);
-    box-shadow:
-      inset 0 1px 0 var(--dv-glass-rim),
-      0 30px 64px -24px var(--dv-glass-shadow);
+    gap: 16px;
   }
 }
