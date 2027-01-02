@@ -2896,6 +2896,30 @@ if (byId('compose')) (() => {
         return
       }
       closeQuickMenu()
+      const isAndroidShell = /FamilaAndroid\//.test(navigator.userAgent || '')
+      const nativeBridge = window.FamilaNative
+      if (isAndroidShell && nativeBridge) {
+        if (typeof nativeBridge.requestMicrophonePermission === 'function') {
+          let hasMic = false
+          try { hasMic = Boolean(nativeBridge.hasMicrophonePermission && nativeBridge.hasMicrophonePermission()) } catch {}
+          if (!hasMic) {
+            window.__familaOnMicPermission = granted => {
+              window.__familaOnMicPermission = null
+              if (granted) void startRecording()
+              else showToast('未获得麦克风权限，再次点击可一键打开应用权限页', 3200)
+            }
+            try {
+              nativeBridge.requestMicrophonePermission()
+              return
+            } catch {
+              window.__familaOnMicPermission = null
+            }
+          }
+        } else {
+          showToast('当前手机 App 为旧版安装包，请先更新到新版 App 后再使用语音输入', 3800)
+          return
+        }
+      }
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
@@ -2903,7 +2927,12 @@ if (byId('compose')) (() => {
       } catch (err) {
         const name = err?.name || ''
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          showToast('未获得麦克风权限，请在系统或浏览器设置中允许麦克风访问', 3600)
+          if (isAndroidShell && nativeBridge && typeof nativeBridge.openAppSettings === 'function') {
+            showToast('请在弹出的权限页中允许「麦克风」访问', 3000)
+            try { nativeBridge.openAppSettings() } catch {}
+          } else {
+            showToast('未获得麦克风权限，请在浏览器或系统提示中允许访问麦克风', 3600)
+          }
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
           showToast('未检测到可用麦克风设备', 3000)
         } else {

@@ -122,6 +122,24 @@ final class AttendanceBridge {
     }
 
     @JavascriptInterface
+    public boolean hasMicrophonePermission() {
+        if (!isTrustedOrigin()) return false;
+        return ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @JavascriptInterface
+    public void requestMicrophonePermission() {
+        if (!isTrustedOrigin()) return;
+        activity.runOnUiThread(activity::requestMicrophonePermissionDirect);
+    }
+
+    @JavascriptInterface
+    public void openAppSettings() {
+        if (!isTrustedOrigin()) return;
+        activity.runOnUiThread(activity::openAppDetailsSettings);
+    }
+
+    @JavascriptInterface
     public void openUsageAccessSettings() {
         if (!isTrustedOrigin()) return;
         activity.runOnUiThread(() -> {

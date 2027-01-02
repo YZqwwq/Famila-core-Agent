@@ -42,6 +42,7 @@ public final class ChatActivity extends Activity {
     private NfcAdapter nfcAdapter;
     private boolean nfcBindMode = false;
     private PermissionRequest pendingMicRequest;
+    private boolean micRequestedOnce = false;
     private static final int PICK_IMAGES = 702;
     private static final int REQ_LOC_FG = 703;
     private static final int REQ_LOC_BG = 704;
@@ -211,6 +212,7 @@ public final class ChatActivity extends Activity {
                             try { pendingMicRequest.deny(); } catch (Throwable ignored) {}
                         }
                         pendingMicRequest = request;
+                        micRequestedOnce = true;
                         ActivityCompat.requestPermissions(ChatActivity.this, new String[] { Manifest.permission.RECORD_AUDIO }, REQ_MIC);
                     }
                 });
@@ -374,6 +376,37 @@ public final class ChatActivity extends Activity {
         AttendanceService.syncServiceState(this);
     }
 
+    void requestMicrophonePermissionDirect() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            notifyWebMicPermission(true);
+            return;
+        }
+        if (micRequestedOnce && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)) {
+            Toast.makeText(this, "请在权限设置中开启「麦克风」后返回", Toast.LENGTH_SHORT).show();
+            openAppDetailsSettings();
+            return;
+        }
+        micRequestedOnce = true;
+        ActivityCompat.requestPermissions(this, new String[] { Manifest.permission.RECORD_AUDIO }, REQ_MIC);
+    }
+
+    void openAppDetailsSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.fromParts("package", getPackageName(), null));
+            startActivity(i);
+        } catch (Throwable ignored) {}
+    }
+
+    private void notifyWebMicPermission(boolean granted) {
+        if (web != null) {
+            web.post(() -> web.evaluateJavascript(
+                "if(window.__familaOnMicPermission)window.__familaOnMicPermission(" + (granted ? "true" : "false") + ")",
+                null
+            ));
+        }
+    }
+
     void requestAttendanceLocationPermissions() {
         boolean hasFg = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -486,10 +519,12 @@ public final class ChatActivity extends Activity {
         } else if (requestCode == REQ_MIC) {
             PermissionRequest req = pendingMicRequest;
             pendingMicRequest = null;
+            boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (req != null) {
-                boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
                 if (granted) req.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
                 else req.deny();
+            } else {
+                notifyWebMicPermission(granted);
             }
         }
     }
