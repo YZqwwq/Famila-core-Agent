@@ -457,6 +457,24 @@
   }
 
   // Click / Drag / Double-click / Right-click / Hover gaze / Head-pat on pet body
+  let dragWatchTimer = null
+  const endDrag = (withLand = true) => {
+    if (!isDragging && !body?.classList.contains('is-dragging')) return
+    isDragging = false
+    if (dragWatchTimer) { clearTimeout(dragWatchTimer); dragWatchTimer = null }
+    body?.classList.remove('is-dragging')
+    if (withLand) triggerLand()
+    void refreshBounds(false)
+  }
+
+  window.addEventListener('pointerup', () => endDrag(true))
+  window.addEventListener('mouseup', () => endDrag(true))
+  window.addEventListener('pointercancel', () => endDrag(false))
+  window.addEventListener('blur', () => endDrag(false))
+  document.addEventListener('pointermove', ev => {
+    if (isDragging && (ev.buttons & 1) === 0) endDrag(true)
+  })
+
   if (body) {
     let downX = 0, downY = 0, moved = false, clickTimer = null
     body.addEventListener('pointerenter', () => {
@@ -482,21 +500,22 @@
       wakeUp()
     })
     body.addEventListener('pointermove', ev => {
-      if (ev.buttons === 1) {
+      if ((ev.buttons & 1) === 1) {
         if (!moved && Math.hypot(ev.screenX - downX, ev.screenY - downY) >= 5) {
           moved = true
           isDragging = true
           walkTargetX = null
           body.classList.add('is-dragging')
+          if (dragWatchTimer) clearTimeout(dragWatchTimer)
+          dragWatchTimer = setTimeout(() => endDrag(true), 2500)
           void invoke('start_pet_drag').finally(() => {
-            setTimeout(() => {
-              isDragging = false
-              body.classList.remove('is-dragging')
-              triggerLand()
-              void refreshBounds(false)
-            }, 180)
+            setTimeout(() => endDrag(true), 120)
           })
         }
+        return
+      }
+      if (isDragging) {
+        endDrag(true)
         return
       }
       // Passive hover: gentle gaze turn + head-pat detection
