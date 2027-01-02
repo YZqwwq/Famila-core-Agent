@@ -57,6 +57,7 @@ const STATIC_ASSETS = {
   'quick.css': loadStaticAsset('quick.css', 'text/css; charset=utf-8'),
   'quick.js': loadStaticAsset('quick.js', 'application/javascript; charset=utf-8'),
   'pet-sprites.png': loadStaticAsset('pet-sprites.png', 'image/png'),
+  'pet-halo.png': loadStaticAsset('pet-halo.png', 'image/png'),
 }
 const assetUrl = name => '/' + name + '?v=' + STATIC_ASSETS[name].version
 const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
@@ -447,6 +448,7 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.get('/quick.css', serveStaticAsset('quick.css', true))
   app.get('/quick.js', serveStaticAsset('quick.js', true))
   app.get('/pet-sprites.png', serveStaticAsset('pet-sprites.png', true))
+  app.get('/pet-halo.png', serveStaticAsset('pet-halo.png', true))
   app.get('/theme.js', serveStaticAsset('theme.js', false))
   app.get('/chat.css', serveStaticAsset('chat.css', false))
   app.get('/chat.js', serveStaticAsset('chat.js', false))
@@ -734,8 +736,11 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
           <div class="pet-menu-sep"></div>
           <button type="button" id="pet-menu-close" class="pet-menu-btn is-danger">收起桌宠</button>
         </div>
-        <div id="pet-body" class="pet-body" data-form="pixel" title="单击快捷输入 · 双击主窗口 · 右键菜单 · 拖拽移动">
-          <div id="pet-pixel-sprite" class="pet-pixel-sprite" aria-label="Famila"></div>
+        <div id="pet-body" class="pet-body" data-form="pixel" data-state="idle" title="单击快捷输入 · 双击主窗口 · 右键菜单 · 拖拽移动">
+          <div id="pet-pixel-stage" class="pet-pixel-stage">
+            <div id="pet-pixel-halo" class="pet-pixel-halo" aria-hidden="true"></div>
+            <div id="pet-pixel-sprite" class="pet-pixel-sprite" aria-label="Famila"></div>
+          </div>
           <div class="pet-portrait-wrap">
             <img id="pet-portrait-img" class="pet-portrait-img${avatarVer > 0 ? '' : ' is-round'}" src="${avatarSrc}" alt="Famila">
             <div id="pet-portrait-fallback" class="pet-portrait-fallback" hidden>${AVATAR}</div>

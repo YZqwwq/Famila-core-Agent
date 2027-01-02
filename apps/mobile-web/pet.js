@@ -4,6 +4,7 @@
 
   const root = byId('pet-root')
   const body = byId('pet-body')
+  const pixelStage = byId('pet-pixel-stage')
   const spriteEl = byId('pet-pixel-sprite')
   const portraitImg = byId('pet-portrait-img')
   const bubble = byId('pet-bubble')
@@ -94,7 +95,8 @@
     const row = ROW[st] ?? 0
     const col = frameIdx % 4
     spriteEl.style.backgroundPosition = `${-col * 128}px ${-row * 128}px`
-    spriteEl.classList.toggle('is-left', facingLeft && (st === 'walk' || st === 'idle'))
+    if (body) body.dataset.state = st
+    pixelStage?.classList.toggle('is-left', facingLeft && (st === 'walk' || st === 'idle'))
     body?.classList.toggle('is-busy', Boolean(runtimeOverride))
   }
 

@@ -148,11 +148,20 @@ html, body {
   cursor: grabbing;
 }
 
-/* Form 1 (Default): Authentic 2x Integer Pixel Sprite (64x64 -> 128x128) */
+/* Form 1 (Default): Authentic 2x Integer Pixel Sprite (64x64 -> 128x128) + Independent Horizontal Breathing Halo */
+.pet-pixel-stage {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  pointer-events: none;
+}
+.pet-pixel-stage.is-left {
+  transform: scaleX(-1);
+}
 .pet-pixel-sprite {
   width: 128px;
   height: 128px;
-  background-image: url('/pet-sprites.png');
+  background-image: url('/pet-sprites.png?v=2');
   background-repeat: no-repeat;
   background-size: 512px 768px;
   background-position: 0px 0px;
@@ -160,11 +169,31 @@ html, body {
   image-rendering: crisp-edges;
   filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.18));
   pointer-events: none;
-  transition: transform 0.08s linear;
 }
-.pet-pixel-sprite.is-left {
-  transform: scaleX(-1);
+.pet-pixel-halo {
+  position: absolute;
+  width: 48px;
+  height: 16px;
+  left: 44px;
+  top: 10px;
+  background-image: url('/pet-halo.png?v=2');
+  background-repeat: no-repeat;
+  background-size: 48px 16px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 0 5px rgba(186, 224, 255, 0.55));
+  pointer-events: none;
+  z-index: 2;
+  transition: left 0.16s ease, top 0.16s ease;
+  animation: pet-halo-breathe 2.6s ease-in-out infinite;
 }
+/* Per-state halo anchor right above Famila's head crown (128x128 coords) */
+.pet-body[data-state='idle'] .pet-pixel-halo  { left: 44px; top: 10px; }
+.pet-body[data-state='walk'] .pet-pixel-halo  { left: 46px; top: 10px; }
+.pet-body[data-state='sit'] .pet-pixel-halo   { left: 44px; top: 22px; }
+.pet-body[data-state='think'] .pet-pixel-halo { left: 38px; top: 10px; animation-duration: 1.5s; }
+.pet-body[data-state='work'] .pet-pixel-halo  { left: 34px; top: 30px; animation-duration: 1.8s; }
+.pet-body[data-state='sleep'] .pet-pixel-halo { left: 28px; top: 52px; animation-duration: 4.2s; opacity: 0.85; }
 
 /* Form 2: Transparent Portrait Avatar */
 .pet-portrait-wrap {
@@ -218,11 +247,16 @@ html, body {
 .pet-body.is-busy .pet-geo-ring-outer { animation-duration: 2.2s; }
 .pet-body.is-busy .pet-geo-ring-inner { animation-duration: 1.5s; }
 
-.pet-body[data-form='portrait'] .pet-pixel-sprite { display: none; }
+.pet-body[data-form='portrait'] .pet-pixel-stage { display: none; }
 .pet-body[data-form='portrait'] .pet-portrait-wrap { display: flex; }
 
-.pet-body[data-form='geo'] .pet-pixel-sprite { display: none; }
+.pet-body[data-form='geo'] .pet-pixel-stage { display: none; }
 .pet-body[data-form='geo'] .pet-geo-wrap { display: flex; }
+
+@keyframes pet-halo-breathe {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
 
 @keyframes pet-float {
   0%, 100% { transform: translateY(0); }
