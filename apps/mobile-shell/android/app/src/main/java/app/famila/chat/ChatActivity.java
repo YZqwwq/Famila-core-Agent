@@ -41,9 +41,11 @@ public final class ChatActivity extends Activity {
     private OnBackInvokedCallback backCallback;
     private NfcAdapter nfcAdapter;
     private boolean nfcBindMode = false;
+    private PermissionRequest pendingMicRequest;
     private static final int PICK_IMAGES = 702;
     private static final int REQ_LOC_FG = 703;
     private static final int REQ_LOC_BG = 704;
+    private static final int REQ_MIC = 705;
 
     private void handleBackNavigation() {
         if (web == null) {
@@ -180,13 +182,55 @@ public final class ChatActivity extends Activity {
         updater = new AppUpdate(this, origin);
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " FamilaAndroid/ManualUpdate");
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                if (request == null) return;
+                Uri reqOrigin = request.getOrigin();
+                if (reqOrigin == null || !"https".equals(reqOrigin.getScheme()) || !origin.getAuthority().equals(reqOrigin.getAuthority())) {
+                    request.deny();
+                    return;
+                }
+                boolean wantsAudio = false;
+                String[] resources = request.getResources();
+                if (resources != null) {
+                    for (String res : resources) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                            wantsAudio = true;
+                            break;
+                        }
+                    }
+                }
+                if (!wantsAudio) {
+                    request.deny();
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (ContextCompat.checkSelfPermission(ChatActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    } else {
+                        if (pendingMicRequest != null) {
+                            try { pendingMicRequest.deny(); } catch (Throwable ignored) {}
+                        }
+                        pendingMicRequest = request;
+                        ActivityCompat.requestPermissions(ChatActivity.this, new String[] { Manifest.permission.RECORD_AUDIO }, REQ_MIC);
+                    }
+                });
+            }
+
+            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingMicRequest == request) pendingMicRequest = null;
+            }
+
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 Uri current = Uri.parse(view.getUrl() == null ? "" : view.getUrl());
                 if (!"https".equals(current.getScheme()) || !origin.getAuthority().equals(current.getAuthority())) {
                     callback.onReceiveValue(null);
                     return true;
                 }
-                if (imageCallback != null) imageCallback.onReceiveValue(null);
+                if (pendingMicRequest != null) {
+            try { pendingMicRequest.deny(); } catch (Throwable ignored) {}
+            pendingMicRequest = null;
+        }
+        if (imageCallback != null) imageCallback.onReceiveValue(null);
                 imageCallback = callback;
                 boolean allowMultiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
 
@@ -439,6 +483,14 @@ public final class ChatActivity extends Activity {
         } else if (requestCode == REQ_LOC_BG) {
             AttendanceService.syncServiceState(this);
             notifyWebAttendanceUpdated();
+        } else if (requestCode == REQ_MIC) {
+            PermissionRequest req = pendingMicRequest;
+            pendingMicRequest = null;
+            if (req != null) {
+                boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                if (granted) req.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                else req.deny();
+            }
         }
     }
 
@@ -466,6 +518,10 @@ public final class ChatActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
             backCallback = null;
+        }
+        if (pendingMicRequest != null) {
+            try { pendingMicRequest.deny(); } catch (Throwable ignored) {}
+            pendingMicRequest = null;
         }
         if (imageCallback != null) imageCallback.onReceiveValue(null);
         if (web != null) web.destroy();

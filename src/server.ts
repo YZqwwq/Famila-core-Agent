@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import type { AgentRuntime, RuntimeIdentity } from './runtime/agentRuntime'
 import type { EventInput } from './runtime/events/types'
 import { normalizeIdentity } from './runtime/hdsi/tenantManager'
+import { MAX_VOICE_AUDIO_BYTES, transcribeAudioBuffer } from './runtime/hdsi/voiceTranscribe'
 
 const identityHeaders = ['x-famila-user', 'x-famila-role', 'x-famila-auth-mode', 'x-famila-proxy']
 function hasIdentityHeaders(headers: Record<string, unknown>) {
@@ -56,6 +57,7 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
 
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
   app.addContentTypeParser('image/jpeg',{parseAs:'buffer'},(_req,body,done)=>done(null,body))
+  app.addContentTypeParser(/^audio\//i,{parseAs:'buffer'},(_req,body,done)=>done(null,body))
   async function stickerStore(req: Parameters<typeof runtimeFor>[0]) {
     if(req.headers['x-famila-user']!=='yz' || req.headers['x-famila-role']!=='owner')throw Object.assign(Error('Owner only'),{statusCode:403})
     const {target}=await runtimeFor(req)
@@ -356,6 +358,27 @@ export function createFamilaServer(runtime: AgentRuntime, options: { token?: str
     if(!target.media) return reply.code(503).send({error:'Media unavailable'})
     if(!Buffer.isBuffer(req.body)) return reply.code(415).send()
     return target.media.upload(req.body)
+  })
+  app.post('/api/voice/transcribe', { bodyLimit: MAX_VOICE_AUDIO_BYTES }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: '需要音频二进制内容' })
+    const rawMime = typeof req.headers['x-audio-mime'] === 'string' && req.headers['x-audio-mime'].trim()
+      ? req.headers['x-audio-mime'].trim()
+      : (typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : 'audio/webm')
+    const ctrl = new AbortController()
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableEnded) ctrl.abort()
+    })
+    try {
+      const result = await transcribeAudioBuffer(req.body, rawMime, {
+        signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(45000)])
+      })
+      return { ok: true, ...result }
+    } catch (err: any) {
+      const code = Number(err?.statusCode)
+      const status = code >= 400 && code < 600 ? code : 502
+      return reply.code(status).send({ ok: false, error: err?.message || '语音识别失败' })
+    }
   })
   app.get<{Params:{id:string}}>('/api/documents/:id',async(req,reply)=>{
     if (!hasIdentityHeaders(req.headers)) return reply.code(400).send()

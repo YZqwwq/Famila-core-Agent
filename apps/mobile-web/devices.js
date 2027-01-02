@@ -1790,79 +1790,55 @@
         `
       }
 
+      const tabsHtml = `
+        <div class="dv-mac-tabs" role="tablist" aria-label="设备分类">
+          <button type="button" role="tab" aria-selected="${state.deskSection === 'all'}" class="dv-mac-tab ${state.deskSection === 'all' ? 'is-active' : ''}" data-desk-sec="all">
+            <span>${inDesktopShell ? '远端设备' : '所有设备'}</span>
+            <em class="dv-mac-tab-cnt">${remoteAll.length}</em>
+          </button>
+          <button type="button" role="tab" aria-selected="${state.deskSection === 'online'}" class="dv-mac-tab ${state.deskSection === 'online' ? 'is-active' : ''}" data-desk-sec="online">
+            ${remoteOnline.length ? '<i class="dv-mac-tab-dot"></i>' : ''}
+            <span>在线</span>
+            <em class="dv-mac-tab-cnt">${remoteOnline.length}</em>
+          </button>
+          ${inDesktopShell ? `
+          <button type="button" role="tab" aria-selected="${state.deskSection === 'local'}" class="dv-mac-tab ${state.deskSection === 'local' ? 'is-active' : ''}" data-desk-sec="local">
+            <span>本机权限</span>
+          </button>` : ''}
+          <button type="button" role="tab" aria-selected="${state.deskSection === 'privacy'}" class="dv-mac-tab ${state.deskSection === 'privacy' ? 'is-active' : ''}" data-desk-sec="privacy">
+            <span>隐私防窥</span>
+            <em class="dv-mac-tab-cnt">${privacyCount}</em>
+          </button>
+          <button type="button" role="tab" aria-selected="${state.deskSection === 'logs'}" class="dv-mac-tab ${state.deskSection === 'logs' ? 'is-active' : ''}" data-desk-sec="logs">
+            <span>操作记录</span>
+            <em class="dv-mac-tab-cnt">${state.logs.length}</em>
+          </button>
+        </div>
+      `
+
+      const quickStrip = isConnView ? `
+        <div class="dv-mac-quick-strip">
+          <span class="dv-mac-quick-lbl">让 Famila 帮忙</span>
+          <div class="dv-mac-quick-chips">
+            <button type="button" class="dv-mac-quick-chip" data-prompt="帮我看看电脑现在在干嘛">${ICONS.eye}<span>看看电脑在干嘛</span></button>
+            <button type="button" class="dv-mac-quick-chip" data-prompt="帮我看看电脑上接了哪些项目和最近会话">${ICONS.code}<span>查本地编程项目</span></button>
+            <button type="button" class="dv-mac-quick-chip" data-prompt="帮我总结一下电脑屏幕上现在打开的内容">${ICONS.spark}<span>总结屏幕打开内容</span></button>
+          </div>
+          ${inDesktopShell ? `
+          <button type="button" class="dv-mac-self-chip" data-desk-sec="local">
+            <span class="dv-mac-orb is-on"></span>
+            <span>本机：${escapeHtml(selfName)}${selfVer ? ` · v${escapeHtml(selfVer)}` : ''} · 权限设置</span>
+          </button>` : ''}
+        </div>
+      ` : ''
+
       container.innerHTML = `
         <div class="dv-mac">
-          <aside class="dv-mac-side" aria-label="设备导航">
-            <div class="dv-mac-side-top">
-              <button type="button" class="dv-mac-back" data-dock="chat">
-                <span class="dv-mac-back-ico">${ICONS.back}</span>
-                <span>返回对话</span>
-              </button>
-              <a href="#home" class="dv-mac-overview-link">概览</a>
-            </div>
-
-            <div class="dv-mac-side-scroll">
-              <div class="dv-mac-sec-lbl">远端连接</div>
-              <button type="button" class="dv-mac-nav-item ${state.deskSection === 'all' ? 'is-active' : ''}" data-desk-sec="all">
-                <span class="dv-mac-nav-ico is-purple">${ICONS.signal}</span>
-                <span class="dv-mac-nav-text">${inDesktopShell ? '所有远端设备' : '所有设备'}</span>
-                ${remoteOnline.length ? '<span class="dv-mac-nav-dot"></span>' : ''}
-                <span class="dv-mac-nav-cnt">${remoteAll.length}</span>
-              </button>
-              <button type="button" class="dv-mac-nav-item ${state.deskSection === 'online' ? 'is-active' : ''}" data-desk-sec="online">
-                <span class="dv-mac-nav-ico is-indigo">${ICONS.bolt}</span>
-                <span class="dv-mac-nav-text">在线设备</span>
-                <span class="dv-mac-nav-cnt">${remoteOnline.length}</span>
-              </button>
-
-              <div class="dv-mac-sec-lbl">本机与安全</div>
-              ${inDesktopShell ? `
-              <button type="button" class="dv-mac-nav-item ${state.deskSection === 'local' ? 'is-active' : ''}" data-desk-sec="local">
-                <span class="dv-mac-nav-ico is-sky">${ICONS.sliders}</span>
-                <span class="dv-mac-nav-text">本机权限</span>
-                <span class="dv-mac-nav-dot ${state.localStatus?.allowRemoteView ? '' : 'is-off'}"></span>
-              </button>` : ''}
-              <button type="button" class="dv-mac-nav-item ${state.deskSection === 'privacy' ? 'is-active' : ''}" data-desk-sec="privacy">
-                <span class="dv-mac-nav-ico is-emerald">${ICONS.shield}</span>
-                <span class="dv-mac-nav-text">隐私防窥</span>
-                <span class="dv-mac-nav-cnt">${privacyCount}</span>
-              </button>
-              <button type="button" class="dv-mac-nav-item ${state.deskSection === 'logs' ? 'is-active' : ''}" data-desk-sec="logs">
-                <span class="dv-mac-nav-ico is-amber">${ICONS.clock}</span>
-                <span class="dv-mac-nav-text">操作记录</span>
-                <span class="dv-mac-nav-cnt">${state.logs.length}</span>
-              </button>
-
-              <div class="dv-mac-sec-lbl">让 Famila 帮忙</div>
-              <button type="button" class="dv-mac-nav-item is-subtle" data-prompt="帮我看看电脑现在在干嘛">
-                <span class="dv-mac-nav-ico is-muted">${ICONS.eye}</span>
-                <span class="dv-mac-nav-text">看看电脑在干嘛</span>
-              </button>
-              <button type="button" class="dv-mac-nav-item is-subtle" data-prompt="帮我看看电脑上接了哪些项目和最近会话">
-                <span class="dv-mac-nav-ico is-muted">${ICONS.code}</span>
-                <span class="dv-mac-nav-text">查本地编程项目</span>
-              </button>
-              <button type="button" class="dv-mac-nav-item is-subtle" data-prompt="帮我总结一下电脑屏幕上现在打开的内容">
-                <span class="dv-mac-nav-ico is-muted">${ICONS.spark}</span>
-                <span class="dv-mac-nav-text">总结屏幕打开内容</span>
-              </button>
-            </div>
-
-            ${inDesktopShell ? `
-            <button type="button" class="dv-mac-self-foot ${state.deskSection === 'local' ? 'is-active' : ''}" data-desk-sec="local">
-              <span class="dv-mac-orb is-on"></span>
-              <span class="dv-mac-self-foot-copy">
-                <strong>${escapeHtml(selfName)}</strong>
-                <span>本机${selfVer ? ` · v${escapeHtml(selfVer)}` : ''} · 点击管理权限</span>
-              </span>
-            </button>` : ''}
-          </aside>
-
           <section class="dv-mac-main">
             <header class="dv-mac-toolbar">
               <div class="dv-mac-tb-left">
                 <h1>${escapeHtml(curMeta.title)}</h1>
-                <span>${escapeHtml(curMeta.sub)}</span>
+                ${tabsHtml}
               </div>
               <div class="dv-mac-tb-right">
                 ${isConnView ? `
@@ -1882,6 +1858,7 @@
               <div class="dv-toast-slot"></div>
               ${renderRunningJobBanner()}
               ${mainContent}
+              ${quickStrip}
             </div>
           </section>
         </div>

@@ -68,18 +68,103 @@
   const current = () => (week ? metrics?.week : metrics?.today)
   const total = (k) => (!current() ? null : k === 'latency' ? current().medianMs : sum(current()[k]))
   const themeKey = 'famila-dashboard-theme:' + userId
-  let theme = 'auto'
-  try {
-    theme = localStorage.getItem(themeKey) || theme
-  } catch {}
+  const themeApi = window.familaTheme
+  let theme = themeApi ? themeApi.get() : 'auto'
+  if (!themeApi) {
+    try {
+      theme = localStorage.getItem(themeKey) || theme
+    } catch {}
+  }
   const applyTheme = () => {
+    if (themeApi) {
+      theme = themeApi.get()
+      return
+    }
     document.documentElement.dataset.theme = theme
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
       meta.content = getComputedStyle(document.documentElement).getPropertyValue('--base').trim()
     }
   }
   applyTheme()
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme)
+  if (themeApi) {
+    themeApi.subscribe((next) => {
+      theme = next
+      if (page === 'settings') render(true)
+      else syncSidebarThemeBtn()
+    })
+  } else {
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme)
+  }
+
+  const SIDE_ICONS = {
+    chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.7 1.5 5 3.8 6.2L9 20h6l.2-4.8A7 7 0 0 0 12 2z"/><path d="M9.5 22h5"/></svg>',
+    persona: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+    devices: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    attendance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    radar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/></svg>',
+    tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 17l2 2 4-4M13 17h7"/></svg>',
+    scene: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+    system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>'
+  }
+
+  function resolvedDark() {
+    if (themeApi) return themeApi.resolved() === 'dark'
+    return theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches)
+  }
+
+  function syncSidebarThemeBtn() {
+    const btnEl = screen.querySelector('[data-do="theme-cycle"]')
+    if (!btnEl) return
+    const dark = resolvedDark()
+    btnEl.innerHTML = `<span class="fm-side-ico">${dark ? SIDE_ICONS.sun : SIDE_ICONS.moon}</span><span>${dark ? '切换浅色' : '切换深色'}</span>`
+  }
+
+  function renderDesktopSidebar() {
+    const statusDot = stale ? 'amber' : !state.agentOnline ? 'red' : state.onBackup ? 'amber' : 'green'
+    const statusLabel = stale ? '状态未知' : !state.agentOnline ? '暂不可用' : state.onBackup ? '备用通道' : '在线'
+    const isHomeActive = page === 'home' || Object.hasOwn(metricNames, page)
+    const navItem = (href, icon, label, active, key = '') =>
+      `<a class="fm-side-link${active ? ' is-active' : ''}" href="${href}"${key ? ` data-nav="${key}"` : ''}><span class="fm-side-ico">${SIDE_ICONS[icon]}</span><span>${label}</span></a>`
+    const dark = resolvedDark()
+    return `<aside class="fm-sidebar" aria-label="工作区导航">
+      <div class="fm-side-head">
+        <a class="fm-side-brand" href="/">
+          <span class="fm-side-orb" aria-hidden="true">F</span>
+          <span class="fm-side-brand-text">
+            <strong>Famila</strong>
+            <span class="fm-side-state fm-${statusDot}"><i></i>${statusLabel}</span>
+          </span>
+        </a>
+      </div>
+      <nav class="fm-side-nav" aria-label="主要视图">
+        ${navItem('/', 'chat', '对话', false, 'chat')}
+        ${navItem('#home', 'home', '仪表盘', isHomeActive, 'home')}
+        ${navItem('#memory', 'memory', '关键记忆', page === 'memory', 'memory')}
+        ${owner ? navItem('#persona', 'persona', '人物设定卡', page === 'persona', 'persona') : ''}
+        ${owner ? navItem('#devices', 'devices', '远端设备', page === 'devices', 'devices') : ''}
+        ${owner ? navItem('#attendance', 'attendance', '工时与加班', page === 'attendance', 'attendance') : ''}
+        ${owner ? navItem('/radar', 'radar', 'A股雷达', false, 'radar') : ''}
+        ${navItem('#tasks', 'tasks', '任务与交付', page === 'tasks', 'tasks')}
+        <div class="fm-side-sep" aria-hidden="true"></div>
+        ${owner ? navItem('#scene', 'scene', '近期动态', page === 'scene', 'scene') : ''}
+        ${navItem('#system', 'system', owner ? '运行与异常' : '运行状态', page === 'system', 'system')}
+        ${navItem('#settings', 'settings', '设置', page === 'settings', 'settings')}
+      </nav>
+      <div class="fm-side-bottom">
+        <button type="button" class="fm-side-theme" data-do="theme-cycle" aria-label="切换浅色或深色外观">
+          <span class="fm-side-ico">${dark ? SIDE_ICONS.sun : SIDE_ICONS.moon}</span>
+          <span>${dark ? '切换浅色' : '切换深色'}</span>
+        </button>
+        <div class="fm-side-user">${escape(state.identity.label)}</div>
+      </div>
+    </aside>`
+  }
 
   function period() {
     const end = metrics?.today.start ?? state.checkedAt
@@ -175,13 +260,19 @@
           `<a href="#${k}" class="fm-stock"><span>${metricNames[k]}</span>${wave(k)}<span class="fm-value">${amount(k, total(k))}</span></a>`
       )
       .join('')
-    return `<a href="#system" class="fm-hero fm-pair"><span><span class="fm-brand">Famila</span>
-      <span class="fm-model">${escape(state.message || model || '')}</span></span>
-      <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
-      ${failure()}${period()}<div>${stocks}</div>
-      <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
-      ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '实时看屏与桌面操控') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
-      <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>`
+    return `<div class="fm-home-grid">
+      <div class="fm-home-col-main">
+        <a href="#system" class="fm-hero fm-pair"><span><span class="fm-brand">Famila</span>
+          <span class="fm-model">${escape(state.message || model || '')}</span></span>
+          <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
+        ${failure()}${period()}<div class="fm-stocks">${stocks}</div>
+      </div>
+      <div class="fm-home-col-side">
+        <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
+        ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '实时看屏与桌面操控') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
+        <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>
+      </div>
+    </div>`
   }
 
   function tick(k, index, short = false) {
@@ -405,8 +496,12 @@
       scene: () => card('scenes')
     }
     const body = Object.hasOwn(metricNames, page) ? stats(page) : pages[page]()
-    screen.innerHTML =
-      nav + '<div class="fm-panel">' + (homePage || devicesPage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`) + body + '</div>'
+    const isMetric = Object.hasOwn(metricNames, page)
+    const deskTitle = homePage ? '仪表盘' : titles[page]
+    const deskTopbar = devicesPage
+      ? ''
+      : `<header class="fm-desk-bar"><div class="fm-desk-bar-left">${isMetric ? `<a href="#home" class="fm-desk-back">${arrow}<span>仪表盘</span></a><span class="fm-desk-crumb-sep">/</span>` : ''}<h1>${escape(deskTitle)}</h1></div><div class="fm-desk-bar-right">${btn('refresh', `${SIDE_ICONS.refresh}<span>刷新</span>`, 'fm-desk-btn', 'aria-label="刷新数据"')}</div></header>`
+    screen.innerHTML = `<div class="fm-shell">${renderDesktopSidebar()}<div class="fm-workspace">${nav}${deskTopbar}<div class="fm-panel">${homePage || devicesPage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`}${body}</div></div></div>`
     if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
     if (page === 'attendance' && owner) void mountAttendance(byId('attendance-page'), headers)
     if (page === 'persona' && owner) void mountPersona(byId('persona-page'), headers)
@@ -509,13 +604,29 @@
       return render()
     }
     if (action === 'refresh') return refresh(true)
+    if (action === 'theme-cycle') {
+      if (themeApi) {
+        theme = themeApi.cycle()
+      } else {
+        theme = resolvedDark() ? 'light' : 'dark'
+        try { localStorage.setItem(themeKey, theme) } catch {}
+        applyTheme()
+      }
+      if (page === 'settings') render(true)
+      else syncSidebarThemeBtn()
+      return
+    }
     if (action?.startsWith('theme-')) {
       theme = action.slice(6)
-      try {
-        localStorage.setItem(themeKey, theme)
-      } catch {}
-      applyTheme()
-      return render()
+      if (themeApi) {
+        themeApi.set(theme)
+      } else {
+        try {
+          localStorage.setItem(themeKey, theme)
+        } catch {}
+        applyTheme()
+      }
+      return render(true)
     }
     if (action === 'document') return openDocument(metrics.documents[button.dataset.index], headers)
     if (action === 'budget-open' && owner && metrics) {

@@ -2014,6 +2014,7 @@ if (byId('compose')) (() => {
       closeStickerDrawer()
       return true
     }
+    if (typeof window.__familaCancelVoice === 'function' && window.__familaCancelVoice()) return true
     if (quickMenu && !quickMenu.hidden) { closeQuickMenu(); return true }
     if (taskDrawer && !taskDrawer.hidden) {
       taskDrawer.hidden = true
@@ -2026,6 +2027,7 @@ if (byId('compose')) (() => {
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return
     if (activeImgMenu) { closeImageContextMenu(); return }
+    if (typeof window.__familaCancelVoice === 'function' && window.__familaCancelVoice()) return
     const stickerDrawer = byId('sticker-drawer')
     if (stickerDrawer && !stickerDrawer.hidden) { closeStickerDrawer(); return }
     if (quickMenu && !quickMenu.hidden) { closeQuickMenu(); return }
@@ -2708,6 +2710,305 @@ if (byId('compose')) (() => {
       setTimeout(() => fillPromptText(queuedPrompt), 120)
     }
   } catch {}
+
+  // Cross-page Light / Dark theme toggle (Desktop sidebar + Mobile quick menu)
+  const themeApi = window.familaTheme
+  if (themeApi) {
+    const SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>'
+    const MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+    const sideBtn = byId('theme-toggle-btn')
+    const sideLabel = byId('theme-toggle-label')
+    const quickThemeBtn = byId('quick-theme-btn')
+    const quickThemeLabel = byId('quick-theme-label')
+    const syncThemeUi = () => {
+      const resolved = themeApi.resolved()
+      const isDark = resolved === 'dark'
+      const mode = themeApi.get()
+      if (sideBtn) {
+        const iconSlot = sideBtn.querySelector('.theme-btn-icon')
+        if (iconSlot) iconSlot.innerHTML = isDark ? SUN_SVG : MOON_SVG
+        if (sideLabel) sideLabel.textContent = isDark ? '切换浅色' : '切换深色'
+        sideBtn.title = `当前：${themeApi.label(mode)}（点击切换）`
+      }
+      if (quickThemeBtn) {
+        const svg = quickThemeBtn.querySelector('svg')
+        if (svg) svg.outerHTML = isDark ? SUN_SVG : MOON_SVG
+        if (quickThemeLabel) quickThemeLabel.textContent = isDark ? '浅色外观' : '深色外观'
+      }
+    }
+    syncThemeUi()
+    themeApi.subscribe(syncThemeUi)
+    if (sideBtn) {
+      sideBtn.onclick = () => {
+        const next = themeApi.cycle()
+        showToast(next === 'dark' ? '已切换至深色模式' : '已切换至浅色模式', 1600)
+      }
+    }
+    if (quickThemeBtn) {
+      quickThemeBtn.onclick = () => {
+        closeQuickMenu()
+        const next = themeApi.cycle()
+        showToast(next === 'dark' ? '已切换至深色模式' : '已切换至浅色模式', 1600)
+      }
+    }
+  }
+
+  // Speech-to-text voice input (PC click / Alt+V + Mobile tap-to-record -> insert into composer)
+  const voiceBtn = byId('voice-btn')
+  const voiceBar = byId('voice-bar')
+  const voiceStatus = byId('voice-status')
+  const voiceWaves = byId('voice-waves')
+  const voiceTimer = byId('voice-timer')
+  const voiceCancel = byId('voice-cancel')
+  const voiceDone = byId('voice-done')
+  if (voiceBtn && voiceBar) {
+    const MAX_RECORD_MS = 120000
+    let voiceState = 'idle' // 'idle' | 'recording' | 'transcribing'
+    let mediaStream = null
+    let recorder = null
+    let chunks = []
+    let recordMime = 'audio/webm'
+    let startedAt = 0
+    let timerHandle = null
+    let audioCtx = null
+    let analyser = null
+    let rafHandle = null
+    let discardNextStop = false
+
+    const pickVoiceMime = () => {
+      if (typeof MediaRecorder === 'undefined') return ''
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg']
+      for (const m of candidates) {
+        try {
+          if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m)) return m
+        } catch {}
+      }
+      return ''
+    }
+
+    const formatElapsed = ms => {
+      const s = Math.max(0, Math.floor(ms / 1000))
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+    }
+
+    const stopAudioAnalysis = () => {
+      if (rafHandle) { cancelAnimationFrame(rafHandle); rafHandle = null }
+      if (timerHandle) { clearInterval(timerHandle); timerHandle = null }
+      if (audioCtx) {
+        try { void audioCtx.close() } catch {}
+        audioCtx = null
+        analyser = null
+      }
+      if (mediaStream) {
+        try { for (const track of mediaStream.getTracks()) track.stop() } catch {}
+        mediaStream = null
+      }
+      if (voiceWaves) {
+        for (const bar of voiceWaves.children) bar.style.transform = ''
+      }
+    }
+
+    const setVoiceUi = next => {
+      voiceState = next
+      voiceBtn.classList.toggle('is-recording', next === 'recording')
+      voiceBtn.classList.toggle('is-busy', next === 'transcribing')
+      voiceBtn.setAttribute('aria-pressed', String(next === 'recording'))
+      voiceBtn.title = next === 'recording' ? '点击停止并转写 (Alt+V)' : next === 'transcribing' ? '正在转写…' : '语音输入 (Alt+V)'
+      voiceBar.hidden = next === 'idle'
+      voiceBar.classList.toggle('is-transcribing', next === 'transcribing')
+      if (voiceStatus) voiceStatus.textContent = next === 'transcribing' ? '正在转写…' : '正在聆听'
+      if (voiceDone) voiceDone.disabled = next !== 'recording'
+      if (voiceCancel) voiceCancel.disabled = next === 'transcribing'
+    }
+
+    const insertTranscribedText = text => {
+      const clean = String(text || '').trim()
+      if (!clean) {
+        showToast('未识别到清晰语音，请再试一次', 2400)
+        return
+      }
+      const prev = input.value
+      const start = typeof input.selectionStart === 'number' ? input.selectionStart : prev.length
+      const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : prev.length
+      const before = prev.slice(0, start)
+      const after = prev.slice(end)
+      const needSpace = before && !/[\s\n，。！？、；：,.!?;:]$/.test(before) ? ' ' : ''
+      input.value = before + needSpace + clean + after
+      const cursor = before.length + needSpace.length + clean.length
+      try { input.setSelectionRange(cursor, cursor) } catch {}
+      autoResize()
+      syncSendButton()
+      input.focus()
+      showToast('语音已转为文字', 1600)
+    }
+
+    const uploadAndTranscribe = async (blob, mime) => {
+      if (!blob || blob.size < 256) {
+        setVoiceUi('idle')
+        showToast('录音时间太短，请再试一次', 2200)
+        return
+      }
+      setVoiceUi('transcribing')
+      try {
+        const res = await fetch('/api/voice/transcribe', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/octet-stream',
+            'x-audio-mime': mime || blob.type || 'audio/webm'
+          },
+          body: blob,
+          signal: AbortSignal.timeout(48000)
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || data.ok === false) {
+          throw new Error(data?.error || `转写失败 (${res.status})`)
+        }
+        insertTranscribedText(data.text || '')
+      } catch (err) {
+        showToast(err?.message || '语音转写失败，请重试', 3200)
+      } finally {
+        setVoiceUi('idle')
+      }
+    }
+
+    const finishRecording = (cancel = false) => {
+      if (voiceState !== 'recording') return false
+      discardNextStop = cancel
+      const rec = recorder
+      recorder = null
+      if (rec && rec.state !== 'inactive') {
+        try { rec.stop() } catch {
+          stopAudioAnalysis()
+          setVoiceUi('idle')
+        }
+      } else {
+        stopAudioAnalysis()
+        setVoiceUi('idle')
+      }
+      if (cancel) showToast('已取消录音', 1400)
+      return true
+    }
+
+    const startRecording = async () => {
+      if (voiceState !== 'idle' || button.disabled) return
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+        showToast('当前环境暂不支持麦克风录音', 2800)
+        return
+      }
+      closeQuickMenu()
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        })
+      } catch (err) {
+        const name = err?.name || ''
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          showToast('未获得麦克风权限，请在系统或浏览器设置中允许麦克风访问', 3600)
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          showToast('未检测到可用麦克风设备', 3000)
+        } else {
+          showToast('无法启动麦克风，请重试', 2800)
+        }
+        return
+      }
+
+      chunks = []
+      discardNextStop = false
+      const preferredMime = pickVoiceMime()
+      try {
+        recorder = preferredMime ? new MediaRecorder(mediaStream, { mimeType: preferredMime }) : new MediaRecorder(mediaStream)
+      } catch {
+        recorder = new MediaRecorder(mediaStream)
+      }
+      recordMime = recorder.mimeType || preferredMime || 'audio/webm'
+      recorder.ondataavailable = ev => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data)
+      }
+      recorder.onstop = () => {
+        const cancelled = discardNextStop
+        const finalMime = recordMime
+        const blob = new Blob(chunks, { type: finalMime })
+        chunks = []
+        stopAudioAnalysis()
+        if (cancelled) {
+          setVoiceUi('idle')
+          return
+        }
+        void uploadAndTranscribe(blob, finalMime)
+      }
+      recorder.onerror = () => {
+        stopAudioAnalysis()
+        setVoiceUi('idle')
+        showToast('录音过程出现异常，请重试', 2600)
+      }
+
+      startedAt = Date.now()
+      if (voiceTimer) voiceTimer.textContent = '0:00'
+      setVoiceUi('recording')
+
+      // Live audio level visualization across the 8 waveform bars
+      try {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext
+        if (AudioCtor && voiceWaves) {
+          audioCtx = new AudioCtor()
+          const source = audioCtx.createMediaStreamSource(mediaStream)
+          analyser = audioCtx.createAnalyser()
+          analyser.fftSize = 64
+          source.connect(analyser)
+          const bins = new Uint8Array(analyser.frequencyBinCount)
+          const bars = Array.from(voiceWaves.children)
+          const tickWave = () => {
+            if (voiceState !== 'recording' || !analyser) return
+            analyser.getByteFrequencyData(bins)
+            for (let i = 0; i < bars.length; i++) {
+              const v = bins[i + 1] || 0
+              const ratio = Math.max(0.22, Math.min(1, v / 185))
+              bars[i].style.transform = `scaleY(${ratio.toFixed(2)})`
+            }
+            rafHandle = requestAnimationFrame(tickWave)
+          }
+          rafHandle = requestAnimationFrame(tickWave)
+        }
+      } catch {}
+
+      timerHandle = setInterval(() => {
+        if (voiceState !== 'recording') return
+        const elapsed = Date.now() - startedAt
+        if (voiceTimer) voiceTimer.textContent = formatElapsed(elapsed)
+        if (elapsed >= MAX_RECORD_MS) {
+          showToast('已达单次 2 分钟上限，自动开始转写', 2200)
+          finishRecording(false)
+        }
+      }, 250)
+
+      recorder.start(250)
+    }
+
+    voiceBtn.onclick = () => {
+      if (voiceState === 'idle') void startRecording()
+      else if (voiceState === 'recording') finishRecording(false)
+    }
+    if (voiceCancel) voiceCancel.onclick = () => finishRecording(true)
+    if (voiceDone) voiceDone.onclick = () => finishRecording(false)
+
+    window.addEventListener('keydown', ev => {
+      if (ev.isComposing || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+      if (String(ev.key || '').toLowerCase() !== 'v') return
+      ev.preventDefault()
+      if (voiceState === 'idle') void startRecording()
+      else if (voiceState === 'recording') finishRecording(false)
+    })
+
+    window.addEventListener('pagehide', () => {
+      if (voiceState === 'recording') finishRecording(true)
+      else stopAudioAnalysis()
+    })
+
+    window.__familaCancelVoice = () => {
+      if (voiceState === 'recording') return finishRecording(true)
+      return false
+    }
+  }
 
   // Owner-only subtle live status bar when a Local Codex job is actively running
   if (list.dataset.role === 'owner') {
