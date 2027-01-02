@@ -29,6 +29,7 @@ commands.allow = [
   "hide_quick_bar",
   "set_quick_window_height",
   "set_quick_pinned",
+  "set_quick_busy",
   "get_quick_state",
   "get_pet_screen_bounds",
   "set_pet_position",

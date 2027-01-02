@@ -66,6 +66,7 @@
   let lastMusicNoteAt = performance.now()
   let isDragging = false
   let isHovered = false
+  let lastHoverMoveAt = 0
   let perchedCustom = false
   let bubbleTimer = null
   let emoteTimer = null
@@ -313,6 +314,10 @@
       triggerEmote('music')
     }
 
+    if (isHovered && now - lastHoverMoveAt > 3200) {
+      isHovered = false
+    }
+
     if (!isDragging && !busyNow && !isHovered && now >= stateUntil) {
       advanceCausalState(now)
     }
@@ -470,7 +475,8 @@
   window.addEventListener('pointerup', () => endDrag(true))
   window.addEventListener('mouseup', () => endDrag(true))
   window.addEventListener('pointercancel', () => endDrag(false))
-  window.addEventListener('blur', () => endDrag(false))
+  window.addEventListener('blur', () => { isHovered = false; endDrag(false) })
+  document.addEventListener('pointerleave', () => { isHovered = false })
   document.addEventListener('pointermove', ev => {
     if (isDragging && (ev.buttons & 1) === 0) endDrag(true)
   })
@@ -479,6 +485,7 @@
     let downX = 0, downY = 0, moved = false, clickTimer = null
     body.addEventListener('pointerenter', () => {
       isHovered = true
+      lastHoverMoveAt = performance.now()
       patLastX = null
       patReversals = 0
       if (autoState === 'walk' && !isDragging) {
@@ -500,6 +507,7 @@
       wakeUp()
     })
     body.addEventListener('pointermove', ev => {
+      lastHoverMoveAt = performance.now()
       if ((ev.buttons & 1) === 1) {
         if (!moved && Math.hypot(ev.screenX - downX, ev.screenY - downY) >= 5) {
           moved = true
@@ -547,6 +555,7 @@
     body.addEventListener('contextmenu', ev => {
       ev.preventDefault()
       wakeUp()
+      if (bubble) bubble.hidden = true
       if (menu) menu.hidden = !menu.hidden
     })
   }
@@ -695,5 +704,8 @@
 
   renderSpriteFrame()
   void refreshBounds(true)
+  setInterval(() => {
+    if (!isDragging && activeAnimState() !== 'walk') void refreshBounds(false)
+  }, 60000)
   requestAnimationFrame(tick)
 })()

@@ -272,8 +272,10 @@
       return
     }
     try {
+      await invoke('set_quick_busy', { busy: true })
       mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
     } catch {
+      void invoke('set_quick_busy', { busy: false })
       showToast('未获得麦克风权限', 2400)
       return
     }
@@ -288,6 +290,7 @@
       stopTracks()
       voiceRecording = false
       voiceBtn?.classList.remove('is-recording')
+      void invoke('set_quick_busy', { busy: false })
       if (blob.size < 256) { showToast('录音太短', 1600); return }
       showToast('正在转写语音…', 3000)
       try {

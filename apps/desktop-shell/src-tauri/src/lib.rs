@@ -1033,6 +1033,48 @@ fn set_quick_pinned(
 }
 
 #[tauri::command]
+fn set_quick_busy(
+    window: WebviewWindow,
+    state: State<'_, Arc<DesktopState>>,
+    busy: bool,
+) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    state.quick_capturing.store(busy, Ordering::Relaxed);
+    if !busy {
+        state.quick_shown_ms.store(now_ms(), Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+fn quit_app_cleanly(app: &AppHandle) {
+    let state = app.state::<Arc<DesktopState>>();
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let remote = app.state::<Arc<RemoteScreenManager>>();
+    let codex = app.state::<Arc<LocalCodexManager>>();
+    remote.stop_live_stream(None);
+    let _ = codex.cancel_active_job(None);
+    let _ = app.global_shortcut().unregister_all();
+    if let Some(tray) = app.remove_tray_by_id("main-tray") {
+        let _ = tray.set_visible(false);
+    }
+    for (_, win) in app.webview_windows() {
+        let _ = win.hide();
+        let _ = win.close();
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // Unwind out of Win32 TrackPopupMenu callback before requesting app exit.
+        std::thread::sleep(Duration::from_millis(80));
+        handle.exit(0);
+        // Hard fallback: prevent WebView2 COM / blocking worker teardown from leaving a zombie process.
+        std::thread::sleep(Duration::from_millis(550));
+        std::process::exit(0);
+    });
+}
+
+#[tauri::command]
 fn get_quick_state(
     window: WebviewWindow,
     app: AppHandle,
@@ -1356,6 +1398,16 @@ async fn install_desktop_update(window: WebviewWindow, app: AppHandle) -> Result
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| format!("安装更新失败：{e}"))?;
+    let state = app.state::<Arc<DesktopState>>();
+    state.quitting.store(true, Ordering::SeqCst);
+    let remote = app.state::<Arc<RemoteScreenManager>>();
+    let codex = app.state::<Arc<LocalCodexManager>>();
+    remote.stop_live_stream(None);
+    let _ = codex.cancel_active_job(None);
+    let _ = app.global_shortcut().unregister_all();
+    if let Some(tray) = app.remove_tray_by_id("main-tray") {
+        let _ = tray.set_visible(false);
+    }
     app.restart();
 }
 
@@ -1564,7 +1616,7 @@ pub fn run() {
                 .item(&quit_item)
                 .build()?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
                 .tooltip("Famila 桌面伴侣")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -1690,11 +1742,7 @@ pub fn run() {
                         }
                     }
                     "update" => trigger_update_check(app),
-                    "quit" => {
-                        let state = app.state::<Arc<DesktopState>>();
-                        state.quitting.store(true, Ordering::Relaxed);
-                        app.exit(0);
-                    }
+                    "quit" => quit_app_cleanly(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -1771,11 +1819,7 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "app_reload" | "app_hard_reload" => reload_main_window(app),
             "app_update" => trigger_update_check(app),
-            "app_quit" => {
-                let state = app.state::<Arc<DesktopState>>();
-                state.quitting.store(true, Ordering::Relaxed);
-                app.exit(0);
-            }
+            "app_quit" => quit_app_cleanly(app),
             _ => {}
         })
         .on_window_event(|window, event| match event {
@@ -1847,6 +1891,7 @@ pub fn run() {
             hide_quick_bar,
             set_quick_window_height,
             set_quick_pinned,
+            set_quick_busy,
             get_quick_state,
             get_pet_screen_bounds,
             set_pet_position,
