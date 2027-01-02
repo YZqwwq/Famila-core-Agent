@@ -41,7 +41,7 @@
     root.dataset.theme = mode
     root.dataset.resolvedTheme = resolved
     root.style.colorScheme = resolved
-    const bg = resolved === 'dark' ? '#111318' : '#ffffff'
+    const bg = resolved === 'dark' ? '#0b0d12' : '#fbfcfd'
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
       meta.content = bg
     }

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 960" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="kl-rib1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e9eef5" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#f1f4f9" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#e5ebf3" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="kl-rib2" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eef2f7" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#f6f8fb" stop-opacity="0.3"/>
+    </linearGradient>
+    <pattern id="kl-dots" width="10" height="10" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94a3b8" fill-opacity="0.35"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="960" fill="#fbfcfd"/>
+
+  <!-- Top-right sweeping 45-deg chamfered kinetic ribbon -->
+  <path d="M1040,-40 L1215,-40 L1035,140 L1185,140 L1245,80 L1640,80 L1640,188 L1292,188 L1200,280 L945,280 L895,230 L895,125 Z"
+        fill="url(#kl-rib1)"/>
+  <path d="M1018,-40 L878,100 L878,242 L935,299 L1208,299 L1302,205 L1640,205"
+        fill="none" stroke="#dce3ee" stroke-width="1.2"/>
+  <path d="M902,115 L992,25" fill="none" stroke="#b9c4d4" stroke-width="1" stroke-dasharray="4 5"/>
+  <rect x="1390" y="128" width="150" height="32" fill="url(#kl-dots)"/>
+
+  <!-- Primary diagonal mid-span sweeping track (soft & wide, subtle across full viewport) -->
+  <path d="M-60,520 L290,520 L635,175 L1080,175 L1145,240 L1660,240 L1660,368 L1095,368 L1030,303 L690,303 L345,648 L-60,648 Z"
+        fill="url(#kl-rib2)"/>
+  <path d="M-60,498 L280,498 L625,153 L1090,153"
+        fill="none" stroke="#e2e8f0" stroke-width="1.15"/>
+  <path d="M362,482 L532,312" fill="none" stroke="#94a3b8" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="4 5"/>
+  <path d="M1660,392 L1086,392 L1022,328 L702,328"
+        fill="none" stroke="#e2e8f0" stroke-width="1.1"/>
+
+  <!-- Lower-right diagonal counterweight track -->
+  <path d="M1660,515 L1255,515 L925,845 L465,845 L395,775 L-60,775 L-60,910 L355,910 L425,980 L985,980 L1315,650 L1660,650 Z"
+        fill="url(#kl-rib1)" opacity="0.72"/>
+  <path d="M1660,494 L1246,494 L916,824"
+        fill="none" stroke="#dce3ee" stroke-width="1.15"/>
+  <path d="M1070,695 L1220,545" fill="none" stroke="#94a3b8" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="4 5"/>
+
+  <!-- Bottom-left precision corner track + dot matrix -->
+  <path d="M-40,680 L145,680 L255,790 L255,920 L195,980 L-40,980 Z"
+        fill="#f1f4f9" fill-opacity="0.65"/>
+  <path d="M-40,664 L152,664 L271,783 L271,926 L216,980"
+        fill="none" stroke="#dce3ee" stroke-width="1.15"/>
+  <rect x="28" y="810" width="142" height="32" fill="url(#kl-dots)"/>
+
+  <!-- Whisper-subtle lower-left precision scale ruler -->
+  <g transform="translate(36,924)" opacity="0.65">
+    <line x1="0" y1="6" x2="180" y2="6" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="0" cy="6" r="2.2" fill="#94a3b8"/>
+    <circle cx="180" cy="6" r="2.2" fill="#94a3b8"/>
+    <line x1="22" y1="3" x2="22" y2="9" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="45" y1="2" x2="45" y2="10" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="68" y1="3" x2="68" y2="9" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="90" y1="0" x2="90" y2="12" stroke="#ff451a" stroke-width="1.4"/>
+    <line x1="112" y1="3" x2="112" y2="9" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="135" y1="2" x2="135" y2="10" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="158" y1="3" x2="158" y2="9" stroke="#cbd5e1" stroke-width="1"/>
+  </g>
+</svg>

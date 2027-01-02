@@ -129,15 +129,18 @@
     const statusDot = stale ? 'amber' : !state.agentOnline ? 'red' : state.onBackup ? 'amber' : 'green'
     const statusLabel = stale ? '状态未知' : !state.agentOnline ? '暂不可用' : state.onBackup ? '备用通道' : '在线'
     const isHomeActive = page === 'home' || Object.hasOwn(metricNames, page)
-    const navItem = (href, icon, label, active, key = '') =>
-      `<a class="fm-side-link${active ? ' is-active' : ''}" href="${href}"${key ? ` data-nav="${key}"` : ''}><span class="fm-side-ico">${SIDE_ICONS[icon]}</span><span>${label}</span></a>`
+    let navIdx = 0
+    const navItem = (href, icon, label, active, key = '') => {
+      navIdx++
+      return `<a class="fm-side-link${active ? ' is-active' : ''}" href="${href}"${key ? ` data-nav="${key}"` : ''}><em class="fm-side-idx">${String(navIdx).padStart(2, '0')}</em><span class="fm-side-ico">${SIDE_ICONS[icon]}</span><span>${label}</span>${active ? '<i class="fm-side-para" aria-hidden="true"></i>' : ''}</a>`
+    }
     const dark = resolvedDark()
     return `<aside class="fm-sidebar" aria-label="工作区导航">
       <div class="fm-side-head">
         <a class="fm-side-brand" href="/">
           <span class="fm-side-orb" aria-hidden="true">F</span>
           <span class="fm-side-brand-text">
-            <strong>Famila</strong>
+            <strong class="kinetic-wordmark">FAMILA<sup>01</sup></strong>
             <span class="fm-side-state fm-${statusDot}"><i></i>${statusLabel}</span>
           </span>
         </a>
@@ -157,10 +160,13 @@
         ${navItem('#settings', 'settings', '设置', page === 'settings', 'settings')}
       </nav>
       <div class="fm-side-bottom">
-        <button type="button" class="fm-side-theme" data-do="theme-cycle" aria-label="切换浅色或深色外观">
-          <span class="fm-side-ico">${dark ? SIDE_ICONS.sun : SIDE_ICONS.moon}</span>
-          <span>${dark ? '切换浅色' : '切换深色'}</span>
-        </button>
+        <div class="fm-side-bottom-row">
+          <button type="button" class="fm-side-theme" data-do="theme-cycle" aria-label="切换浅色或深色外观">
+            <span class="fm-side-ico">${dark ? SIDE_ICONS.sun : SIDE_ICONS.moon}</span>
+            <span>${dark ? '切换浅色' : '切换深色'}</span>
+          </button>
+          <span class="kinetic-emblem" aria-hidden="true"><i></i><i class="is-fill"></i><i></i><b class="is-cyan"></b></span>
+        </div>
         <div class="fm-side-user">${escape(state.identity.label)}</div>
       </div>
     </aside>`
@@ -256,21 +262,29 @@
     const model = state.model === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : state.model
     const stocks = Object.keys(metricNames)
       .map(
-        (k) =>
-          `<a href="#${k}" class="fm-stock"><span>${metricNames[k]}</span>${wave(k)}<span class="fm-value">${amount(k, total(k))}</span></a>`
+        (k, idx) =>
+          `<a href="#${k}" class="fm-stock"><span class="fm-stock-head"><span>${metricNames[k]}</span><em class="fm-stock-idx">${String(idx + 1).padStart(2, '0')}</em></span>${wave(k)}<span class="fm-value">${amount(k, total(k))}</span><span class="fm-stock-ruler" aria-hidden="true"></span></a>`
       )
       .join('')
-    return `<div class="fm-home-grid">
-      <div class="fm-home-col-main">
-        <a href="#system" class="fm-hero fm-pair"><span><span class="fm-brand">Famila</span>
+    return `<div class="fm-home-wrap">
+      <div class="fm-home-hero-bar">
+        <a href="#system" class="fm-hero fm-pair"><span><span class="fm-brand">FAMILA<sup>01</sup></span>
           <span class="fm-model">${escape(state.message || model || '')}</span></span>
           <span class="fm-stat fm-${tone}"><i class="fm-status"></i>${label}</span></a>
-        ${failure()}${period()}<div class="fm-stocks">${stocks}</div>
+        ${failure()}${period()}
       </div>
-      <div class="fm-home-col-side">
-        <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
-        ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '实时看屏与桌面操控') : ''}${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}</div>
-        <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>
+      <div class="fm-stocks">${stocks}</div>
+      <div class="fm-home-grid">
+        <div class="fm-home-col-main">
+          <div class="fm-bento-head"><span>工作区模块</span><em>MODULES // 01</em></div>
+          <div class="fm-navlist">${link('tasks', taskSummary())}${link('memory', summary)}
+          ${owner ? link('persona', '设定与视觉参考') : ''}${owner ? link('devices', '实时看屏与桌面操控') : ''}</div>
+        </div>
+        <div class="fm-home-col-side">
+          <div class="fm-bento-head"><span>系统与日常</span><em>TELEMETRY // 02</em></div>
+          <div class="fm-navlist">${owner ? link('attendance', '打卡与加班') : ''}${owner ? link('scene', stamp(state.lastScene) || '—') : ''}${link('system', runtimeSummary())}${link('settings', '外观与账号')}</div>
+          <div class="fm-fine">${btn('refresh', stale ? '状态更新失败 · 重试' : metricsError ? '统计更新失败 · 重试' : formatClock(state.checkedAt) + ' 更新', '', 'aria-label="刷新仪表盘"')}</div>
+        </div>
       </div>
     </div>`
   }
@@ -498,9 +512,10 @@
     const body = Object.hasOwn(metricNames, page) ? stats(page) : pages[page]()
     const isMetric = Object.hasOwn(metricNames, page)
     const deskTitle = homePage ? '仪表盘' : titles[page]
+    const deskModMap = { home: '02', talk: '02.1', latency: '02.2', cost: '02.3', memory: '03', persona: '04', devices: '05', attendance: '06', tasks: '08', scene: '09', system: '10', settings: '11' }
     const deskTopbar = devicesPage
       ? ''
-      : `<header class="fm-desk-bar"><div class="fm-desk-bar-left">${isMetric ? `<a href="#home" class="fm-desk-back">${arrow}<span>仪表盘</span></a><span class="fm-desk-crumb-sep">/</span>` : ''}<h1>${escape(deskTitle)}</h1></div><div class="fm-desk-bar-right">${btn('refresh', `${SIDE_ICONS.refresh}<span>刷新</span>`, 'fm-desk-btn', 'aria-label="刷新数据"')}</div></header>`
+      : `<header class="fm-desk-bar"><div class="fm-desk-bar-left">${isMetric ? `<a href="#home" class="fm-desk-back">${arrow}<span>仪表盘</span></a><span class="fm-desk-crumb-sep">/</span>` : ''}<h1>${escape(deskTitle)}</h1><span class="fm-desk-mod">// ${deskModMap[page] || '02'}</span></div><div class="kinetic-header-ruler" aria-hidden="true"></div><div class="fm-desk-bar-right">${btn('refresh', `${SIDE_ICONS.refresh}<span>刷新</span>`, 'fm-desk-btn', 'aria-label="刷新数据"')}</div></header>`
     screen.innerHTML = `<div class="fm-shell">${renderDesktopSidebar()}<div class="fm-workspace">${nav}${deskTopbar}<div class="fm-panel">${homePage || devicesPage ? '' : `<h1 class="fm-head">${titles[page]}</h1>`}${body}</div></div></div>`
     if (page === 'memory') void mountMemory(byId('memory-page'), headers, true)
     if (page === 'attendance' && owner) void mountAttendance(byId('attendance-page'), headers)
