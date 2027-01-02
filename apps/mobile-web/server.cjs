@@ -54,6 +54,9 @@ const STATIC_ASSETS = {
   'devices.js': loadStaticAsset('devices.js', 'application/javascript; charset=utf-8'),
   'pet.css': loadStaticAsset('pet.css', 'text/css; charset=utf-8'),
   'pet.js': loadStaticAsset('pet.js', 'application/javascript; charset=utf-8'),
+  'quick.css': loadStaticAsset('quick.css', 'text/css; charset=utf-8'),
+  'quick.js': loadStaticAsset('quick.js', 'application/javascript; charset=utf-8'),
+  'pet-sprites.png': loadStaticAsset('pet-sprites.png', 'image/png'),
 }
 const assetUrl = name => '/' + name + '?v=' + STATIC_ASSETS[name].version
 const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
@@ -65,7 +68,7 @@ const serveStaticAsset = (name, isPrivate = false) => (req, res) => {
   res.header('Cache-Control', cacheControl).header('ETag', item.etag).header('Vary', 'Accept-Encoding')
   if (req.headers['if-none-match'] === item.etag) return res.code(304).send()
   const ae = String(req.headers['accept-encoding'] || '')
-  if (ae.includes('gzip')) {
+  if (!item.mime.startsWith('image/') && ae.includes('gzip')) {
     return res.header('Content-Encoding', 'gzip').type(item.mime).send(item.gz)
   }
   return res.type(item.mime).send(item.raw)
@@ -441,6 +444,9 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
   app.get('/devices.js', serveStaticAsset('devices.js', true))
   app.get('/pet.css', serveStaticAsset('pet.css', true))
   app.get('/pet.js', serveStaticAsset('pet.js', true))
+  app.get('/quick.css', serveStaticAsset('quick.css', true))
+  app.get('/quick.js', serveStaticAsset('quick.js', true))
+  app.get('/pet-sprites.png', serveStaticAsset('pet-sprites.png', true))
   app.get('/theme.js', serveStaticAsset('theme.js', false))
   app.get('/chat.css', serveStaticAsset('chat.css', false))
   app.get('/chat.js', serveStaticAsset('chat.js', false))
@@ -718,60 +724,90 @@ function mobileServer({ agentUrl, agentToken, passphrase, identities, identities
       <div id="pet-root" class="pet-root" data-cursor="${cursor}">
         <div id="pet-bubble" class="pet-bubble" hidden role="status">
           <div id="pet-bubble-text" class="pet-bubble-text"></div>
-          <div id="pet-bubble-meta" class="pet-bubble-meta"></div>
         </div>
-        <section id="pet-drawer" class="pet-drawer" hidden aria-label="快捷对话">
-          <header class="pet-drawer-head">
-            <span class="pet-drawer-title"><i id="pet-drawer-dot" class="pet-drawer-dot"></i><span>Famila</span><span id="pet-drawer-state" class="pet-drawer-state">在线</span></span>
-            <span class="pet-drawer-acts">
-              <button type="button" id="pet-open-main" class="pet-mini-btn">打开主窗</button>
-              <button type="button" id="pet-close-drawer" class="pet-mini-btn" aria-label="收起">收起</button>
-            </span>
-          </header>
-          <div id="pet-drawer-feed" class="pet-drawer-feed"></div>
-          <form id="pet-form" class="pet-drawer-form">
-            <input id="pet-input" class="pet-input" type="text" maxlength="2000" placeholder="说点什么…" autocomplete="off">
-            <button type="button" id="pet-voice-btn" class="pet-ico-btn" aria-label="语音输入" title="语音输入">${ICON_MIC}</button>
-            <button type="submit" class="pet-ico-btn is-send" aria-label="发送">${ICON_SEND}</button>
-          </form>
-        </section>
-        <div class="pet-stage-row">
-          <div class="pet-tools" aria-label="桌宠快捷操作">
-            <button type="button" id="pet-tool-chat" class="pet-tool-btn" title="随手聊"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
-            <button type="button" id="pet-tool-voice" class="pet-tool-btn" title="语音输入">${ICON_MIC}</button>
-            <button type="button" id="pet-tool-shot" class="pet-tool-btn" title="截屏问她"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" id="pet-tool-morph" class="pet-tool-btn" title="切换形态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 12 12 22 2 12 12 2"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" id="pet-tool-main" class="pet-tool-btn" title="打开主窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+        <div id="pet-menu" class="pet-menu" hidden role="menu" aria-label="桌宠菜单">
+          <button type="button" id="pet-menu-stroll" class="pet-menu-btn">✓ 沿任务栏散步</button>
+          <button type="button" id="pet-menu-form" class="pet-menu-btn">形态：像素小人 ›</button>
+          <div class="pet-menu-sep"></div>
+          <button type="button" id="pet-menu-quick" class="pet-menu-btn">快捷输入 (Alt+·)</button>
+          <button type="button" id="pet-menu-main" class="pet-menu-btn">打开主窗口</button>
+          <div class="pet-menu-sep"></div>
+          <button type="button" id="pet-menu-close" class="pet-menu-btn is-danger">收起桌宠</button>
+        </div>
+        <div id="pet-body" class="pet-body" data-form="pixel" title="单击快捷输入 · 双击主窗口 · 右键菜单 · 拖拽移动">
+          <div id="pet-pixel-sprite" class="pet-pixel-sprite" aria-label="Famila"></div>
+          <div class="pet-portrait-wrap">
+            <img id="pet-portrait-img" class="pet-portrait-img${avatarVer > 0 ? '' : ' is-round'}" src="${avatarSrc}" alt="Famila">
+            <div id="pet-portrait-fallback" class="pet-portrait-fallback" hidden>${AVATAR}</div>
           </div>
-          <div id="pet-body" class="pet-body" data-form="portrait" title="拖拽移动 · 单击或 Alt+· 随手聊 · 双击开主窗">
-            <div class="pet-figure">
-              <div class="pet-portrait-wrap">
-                <div class="pet-orbit" aria-hidden="true"></div>
-                <img id="pet-portrait-img" class="pet-portrait-img${avatarVer > 0 ? '' : ' is-round'}" src="${avatarSrc}" alt="Famila">
-                <div id="pet-portrait-fallback" class="pet-portrait-fallback" hidden>${AVATAR}</div>
-              </div>
-              <div class="pet-geo-wrap" aria-hidden="true">
-                <svg class="pet-geo-svg" viewBox="0 0 100 100">
-                  <defs>
-                    <linearGradient id="petGeoCore" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#3b82f6"/>
-                      <stop offset="100%" stop-color="#1d4ed8"/>
-                    </linearGradient>
-                  </defs>
-                  <circle class="pet-geo-ring-outer" cx="50" cy="50" r="44" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.4" stroke-dasharray="14 8 4 8"/>
-                  <circle class="pet-geo-ring-inner" cx="50" cy="50" r="32" fill="none" stroke="var(--pet-accent)" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="28 14"/>
-                  <polygon class="pet-geo-core" points="50,22 74,50 50,78 26,50" fill="url(#petGeoCore)"/>
-                  <polygon points="50,28 67,50 50,72 33,50" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="1.2"/>
-                  <circle cx="50" cy="50" r="4.5" fill="#ffffff"/>
-                </svg>
-              </div>
-            </div>
-            <div class="pet-shadow" aria-hidden="true"></div>
-            <div class="pet-status-pill"><i></i><span id="pet-status-label">在线</span></div>
+          <div class="pet-geo-wrap" aria-hidden="true">
+            <svg class="pet-geo-svg" viewBox="0 0 100 100">
+              <defs>
+                <linearGradient id="petGeoCore" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#3b82f6"/>
+                  <stop offset="100%" stop-color="#1d4ed8"/>
+                </linearGradient>
+              </defs>
+              <circle class="pet-geo-ring-outer" cx="50" cy="50" r="44" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.4" stroke-dasharray="14 8 4 8"/>
+              <circle class="pet-geo-ring-inner" cx="50" cy="50" r="32" fill="none" stroke="var(--pet-accent)" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="28 14"/>
+              <polygon points="50,22 74,50 50,78 26,50" fill="url(#petGeoCore)"/>
+              <polygon points="50,28 67,50 50,72 33,50" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="1.2"/>
+              <circle cx="50" cy="50" r="4.5" fill="#ffffff"/>
+            </svg>
           </div>
         </div>
       </div>
       <script src="${assetUrl('pet.js')}" defer></script>
+    </body></html>`
+    return sendHtml(req, res, 200, html)
+  })
+
+  app.get('/quick', async (req, res) => {
+    let cursor = 0
+    let avatarVer = 0
+    try {
+      const snap = await loadSnapshot(req.identity)
+      cursor = Number(snap?.cursor) || 0
+      avatarVer = Number(snap?.avatarUpdatedAt) || 0
+    } catch {}
+    const avatarSrc = avatarVer > 0 ? `/api/avatar?v=${avatarVer}` : '/api/avatar'
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Famila 快捷输入</title><script src="${assetUrl('theme.js')}"></script><link rel="stylesheet" href="${assetUrl('quick.css')}"></head><body>
+      <div id="quick-root" class="quick-shell" data-cursor="${cursor}">
+        <div id="quick-card" class="quick-card">
+          <form id="quick-form" class="quick-bar">
+            <div id="quick-avatar-wrap" class="quick-avatar-wrap" title="拖拽可微调位置">
+              <img id="quick-avatar-img" class="quick-avatar-img" src="${avatarSrc}" alt="Famila">
+              <div id="quick-avatar-fallback" class="quick-avatar-fallback" hidden>${AVATAR}</div>
+              <span id="quick-dot" class="quick-dot"></span>
+            </div>
+            <textarea id="quick-input" class="quick-input" rows="1" maxlength="8000" placeholder="问 Famila 点什么…（Enter 发送 · Ctrl+V 贴图 · Esc 收起）"></textarea>
+            <div class="quick-actions">
+              <button type="button" id="quick-shot-btn" class="q-btn" title="截当前屏发给 Famila"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
+              <button type="button" id="quick-voice-btn" class="q-btn" title="语音输入">${ICON_MIC}</button>
+              <button type="button" id="quick-pin-btn" class="q-btn" title="图钉锁定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4H7v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z"/></svg></button>
+              <button type="button" id="quick-main-btn" class="q-btn" title="打开完整主窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+              <button type="submit" id="quick-send-btn" class="q-btn is-send" disabled aria-label="发送">${ICON_SEND}</button>
+            </div>
+          </form>
+          <div id="quick-attach-bar" class="quick-attach-bar" hidden></div>
+          <section id="quick-body" class="quick-body" hidden aria-label="实时对话">
+            <div id="quick-feed" class="quick-feed">
+              <div id="quick-thinking" class="q-thinking" hidden>
+                <span class="q-dots"><i></i><i></i><i></i></span>
+                <span>法弥拉正在思考…</span>
+              </div>
+            </div>
+          </section>
+          <footer class="quick-foot">
+            <span id="quick-foot-hint" class="quick-foot-left">Alt+· 呼出/收起 · Esc 或点击外部收起 · 点图钉可锁定</span>
+            <span class="quick-foot-right">
+              <button type="button" id="quick-clear-btn" class="q-link-btn" hidden>清空预览</button>
+            </span>
+          </footer>
+        </div>
+      </div>
+      <div id="quick-toast" class="quick-toast" role="status" hidden></div>
+      <script src="${assetUrl('quick.js')}" defer></script>
     </body></html>`
     return sendHtml(req, res, 200, html)
   })

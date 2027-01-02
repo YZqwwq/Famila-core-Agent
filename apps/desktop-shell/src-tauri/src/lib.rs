@@ -94,6 +94,26 @@ pub struct PetStatus {
     pub visible: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickState {
+    pub pinned: bool,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetScreenBounds {
+    pub work_x: f64,
+    pub work_y: f64,
+    pub work_width: f64,
+    pub work_height: f64,
+    pub win_x: f64,
+    pub win_y: f64,
+    pub win_width: f64,
+    pub win_height: f64,
+}
+
 struct DesktopState {
     quitting: AtomicBool,
     always_on_top: AtomicBool,
@@ -101,6 +121,9 @@ struct DesktopState {
     pet_fullscreen_hidden: AtomicBool,
     pet_drawer_open: AtomicBool,
     pet_pending_open_input: AtomicBool,
+    quick_pinned: AtomicBool,
+    quick_capturing: AtomicBool,
+    quick_shown_ms: std::sync::atomic::AtomicU64,
     last_external_window: Mutex<ActiveWindowInfo>,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
 }
@@ -114,10 +137,20 @@ impl Default for DesktopState {
             pet_fullscreen_hidden: AtomicBool::new(false),
             pet_drawer_open: AtomicBool::new(false),
             pet_pending_open_input: AtomicBool::new(false),
+            quick_pinned: AtomicBool::new(false),
+            quick_capturing: AtomicBool::new(false),
+            quick_shown_ms: std::sync::atomic::AtomicU64::new(0),
             last_external_window: Mutex::new(ActiveWindowInfo::default()),
             tray_handles: Mutex::new(None),
         }
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn sync_tray_labels(app: &AppHandle) {
@@ -127,9 +160,9 @@ fn sync_tray_labels(app: &AppHandle) {
     if let Ok(guard) = state.tray_handles.lock() {
         if let Some(ref h) = *guard {
             let _ = h.pet_toggle.set_text(if state.pet_enabled.load(Ordering::Relaxed) {
-                "✓ 桌宠模式：已开启 (Alt+· 随手聊)"
+                "✓ 像素桌宠：已开启"
             } else {
-                "○ 桌宠模式：已关闭 (Alt+· 随手聊)"
+                "○ 像素桌宠：已关闭"
             });
             let _ = h.remote_screen.set_text(if remote.is_enabled() {
                 "✓ 允许看屏幕：已开启"
@@ -814,6 +847,74 @@ fn is_foreground_fullscreen() -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
+fn primary_work_area_logical(app: &AppHandle) -> (f64, f64, f64, f64) {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+
+    const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromWindow(hwnd: *mut c_void, dw_flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+    }
+
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor().max(0.5))
+        .unwrap_or(1.0);
+    unsafe {
+        let hmon = MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY);
+        if !hmon.is_null() {
+            let mut mi = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: Rect::default(),
+                rc_work: Rect::default(),
+                dw_flags: 0,
+            };
+            if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                let w = mi.rc_work;
+                let ww = (w.right - w.left).max(640) as f64 / scale;
+                let wh = (w.bottom - w.top).max(400) as f64 / scale;
+                return (w.left as f64 / scale, w.top as f64 / scale, ww, wh);
+            }
+        }
+    }
+    (0.0, 0.0, 1440.0, 860.0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn primary_work_area_logical(app: &AppHandle) -> (f64, f64, f64, f64) {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor().max(0.5);
+        let mw = mon.size().width as f64 / scale;
+        let mh = (mon.size().height as f64 / scale - 48.0).max(400.0);
+        let mx = mon.position().x as f64 / scale;
+        let my = mon.position().y as f64 / scale;
+        return (mx, my, mw, mh);
+    }
+    (0.0, 0.0, 1440.0, 860.0)
+}
+
 fn ensure_pet_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(win) = app.get_webview_window("pet") {
         return Ok(win);
@@ -821,25 +922,166 @@ fn ensure_pet_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let url = format!("{TRUSTED_ORIGIN}/pet")
         .parse()
         .map_err(|e| format!("Invalid pet URL: {e}"))?;
-    let mut builder = tauri::WebviewWindowBuilder::new(app, "pet", tauri::WebviewUrl::External(url))
+    let (wx, wy, ww, wh) = primary_work_area_logical(app);
+    let pet_w = 184.0;
+    let pet_h = 192.0;
+    let px = (wx + ww - pet_w - 28.0).max(wx + 12.0);
+    let py = (wy + wh - pet_h + 8.0).max(wy + 12.0);
+    tauri::WebviewWindowBuilder::new(app, "pet", tauri::WebviewUrl::External(url))
         .title("Famila 桌宠")
-        .inner_size(240.0, 270.0)
+        .inner_size(pet_w, pet_h)
+        .position(px, py)
         .decorations(false)
         .transparent(true)
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .visible(true);
-    if let Ok(Some(mon)) = app.primary_monitor() {
-        let scale = mon.scale_factor().max(1.0);
-        let mw = mon.size().width as f64 / scale;
-        let mh = mon.size().height as f64 / scale;
-        let mx = mon.position().x as f64 / scale;
-        let my = mon.position().y as f64 / scale;
-        builder = builder.position((mx + mw - 258.0).max(mx + 16.0), (my + mh - 320.0).max(my + 16.0));
+        .visible(true)
+        .build()
+        .map_err(|e| format!("无法创建桌宠窗口：{e}"))
+}
+
+fn ensure_quick_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("quick") {
+        return Ok(win);
     }
-    builder.build().map_err(|e| format!("无法创建桌宠窗口：{e}"))
+    let url = format!("{TRUSTED_ORIGIN}/quick")
+        .parse()
+        .map_err(|e| format!("Invalid quick URL: {e}"))?;
+    let (wx, wy, ww, wh) = primary_work_area_logical(app);
+    let qw = 660.0;
+    let qh = 136.0;
+    let qx = wx + ((ww - qw) / 2.0).max(16.0);
+    let qy = wy + (wh * 0.20).clamp(64.0, 220.0);
+    tauri::WebviewWindowBuilder::new(app, "quick", tauri::WebviewUrl::External(url))
+        .title("Famila 快捷输入")
+        .inner_size(qw, qh)
+        .position(qx, qy)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("无法创建快捷输入窗口：{e}"))
+}
+
+fn show_quick_bar(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<Arc<DesktopState>>();
+    let win = ensure_quick_window(app)?;
+    let (wx, wy, ww, wh) = primary_work_area_logical(app);
+    let qw = 660.0;
+    let qx = wx + ((ww - qw) / 2.0).max(16.0);
+    let qy = wy + (wh * 0.20).clamp(64.0, 220.0);
+    let _ = win.set_position(tauri::LogicalPosition::new(qx, qy));
+    let _ = win.set_always_on_top(true);
+    state.quick_shown_ms.store(now_ms(), Ordering::Relaxed);
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = win.emit("famila-quick-focus", ());
+    Ok(())
+}
+
+fn toggle_quick_bar(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("quick") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return;
+        }
+    }
+    let _ = show_quick_bar(app);
+}
+
+#[tauri::command]
+fn open_quick_bar(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    show_quick_bar(&app)
+}
+
+#[tauri::command]
+fn hide_quick_bar(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    if let Some(win) = app.get_webview_window("quick") {
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_quick_window_height(window: WebviewWindow, height: f64) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    if window.label() != "quick" {
+        return Ok(());
+    }
+    let h = height.clamp(104.0, 480.0);
+    let _ = window.set_size(tauri::LogicalSize::new(660.0, h));
+    Ok(())
+}
+
+#[tauri::command]
+fn set_quick_pinned(
+    window: WebviewWindow,
+    state: State<'_, Arc<DesktopState>>,
+    pinned: bool,
+) -> Result<bool, String> {
+    assert_trusted_window(&window)?;
+    state.quick_pinned.store(pinned, Ordering::Relaxed);
+    Ok(pinned)
+}
+
+#[tauri::command]
+fn get_quick_state(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<QuickState, String> {
+    assert_trusted_window(&window)?;
+    let visible = app
+        .get_webview_window("quick")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    Ok(QuickState {
+        pinned: state.quick_pinned.load(Ordering::Relaxed),
+        visible,
+    })
+}
+
+#[tauri::command]
+fn get_pet_screen_bounds(window: WebviewWindow, app: AppHandle) -> Result<PetScreenBounds, String> {
+    assert_trusted_window(&window)?;
+    let (wx, wy, ww, wh) = primary_work_area_logical(&app);
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let (win_x, win_y) = window
+        .outer_position()
+        .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
+        .unwrap_or((wx + ww - 212.0, wy + wh - 184.0));
+    let (win_w, win_h) = window
+        .outer_size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((184.0, 192.0));
+    Ok(PetScreenBounds {
+        work_x: wx,
+        work_y: wy,
+        work_width: ww,
+        work_height: wh,
+        win_x,
+        win_y,
+        win_width: win_w,
+        win_height: win_h,
+    })
+}
+
+#[tauri::command]
+fn set_pet_position(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    assert_trusted_window(&window)?;
+    if window.label() != "pet" {
+        return Ok(());
+    }
+    let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    Ok(())
 }
 
 fn apply_pet_mode(app: &AppHandle, enabled: bool) -> Result<PetStatus, String> {
@@ -863,33 +1105,6 @@ fn apply_pet_mode(app: &AppHandle, enabled: bool) -> Result<PetStatus, String> {
     let status = PetStatus { enabled, visible };
     let _ = app.emit("famila-pet-changed", status.clone());
     Ok(status)
-}
-
-fn trigger_pet_quick_chat(app: &AppHandle) {
-    let state = app.state::<Arc<DesktopState>>();
-    let had_window = app.get_webview_window("pet").is_some();
-    let was_enabled = state.pet_enabled.load(Ordering::Relaxed);
-    let was_visible = app
-        .get_webview_window("pet")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    let was_drawer_open = state.pet_drawer_open.load(Ordering::Relaxed);
-
-    if !had_window || !was_enabled || !was_visible || !was_drawer_open {
-        if !had_window {
-            state.pet_pending_open_input.store(true, Ordering::Relaxed);
-        }
-        if apply_pet_mode(app, true).is_ok() {
-            if let Some(win) = app.get_webview_window("pet") {
-                let _ = win.set_focus();
-                if had_window {
-                    let _ = win.emit("famila-pet-quick-chat", "open");
-                }
-            }
-        }
-    } else if let Some(win) = app.get_webview_window("pet") {
-        let _ = win.emit("famila-pet-quick-chat", "close");
-    }
 }
 
 #[tauri::command]
@@ -1055,6 +1270,10 @@ async fn capture_screenshot(
         .unwrap_or_default();
 
     // Hide our own window briefly during full-screen or area capture so we capture the user's real workspace.
+    let is_quick = window.label() == "quick";
+    if is_quick {
+        state.quick_capturing.store(true, Ordering::Relaxed);
+    }
     if was_visible {
         let _ = window.hide();
         tokio::time::sleep(Duration::from_millis(180)).await;
@@ -1065,12 +1284,22 @@ async fn capture_screenshot(
         .map_err(|e| e.to_string())??;
 
     if was_visible {
-        if window.label() == "pet" {
+        if window.label() == "pet" || is_quick {
+            if is_quick {
+                state.quick_shown_ms.store(now_ms(), Ordering::Relaxed);
+            }
             let _ = window.show();
             let _ = window.set_focus();
         } else {
             show_and_focus_main(&app);
         }
+    }
+    if is_quick {
+        let state_clone = Arc::clone(state.inner());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            state_clone.quick_capturing.store(false, Ordering::Relaxed);
+        });
     }
 
     match shot {
@@ -1184,7 +1413,7 @@ pub fn run() {
                     if shortcut == &toggle_sc {
                         toggle_main_window(app);
                     } else if shortcut == &pet_input_sc {
-                        trigger_pet_quick_chat(app);
+                        toggle_quick_bar(app);
                     } else if shortcut == &shot_sc || shortcut == &shot_sc_ctrl {
                         let _ = app.emit("famila-quick-screenshot", ());
                     } else if shortcut == &kill_sc {
@@ -1286,7 +1515,8 @@ pub fn run() {
                 "👁 权限：仅查看分析（安全）"
             };
             let show_item = MenuItem::with_id(app, "show", "显示 / 隐藏 Famila", true, None::<&str>)?;
-            let pet_item = MenuItem::with_id(app, "pet_mode", "○ 桌宠模式：已关闭 (Alt+· 随手聊)", true, None::<&str>)?;
+            let quick_item = MenuItem::with_id(app, "quick_bar", "快捷输入条 (Alt+·)", true, None::<&str>)?;
+            let pet_item = MenuItem::with_id(app, "pet_mode", "○ 像素桌宠：已关闭", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新当前页面", true, None::<&str>)?;
             let remote_item = MenuItem::with_id(app, "remote_screen", remote_label, true, None::<&str>)?;
             let remote_ctrl_item = MenuItem::with_id(app, "remote_control", remote_ctrl_label, true, None::<&str>)?;
@@ -1322,6 +1552,7 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "退出 Famila", true, None::<&str>)?;
             let menu = MenuBuilder::new(app)
                 .item(&show_item)
+                .item(&quick_item)
                 .item(&pet_item)
                 .item(&reload_item)
                 .item(&remote_item)
@@ -1338,6 +1569,7 @@ pub fn run() {
                 .tooltip("Famila 桌面伴侣")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => toggle_main_window(app),
+                    "quick_bar" => toggle_quick_bar(app),
                     "pet_mode" => {
                         let state = app.state::<Arc<DesktopState>>();
                         let next = !state.pet_enabled.load(Ordering::Relaxed);
@@ -1562,8 +1794,18 @@ pub fn run() {
                 }
             }
             WindowEvent::Focused(false) => {
-                // Capture the external app the user just switched to (event-driven, zero polling overhead).
                 let state = Arc::clone(window.state::<Arc<DesktopState>>().inner());
+                if window.label() == "quick" {
+                    let elapsed = now_ms().saturating_sub(state.quick_shown_ms.load(Ordering::Relaxed));
+                    if elapsed > 240
+                        && !state.quick_pinned.load(Ordering::Relaxed)
+                        && !state.quick_capturing.load(Ordering::Relaxed)
+                    {
+                        let _ = window.hide();
+                    }
+                    return;
+                }
+                // Capture the external app the user just switched to (event-driven, zero polling overhead).
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(350));
                     if let Some(info) = query_frontmost_window_os() {
@@ -1601,6 +1843,13 @@ pub fn run() {
             set_pet_mode,
             toggle_pet_mode,
             consume_pet_pending_input,
+            open_quick_bar,
+            hide_quick_bar,
+            set_quick_window_height,
+            set_quick_pinned,
+            get_quick_state,
+            get_pet_screen_bounds,
+            set_pet_position,
             show_main_window,
             set_pet_window_size,
             start_pet_drag

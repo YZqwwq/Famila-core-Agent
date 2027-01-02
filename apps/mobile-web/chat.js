@@ -2516,7 +2516,7 @@ if (byId('compose')) (() => {
         const res = await invoke('toggle_pet_mode')
         petOn = Boolean(res?.enabled)
         syncDesktopUi()
-        showToast(petOn ? '桌宠模式已开启（Alt+· 随时唤起输入 · 拖拽移动）' : '桌宠模式已关闭', 2600)
+        showToast(petOn ? '像素桌宠已开启（沿任务栏散步 · 单击唤起中央输入 · 右键菜单）' : '像素桌宠已关闭', 2800)
       } catch {
         showToast('请更新桌面端到最新版本后开启桌宠模式', 3000)
       }
@@ -2539,7 +2539,7 @@ if (byId('compose')) (() => {
       syncDesktopUi()
       const isMac = info.platform === 'macos'
       shotBtn.title = isMac ? '截屏发给 Famila (⌘⇧S)' : '截屏发给 Famila (Ctrl+Shift+S)'
-      if (sidebarFoot) sidebarFoot.textContent = isMac ? '⌥Space 主窗 · ⌥` 桌宠 · ⌘⇧S 截屏' : 'Alt+Space 主窗 · Alt+· 桌宠 · Ctrl+Shift+S 截屏'
+      if (sidebarFoot) sidebarFoot.textContent = isMac ? '⌥Space 主窗 · ⌥` 快捷输入 · ⌘⇧S 截屏' : 'Alt+Space 主窗 · Alt+· 快捷输入 · Ctrl+Shift+S 截屏'
     }).catch(() => {})
 
     void listen('famila-quick-screenshot', () => void triggerQuickScreenshot())

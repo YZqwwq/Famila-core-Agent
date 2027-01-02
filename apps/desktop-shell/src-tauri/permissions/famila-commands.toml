@@ -25,6 +25,13 @@ commands.allow = [
   "set_pet_mode",
   "toggle_pet_mode",
   "consume_pet_pending_input",
+  "open_quick_bar",
+  "hide_quick_bar",
+  "set_quick_window_height",
+  "set_quick_pinned",
+  "get_quick_state",
+  "get_pet_screen_bounds",
+  "set_pet_position",
   "show_main_window",
   "set_pet_window_size",
   "start_pet_drag"

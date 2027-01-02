@@ -1,304 +1,281 @@
 ;(() => {
   const byId = id => document.getElementById(id)
   const invoke = (cmd, args) => window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke(cmd, args) : Promise.resolve(null)
+
   const root = byId('pet-root')
   const body = byId('pet-body')
+  const spriteEl = byId('pet-pixel-sprite')
+  const portraitImg = byId('pet-portrait-img')
   const bubble = byId('pet-bubble')
   const bubbleText = byId('pet-bubble-text')
-  const bubbleMeta = byId('pet-bubble-meta')
-  const drawer = byId('pet-drawer')
-  const drawerFeed = byId('pet-drawer-feed')
-  const drawerDot = byId('pet-drawer-dot')
-  const drawerState = byId('pet-drawer-state')
-  const statusLabel = byId('pet-status-label')
-  const formEl = byId('pet-form')
-  const input = byId('pet-input')
-  const voiceTool = byId('pet-tool-voice')
-  const voiceDrawerBtn = byId('pet-voice-btn')
-  const chatTool = byId('pet-tool-chat')
-  const shotTool = byId('pet-tool-shot')
-  const morphTool = byId('pet-tool-morph')
-  const openMainTool = byId('pet-tool-main')
-  const drawerMainBtn = byId('pet-open-main')
-  const drawerCloseBtn = byId('pet-close-drawer')
-  const portraitImg = byId('pet-portrait-img')
+  const menu = byId('pet-menu')
+  const menuStroll = byId('pet-menu-stroll')
+  const menuForm = byId('pet-menu-form')
+  const menuQuick = byId('pet-menu-quick')
+  const menuMain = byId('pet-menu-main')
+  const menuClose = byId('pet-menu-close')
 
-  const FORM_KEY = 'famila_pet_form'
-  let petForm = 'portrait' // 'portrait' | 'geo'
+  const FORM_KEY = 'famila_pet_form_v2'
+  const STROLL_KEY = 'famila_pet_stroll'
+  const FORMS = ['pixel', 'portrait', 'geo']
+  const FORM_NAMES = { pixel: '像素小人', portrait: '角色立绘', geo: '几何核心' }
+
+  let petForm = 'pixel'
+  let strollEnabled = true
   try {
-    const saved = localStorage.getItem(FORM_KEY)
-    if (saved === 'geo' || saved === 'portrait') petForm = saved
+    const sf = localStorage.getItem(FORM_KEY)
+    if (FORMS.includes(sf)) petForm = sf
+    const ss = localStorage.getItem(STROLL_KEY)
+    if (ss === '0') strollEnabled = false
   } catch {}
-
-  const applyForm = () => {
-    if (body) body.dataset.form = petForm
-    if (morphTool) morphTool.title = petForm === 'portrait' ? '切换极简几何形态' : '切换立绘形态'
-  }
-  applyForm()
 
   if (portraitImg) {
     portraitImg.onerror = () => {
-      portraitImg.style.display = 'none'
-      const fallback = byId('pet-portrait-fallback')
-      if (fallback) fallback.hidden = false
+      portraitImg.hidden = true
+      const fb = byId('pet-portrait-fallback')
+      if (fb) fb.hidden = false
     }
   }
 
-  let drawerOpen = false
-  let bubbleTimer = null
-  let isBusy = false
-  let isOffline = false
-  let lastCursor = Number(root?.dataset.cursor || 0)
-  let pendingAttachment = null
+  const syncMenuLabels = () => {
+    if (body) body.dataset.form = petForm
+    if (menuStroll) menuStroll.textContent = strollEnabled ? '✓ 沿任务栏散步' : '○ 定点呆着'
+    if (menuForm) menuForm.textContent = `形态：${FORM_NAMES[petForm] || '像素小人'} ›`
+  }
+  syncMenuLabels()
 
-  const setExpanded = async (open, forceFocus = false) => {
-    const focusInput = () => {
-      if (!input) return
-      requestAnimationFrame(() => input.focus())
-      setTimeout(() => input.focus(), 75)
-    }
-    if (drawerOpen === open) {
-      if (open && forceFocus) focusInput()
+  // Sprite row indices in pet-sprites.png (4 cols x 6 rows, 128x128 per displayed frame)
+  const ROW = { idle: 0, walk: 1, sit: 2, think: 3, work: 4, sleep: 5 }
+  const FRAME_MS = { idle: 620, walk: 170, sit: 760, think: 420, work: 260, sleep: 820 }
+
+  let runtimeOverride = null // null | 'think' | 'work'
+  let autoState = 'idle' // 'idle' | 'walk' | 'sit' | 'sleep'
+  let facingLeft = false
+  let frameIdx = 0
+  let lastFrameAt = performance.now()
+  let stateUntil = performance.now() + 5500
+  let lastInteractAt = performance.now()
+  let isDragging = false
+  let perchedCustom = false
+  let bubbleTimer = null
+  let lastCursor = Number(root?.dataset.cursor || 0)
+
+  // Monitor bounds & live pet position (logical coordinates)
+  let bounds = null
+  let curX = 0
+  let curY = 0
+  let walkDir = -1 // -1 left, +1 right
+  let lastMoveSendAt = 0
+
+  const refreshBounds = async (snapToTaskbar = false) => {
+    try {
+      const b = await invoke('get_pet_screen_bounds')
+      if (!b || !Number.isFinite(b.workWidth)) return
+      bounds = b
+      curX = Number(b.winX) || 0
+      curY = Number(b.winY) || 0
+      const taskbarY = b.workY + b.workHeight - b.winHeight + 8
+      if (snapToTaskbar) {
+        curY = taskbarY
+        perchedCustom = false
+        await invoke('set_pet_position', { x: curX, y: curY })
+      } else {
+        // If user dragged pet up into mid-screen, respect perched custom position
+        perchedCustom = Math.abs(curY - taskbarY) > 90
+      }
+    } catch {}
+  }
+
+  const activeAnimState = () => runtimeOverride || autoState
+
+  const renderSpriteFrame = () => {
+    if (!spriteEl) return
+    const st = activeAnimState()
+    const row = ROW[st] ?? 0
+    const col = frameIdx % 4
+    spriteEl.style.backgroundPosition = `${-col * 128}px ${-row * 128}px`
+    spriteEl.classList.toggle('is-left', facingLeft && (st === 'walk' || st === 'idle'))
+    body?.classList.toggle('is-busy', Boolean(runtimeOverride))
+  }
+
+  const pickNextAutoState = (now) => {
+    const idleMs = now - lastInteractAt
+    const hour = new Date().getHours()
+    const isLateNight = hour >= 23 || hour < 6
+    const sleepThreshold = isLateNight ? 45000 : 180000
+    if (idleMs >= sleepThreshold) {
+      autoState = 'sleep'
+      stateUntil = now + 22000
       return
     }
-    drawerOpen = open
-    if (drawer) drawer.hidden = !open
-    root?.classList.toggle('is-open', open)
-    if (open && bubble) bubble.hidden = true
-    try { await invoke('set_pet_window_size', { expanded: open }) } catch {}
-    if (open) {
-      focusInput()
-      if (drawerFeed) drawerFeed.scrollTop = drawerFeed.scrollHeight
+    const r = Math.random()
+    if (strollEnabled && !perchedCustom && bounds && r < 0.42) {
+      autoState = 'walk'
+      // Pick direction away from edges
+      const minX = bounds.workX + 12
+      const maxX = bounds.workX + bounds.workWidth - bounds.winWidth - 12
+      if (curX <= minX + 120) walkDir = 1
+      else if (curX >= maxX - 120) walkDir = -1
+      else walkDir = Math.random() < 0.5 ? -1 : 1
+      facingLeft = walkDir < 0
+      stateUntil = now + 2600 + Math.random() * 3400
+    } else if (r < 0.72) {
+      autoState = 'sit'
+      stateUntil = now + 7000 + Math.random() * 8000
     } else {
-      input?.blur()
+      autoState = 'idle'
+      facingLeft = Math.random() < 0.35
+      stateUntil = now + 4500 + Math.random() * 5500
     }
   }
 
-  const showBubble = (text, meta = 'Famila · 点此回复', durationMs = 9000) => {
-    if (!bubble || !bubbleText || drawerOpen) return
-    bubbleText.textContent = String(text || '').trim()
-    if (bubbleMeta) bubbleMeta.textContent = meta
+  // Main animation + strolling loop (~24 fps when walking, ultra-light when idle)
+  let lastTick = performance.now()
+  const tick = (now) => {
+    const dt = Math.min(100, Math.max(0, now - lastTick))
+    lastTick = now
+
+    if (!isDragging && !runtimeOverride && now >= stateUntil) {
+      pickNextAutoState(now)
+      frameIdx = 0
+      lastFrameAt = now
+    }
+
+    const st = activeAnimState()
+    const stepMs = FRAME_MS[st] || 500
+    if (now - lastFrameAt >= stepMs) {
+      frameIdx = (frameIdx + 1) % 4
+      lastFrameAt = now
+      renderSpriteFrame()
+    }
+
+    // Smooth stroll along Windows taskbar when in 'walk' state
+    if (!isDragging && !runtimeOverride && st === 'walk' && strollEnabled && !perchedCustom && bounds && petForm === 'pixel') {
+      const speedPxPerSec = 38
+      curX += walkDir * speedPxPerSec * (dt / 1000)
+      const minX = bounds.workX + 12
+      const maxX = bounds.workX + bounds.workWidth - bounds.winWidth - 12
+      if (curX <= minX) { curX = minX; walkDir = 1; facingLeft = false }
+      else if (curX >= maxX) { curX = maxX; walkDir = -1; facingLeft = true }
+      const targetY = bounds.workY + bounds.workHeight - bounds.winHeight + 8
+      if (now - lastMoveSendAt >= 33) {
+        lastMoveSendAt = now
+        void invoke('set_pet_position', { x: Math.round(curX), y: Math.round(targetY) })
+      }
+    }
+
+    requestAnimationFrame(tick)
+  }
+
+  const showBubble = (text, ms = 8000) => {
+    if (!bubble || !bubbleText || !text) return
+    bubbleText.textContent = String(text).trim()
     bubble.hidden = false
     if (bubbleTimer) clearTimeout(bubbleTimer)
-    if (durationMs > 0) {
-      bubbleTimer = setTimeout(() => { bubble.hidden = true }, durationMs)
+    if (ms > 0) bubbleTimer = setTimeout(() => { bubble.hidden = true }, ms)
+  }
+
+  const closeMenu = () => { if (menu) menu.hidden = true }
+  const wakeUp = () => {
+    lastInteractAt = performance.now()
+    if (autoState === 'sleep') {
+      autoState = 'idle'
+      stateUntil = performance.now() + 6000
+      frameIdx = 0
+      renderSpriteFrame()
     }
   }
 
-  const appendMiniMsg = (role, text) => {
-    if (!drawerFeed || !text) return
-    const div = document.createElement('div')
-    div.className = 'pet-msg ' + (role === 'user' ? 'is-me' : 'is-ai')
-    div.textContent = text
-    drawerFeed.append(div)
-    while (drawerFeed.children.length > 8) drawerFeed.firstElementChild?.remove()
-    drawerFeed.scrollTop = drawerFeed.scrollHeight
-  }
-
-  const syncVisualState = (labelText) => {
-    body?.classList.toggle('is-busy', isBusy)
-    body?.classList.toggle('is-offline', isOffline)
-    drawerDot?.classList.toggle('is-busy', isBusy)
-    if (statusLabel) statusLabel.textContent = labelText || (isOffline ? '离线' : isBusy ? '思考中…' : '在线')
-    if (drawerState) drawerState.textContent = labelText || (isOffline ? '离线' : isBusy ? '正在思考…' : '在线')
-  }
-
-  // Native smooth dragging on pet body + click vs double-click handling
+  // Click / Drag / Double-click / Right-click on the pet figure
   if (body) {
-    let downX = 0, downY = 0, dragging = false
+    let downX = 0, downY = 0, moved = false, clickTimer = null
     body.addEventListener('pointerdown', ev => {
+      closeMenu()
       if (ev.button !== 0) return
       downX = ev.screenX
       downY = ev.screenY
-      dragging = false
+      moved = false
+      wakeUp()
     })
     body.addEventListener('pointermove', ev => {
-      if (ev.buttons !== 1 || dragging) return
+      if (ev.buttons !== 1 || moved) return
       if (Math.hypot(ev.screenX - downX, ev.screenY - downY) >= 5) {
-        dragging = true
-        void invoke('start_pet_drag')
+        moved = true
+        isDragging = true
+        void invoke('start_pet_drag').finally(() => {
+          setTimeout(() => {
+            isDragging = false
+            void refreshBounds(false)
+          }, 180)
+        })
       }
     })
     body.addEventListener('click', () => {
-      if (dragging) { dragging = false; return }
-      void setExpanded(!drawerOpen)
-    })
-    body.addEventListener('dblclick', ev => {
-      ev.preventDefault()
-      void invoke('show_main_window')
+      if (moved) { moved = false; return }
+      wakeUp()
+      if (clickTimer) {
+        clearTimeout(clickTimer)
+        clickTimer = null
+        void invoke('show_main_window')
+        return
+      }
+      clickTimer = setTimeout(() => {
+        clickTimer = null
+        void invoke('open_quick_bar')
+      }, 220)
     })
     body.addEventListener('contextmenu', ev => {
       ev.preventDefault()
-      void setExpanded(!drawerOpen)
+      wakeUp()
+      if (menu) menu.hidden = !menu.hidden
     })
   }
 
+  document.addEventListener('pointerdown', ev => {
+    if (menu && !menu.hidden && !menu.contains(ev.target)) closeMenu()
+  })
+
   bubble?.addEventListener('click', () => {
     bubble.hidden = true
-    void setExpanded(true)
+    wakeUp()
+    void invoke('open_quick_bar')
   })
-  chatTool?.addEventListener('click', () => void setExpanded(!drawerOpen))
-  drawerCloseBtn?.addEventListener('click', () => void setExpanded(false))
-  openMainTool?.addEventListener('click', () => void invoke('show_main_window'))
-  drawerMainBtn?.addEventListener('click', () => void invoke('show_main_window'))
-  morphTool?.addEventListener('click', () => {
-    petForm = petForm === 'portrait' ? 'geo' : 'portrait'
+
+  menuStroll?.addEventListener('click', () => {
+    strollEnabled = !strollEnabled
+    try { localStorage.setItem(STROLL_KEY, strollEnabled ? '1' : '0') } catch {}
+    syncMenuLabels()
+    closeMenu()
+    if (strollEnabled) void refreshBounds(true)
+    else if (autoState === 'walk') { autoState = 'idle'; renderSpriteFrame() }
+    showBubble(strollEnabled ? '开始沿任务栏自由散步' : '已切换为定点陪伴', 2200)
+  })
+
+  menuForm?.addEventListener('click', () => {
+    const idx = (FORMS.indexOf(petForm) + 1) % FORMS.length
+    petForm = FORMS[idx]
     try { localStorage.setItem(FORM_KEY, petForm) } catch {}
-    applyForm()
-    showBubble(petForm === 'geo' ? '已切换为极简几何形态' : '已切换为角色立绘形态', '外观', 2200)
+    syncMenuLabels()
+    closeMenu()
+    showBubble(`已切换：${FORM_NAMES[petForm]}`, 2000)
   })
 
-  // Quick screenshot -> upload -> open mini chat ready to ask
-  shotTool?.addEventListener('click', async () => {
-    try {
-      const res = await invoke('capture_screenshot', { mode: 'full' })
-      if (!res || res.cancelled || !res.base64) return
-      const bin = atob(res.base64)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      const r = await fetch('/api/media/upload', {
-        method: 'POST',
-        headers: { 'content-type': 'application/octet-stream' },
-        body: bytes
-      })
-      if (!r.ok) throw new Error('上传截图失败')
-      pendingAttachment = await r.json()
-      await setExpanded(true)
-      const app = res.activeWindow?.appName ? `（${res.activeWindow.appName}）` : ''
-      if (input) {
-        input.placeholder = `已附带当前截屏${app}，输入想问的…`
-        input.focus()
-      }
-      showBubble(`已捕捉当前屏幕${app}`, '截屏就绪', 2400)
-    } catch {
-      showBubble('截屏失败，请稍后重试', '提示', 2400)
-    }
+  menuQuick?.addEventListener('click', () => {
+    closeMenu()
+    void invoke('open_quick_bar')
   })
 
-  // Send message directly from mini quick-chat drawer
-  formEl?.addEventListener('submit', async ev => {
-    ev.preventDefault()
-    const raw = (input?.value || '').trim()
-    if (!raw && !pendingAttachment) return
-    const text = raw || '请帮我看看这张截图'
-    const attachments = pendingAttachment ? [pendingAttachment] : undefined
-    pendingAttachment = null
-    if (input) {
-      input.value = ''
-      input.placeholder = '说点什么…'
-      input.disabled = true
-    }
-    appendMiniMsg('user', text)
-    isBusy = true
-    syncVisualState('正在思考…')
-    try {
-      const r = await fetch('/say', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: crypto.randomUUID(), text, ...(attachments ? { attachments } : {}) })
-      })
-      if (!r.ok) throw new Error('发送失败')
-    } catch {
-      isBusy = false
-      syncVisualState('发送失败')
-      appendMiniMsg('ai', '消息未发出，请检查网络。')
-    } finally {
-      if (input) {
-        input.disabled = false
-        input.focus()
-      }
-    }
+  menuMain?.addEventListener('click', () => {
+    closeMenu()
+    void invoke('show_main_window')
   })
 
-  // Voice-to-text directly on the desktop pet!
-  let voiceRecording = false
-  let mediaStream = null
-  let recorder = null
-  let voiceChunks = []
-  let voiceMime = 'audio/webm'
+  menuClose?.addEventListener('click', () => {
+    closeMenu()
+    void invoke('set_pet_mode', { enabled: false })
+  })
 
-  const setVoiceState = (rec, busyLabel = '') => {
-    voiceRecording = rec
-    root?.classList.toggle('is-recording', rec)
-    body?.classList.toggle('is-recording', rec)
-    voiceTool?.classList.toggle('is-recording', rec)
-    voiceDrawerBtn?.classList.toggle('is-recording', rec)
-    if (rec) syncVisualState('正在聆听…')
-    else if (busyLabel) syncVisualState(busyLabel)
-    else syncVisualState()
-  }
-
-  const stopTracks = () => {
-    if (mediaStream) {
-      try { for (const t of mediaStream.getTracks()) t.stop() } catch {}
-      mediaStream = null
-    }
-  }
-
-  const togglePetVoice = async () => {
-    if (voiceRecording) {
-      const rec = recorder
-      recorder = null
-      if (rec && rec.state !== 'inactive') rec.stop()
-      else { stopTracks(); setVoiceState(false) }
-      return
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      showBubble('当前环境不支持麦克风录音', '提示', 2400)
-      return
-    }
-    try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-    } catch {
-      showBubble('未获得麦克风权限', '提示', 2600)
-      return
-    }
-    voiceChunks = []
-    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported?.(m)) || ''
-    recorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream)
-    voiceMime = recorder.mimeType || mime || 'audio/webm'
-    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) voiceChunks.push(e.data) }
-    recorder.onstop = async () => {
-      const blob = new Blob(voiceChunks, { type: voiceMime })
-      voiceChunks = []
-      stopTracks()
-      if (blob.size < 256) {
-        setVoiceState(false)
-        showBubble('录音太短，请再试一次', '提示', 2200)
-        return
-      }
-      setVoiceState(false, '正在转写…')
-      try {
-        const r = await fetch('/api/voice/transcribe', {
-          method: 'POST',
-          headers: { 'content-type': 'application/octet-stream', 'x-audio-mime': voiceMime },
-          body: blob
-        })
-        const data = await r.json().catch(() => ({}))
-        const txt = String(data?.text || '').trim()
-        setVoiceState(false)
-        if (!r.ok || !txt) {
-          showBubble(data?.error || '未识别到清晰语音', '提示', 2400)
-          return
-        }
-        await setExpanded(true)
-        if (input) {
-          input.value = (input.value ? input.value + ' ' : '') + txt
-          input.focus()
-        }
-      } catch {
-        setVoiceState(false)
-        showBubble('语音转写失败，请重试', '提示', 2400)
-      }
-    }
-    recorder.start(250)
-    setVoiceState(true)
-  }
-
-  voiceTool?.addEventListener('click', () => void togglePetVoice())
-  voiceDrawerBtn?.addEventListener('click', () => void togglePetVoice())
-
-  // Live SSE feed subscription + lightweight status polling
+  // Live SSE replies -> wake pet + lightweight speech bubble
   let sse = null
   const connectFeed = () => {
     try { sse?.close() } catch {}
@@ -309,10 +286,12 @@
         if (Number(payload?.cursor) > lastCursor) lastCursor = Number(payload.cursor)
         const msg = payload?.message || payload
         if (msg?.role === 'assistant' && msg?.content) {
-          isBusy = false
-          syncVisualState()
-          appendMiniMsg('ai', msg.content)
-          showBubble(msg.content, 'Famila · 点此回复', 10000)
+          wakeUp()
+          runtimeOverride = null
+          autoState = 'idle'
+          stateUntil = performance.now() + 7000
+          renderSpriteFrame()
+          showBubble(msg.content, 8500)
         }
       } catch {}
     }
@@ -323,38 +302,36 @@
   }
   connectFeed()
 
+  // Live runtime status polling -> bind THINK / WORK animations
   const pollStatus = async () => {
     try {
       const r = await fetch('/api/status', { cache: 'no-store' })
       if (!r.ok) return
       const st = await r.json()
-      isOffline = st.agentOnline === false
+      const offline = st.agentOnline === false
       const phase = st.runtime?.phase
-      const activeTasks = Array.isArray(st.tasks) ? st.tasks.filter(t => t.status === 'running' || t.status === 'queued').length : 0
-      isBusy = !isOffline && (phase === 'processing' || phase === 'collecting' || activeTasks > 0)
-      if (!voiceRecording) {
-        syncVisualState(isOffline ? '离线' : activeTasks > 0 ? `任务中 (${activeTasks})` : phase === 'processing' ? '思考中…' : '在线')
+      const activeTasks = Array.isArray(st.tasks)
+        ? st.tasks.filter(t => t.status === 'running' || t.status === 'queued').length
+        : 0
+      const prev = runtimeOverride
+      if (!offline && activeTasks > 0) runtimeOverride = 'work'
+      else if (!offline && (phase === 'processing' || phase === 'collecting')) runtimeOverride = 'think'
+      else runtimeOverride = null
+      if (runtimeOverride && runtimeOverride !== prev) {
+        wakeUp()
+        frameIdx = 0
+        renderSpriteFrame()
+      } else if (!runtimeOverride && prev) {
+        autoState = 'idle'
+        stateUntil = performance.now() + 5000
+        renderSpriteFrame()
       }
     } catch {}
   }
   void pollStatus()
-  setInterval(pollStatus, 5000)
+  setInterval(pollStatus, 4000)
 
-  document.addEventListener('keydown', ev => {
-    if (ev.key === 'Escape' && drawerOpen) void setExpanded(false)
-  })
-
-  // Global hotkey (Alt + `) quick-chat trigger & cold-start auto-open
-  const listenTauri = window.__TAURI__?.event?.listen
-  if (typeof listenTauri === 'function') {
-    void listenTauri('famila-pet-quick-chat', ev => {
-      const action = ev?.payload
-      if (action === 'close') void setExpanded(false)
-      else if (action === 'open') void setExpanded(true, true)
-      else void setExpanded(!drawerOpen, true)
-    })
-  }
-  void invoke('consume_pet_pending_input').then(shouldOpen => {
-    if (shouldOpen) void setExpanded(true, true)
-  }).catch(() => {})
+  renderSpriteFrame()
+  void refreshBounds(true)
+  requestAnimationFrame(tick)
 })()
