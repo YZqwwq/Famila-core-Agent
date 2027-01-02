@@ -143,9 +143,47 @@ html, body {
   justify-content: center;
   cursor: grab;
   flex-shrink: 0;
+  transform-origin: center bottom;
 }
 .pet-body:active {
   cursor: grabbing;
+}
+.pet-body.is-hop {
+  animation: pet-hop 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pet-body.is-dragging {
+  animation: pet-dangle 0.55s ease-in-out infinite;
+  transform-origin: center 22%;
+}
+.pet-body.is-landing {
+  animation: pet-land 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Crisp 16x16 -> 32x32 Pixel Emote Bubble (♥ ♪ ! … ⚡) */
+.pet-emote {
+  position: absolute;
+  top: -10px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  background-image: url('/pet-emotes.png?v=1');
+  background-repeat: no-repeat;
+  background-size: 160px 32px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.2));
+  pointer-events: none;
+  z-index: 6;
+}
+.pet-emote[hidden] { display: none; }
+.pet-emote.is-show {
+  animation: pet-emote-pop 1.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.pet-body[data-state='sit'] .pet-emote   { top: 4px; }
+.pet-body[data-state='work'] .pet-emote  { top: 10px; }
+.pet-body[data-state='sleep'] .pet-emote { top: 30px; }
+.pet-body.is-petted .pet-pixel-halo {
+  filter: drop-shadow(0 0 10px rgba(242, 206, 122, 0.92)) brightness(1.14);
 }
 
 /* Form 1 (Default): Authentic 2x Integer Pixel Sprite (64x64 -> 128x128) + Independent Horizontal Breathing Halo */
@@ -256,6 +294,30 @@ html, body {
 @keyframes pet-halo-breathe {
   0%, 100% { transform: translateY(0px); }
   50% { transform: translateY(-4px); }
+}
+@keyframes pet-hop {
+  0%   { transform: translateY(0) scale(1, 1); }
+  25%  { transform: translateY(0) scale(1.06, 0.93); }
+  55%  { transform: translateY(-8px) scale(0.96, 1.05); }
+  82%  { transform: translateY(0) scale(1.04, 0.96); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes pet-dangle {
+  0%, 100% { transform: rotate(-4.5deg); }
+  50%      { transform: rotate(4.5deg); }
+}
+@keyframes pet-land {
+  0%   { transform: scale(1, 1); }
+  35%  { transform: scale(1.09, 0.88); }
+  70%  { transform: scale(0.96, 1.04); }
+  100% { transform: scale(1, 1); }
+}
+@keyframes pet-emote-pop {
+  0%   { opacity: 0; transform: translateY(8px) scale(0.6); }
+  16%  { opacity: 1; transform: translateY(-2px) scale(1.08); }
+  30%  { opacity: 1; transform: translateY(-4px) scale(1); }
+  78%  { opacity: 1; transform: translateY(-10px) scale(1); }
+  100% { opacity: 0; transform: translateY(-16px) scale(0.92); }
 }
 
 @keyframes pet-float {

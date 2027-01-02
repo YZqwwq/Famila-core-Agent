@@ -152,8 +152,13 @@
     feed.scrollTop = feed.scrollHeight
   }
 
+  const pingPet = type => {
+    try { localStorage.setItem('famila_pet_ping', JSON.stringify({ type, ts: Date.now() })) } catch {}
+  }
+
   const focusInput = () => {
     if (!input) return
+    pingPet('focus')
     requestAnimationFrame(() => input.focus())
     setTimeout(() => input.focus(), 60)
   }
@@ -326,6 +331,7 @@
       autoResizeInput()
     }
     appendMsg('user', text)
+    pingPet('sending')
     isBusy = true
     syncStatusUi()
     try {
