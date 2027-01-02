@@ -798,3 +798,31 @@ test('deliberate cognition edits remain available during quiet self-awakening', 
     /当前版本和原因.*逐字短引文/
   )
 })
+
+test('reflect skips malformed or unverified operations instead of wedging the memory cursor', async (t) => {
+  const { store } = await fixture(t)
+  const payload = {
+    operations: [
+      null,
+      { kind: '项目', title: '缺引文', summary: '没有 quote', sourceEntryIds: [1] },
+      { kind: '未知类型', title: '非法类型', summary: '无效', sourceEntryIds: [1], quote: '帮我记住新项目叫星轨' },
+      { kind: '项目', title: '伪造引文', summary: '编造内容', sourceEntryIds: [1], quote: '原文里根本没有这句话' },
+      { kind: '项目', title: '越界引用', summary: '引用了不存在的 id', sourceEntryIds: [999], quote: '帮我记住新项目叫星轨' },
+      { kind: '项目', title: '星轨', summary: '用户的新项目叫星轨', sourceEntryIds: [1], quote: '帮我记住新项目叫星轨' }
+    ]
+  }
+  const organizer = new MemoryOrganizer(
+    store,
+    { request: async () => ({ payload: { choices: [{ message: { content: JSON.stringify(payload) } }] } }) },
+    () => true
+  )
+  await organizer.reflect(
+    [{ id: 1, kind: 'user-message', text: '帮我记住新项目叫星轨。', at: new Date().toISOString(), images: [] }],
+    new AbortController().signal
+  )
+  const hits = await store.search('星轨')
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].title, '星轨')
+  assert.deepEqual(await store.search('缺引文'), [])
+  assert.deepEqual(await store.search('伪造引文'), [])
+})

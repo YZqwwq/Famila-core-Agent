@@ -3075,7 +3075,8 @@ li.me .bubble {
     color: var(--text);
   }
   .chat-header {
-    height: 52px;
-    padding: 0 1.25rem;
+    height: auto;
+    min-height: 54px;
+    padding: 0.45rem 1.25rem;
   }
 }

@@ -339,31 +339,36 @@ export class MemoryOrganizer {
       { scenes, existing, deleted: deleted.map((r) => [r.title, r.aliases]) },
       signal
     )
-    if (!Array.isArray(operations) || operations.length > 10) throw Error('整理操作格式无效')
+    if (!Array.isArray(operations)) throw Error('整理操作格式无效')
     const archive = this.store.assets!
     const pending = new Map<string, Awaited<ReturnType<typeof archive.prepare>>>()
     const accepted: { op: Op; extra: Extra; ref: string }[] = []
-    for (const op of operations as Op[]) {
+    for (const op of (operations as Op[]).slice(0, 10)) {
+      const quoteRaw = typeof op?.quote === 'string' ? op.quote.trim() : ''
       if (
+        !op ||
+        typeof op !== 'object' ||
         !coreKinds.includes(op.kind) ||
         !op.title?.trim() ||
         !op.summary?.trim() ||
         !Array.isArray(op.sourceEntryIds) ||
-        !op.quote?.trim() ||
-        op.quote.length > 240
+        !op.sourceEntryIds.length ||
+        !quoteRaw ||
+        quoteRaw.length > 240
       )
-        throw Error('缺失可追溯的记忆依据')
-      const sources = scenes.filter((s) => op.sourceEntryIds.map(Number).includes(s.id))
-      if (!op.sourceEntryIds.every((id) => sources.some((s) => s.id === Number(id))))
-        throw Error('记忆引用超出当前批次')
-      const witness = sources.find((s) => s.kind === 'user-message' && s.text.includes(op.quote))
-      if (!witness) throw Error('无法核实记忆引文')
+        continue
+      const sourceIds = op.sourceEntryIds.map(Number).filter(Number.isFinite)
+      if (!sourceIds.length) continue
+      const sources = scenes.filter((s) => sourceIds.includes(s.id))
+      if (!sources.length || !sourceIds.every((id) => sources.some((s) => s.id === id))) continue
+      const witness = sources.find((s) => s.kind === 'user-message' && s.text.includes(quoteRaw))
+      if (!witness) continue
       const words = sources
         .filter((s) => s.kind === 'user-message')
         .map((s) => s.text)
         .join(' ')
       // Classify the evidence, not individual punctuation or a word in the generated summary.
-      const quote = op.quote.trim()
+      const quote = quoteRaw
       const remembering = /(?:记住|记得|记一下|记下|帮我记|请记|别忘|存档|留档)/.test(quote)
       const tentative = /可能|也许|或许|有机会|说不定/.test(quote)
       const intention = tentative && /以后|将来|未来|计划|考虑|打算|想要|准备|可能会/.test(quote)
